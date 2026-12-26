@@ -2,10 +2,108 @@
  * Durable user-input requests; native callbacks remain owned by the adapter.
  */
 
+import type { QueuedChatMessage } from "./chat";
 import type { HarnessConversationBinding, HarnessConversationState } from "./harness-control";
 import type { HarnessEventScope, HarnessNativeReferences, QuestionInfo } from "./harness-events";
+import { getMessageAttachmentKind, MESSAGE_ATTACHMENT_LIMIT } from "./message-attachments";
 
 export const MAX_QUESTION_ANSWER_LENGTH = 10_000;
+
+export function allowsTextQuestionAnswer(question: QuestionInfo): boolean {
+  return question.custom !== false && question.valueType !== "number" && question.valueType !== "integer";
+}
+
+export function getQuestionAnswerLimit(question: QuestionInfo): number {
+  return Math.min(question.maxLength ?? MAX_QUESTION_ANSWER_LENGTH, MAX_QUESTION_ANSWER_LENGTH);
+}
+
+export interface QueuedQuestionAnswerTarget {
+  requestId: string;
+  questionIndex: number;
+  question: QuestionInfo;
+  request: HarnessQuestionRequest;
+  directSubmit: boolean;
+  shortLabel: string;
+  actionLabel: string;
+}
+
+export function getEligibleQueuedQuestionTargets(
+  requests: readonly HarnessQuestionRequest[] | undefined,
+): QueuedQuestionAnswerTarget[] {
+  if (!requests?.length) return [];
+  const pendingRequests = requests.filter(
+    (request) => request.status === "pending" && request.secretIdentifier === undefined,
+  );
+  const targets: QueuedQuestionAnswerTarget[] = [];
+  const multiRequest = pendingRequests.length > 1;
+  let globalIndex = 0;
+  for (const request of pendingRequests) {
+    for (const [questionIndex, question] of request.questions.entries()) {
+      if (!allowsTextQuestionAnswer(question)) continue;
+      globalIndex += 1;
+      const displayNumber = multiRequest ? globalIndex : questionIndex + 1;
+      targets.push({
+        requestId: request.requestId,
+        questionIndex,
+        question,
+        request,
+        directSubmit: request.questions.length === 1 && !question.multiple,
+        shortLabel: `#${displayNumber}`,
+        actionLabel: `Answer #${displayNumber}`,
+      });
+    }
+  }
+  return targets;
+}
+
+export function isQueuedMessageEligibleForQuestionAnswer(
+  message: QueuedChatMessage,
+  options: {
+    claimed: boolean;
+    isInTranscript: boolean;
+    isPlanningKickoff: boolean;
+  },
+): boolean {
+  if (
+    options.claimed
+    || options.isInTranscript
+    || options.isPlanningKickoff
+    || Boolean(message.transcriptMessage?.question)
+  ) {
+    return false;
+  }
+  const attachments = message.attachments ?? [];
+  if (
+    attachments.length > MESSAGE_ATTACHMENT_LIMIT
+    || attachments.some((attachment) => getMessageAttachmentKind(attachment) !== "image")
+  ) {
+    return false;
+  }
+  return message.content.trim().length > 0 || attachments.length > 0;
+}
+
+export function canDirectSubmitQueuedMessageForQuestion(
+  message: QueuedChatMessage,
+  question: QuestionInfo,
+): boolean {
+  if (!allowsTextQuestionAnswer(question)) return false;
+  const attachments = message.attachments ?? [];
+  if (
+    attachments.length > MESSAGE_ATTACHMENT_LIMIT
+    || attachments.some((attachment) => getMessageAttachmentKind(attachment) !== "image")
+  ) {
+    return false;
+  }
+  const hasText = message.content.trim().length > 0;
+  if (!hasText) {
+    return attachments.length > 0 && !question.minLength && !question.minItems;
+  }
+  if (message.content.length > getQuestionAnswerLimit(question)) return false;
+  if (question.minLength !== undefined && message.content.length < question.minLength) return false;
+  if (question.minItems !== undefined && question.minItems > 1) return false;
+  if (question.maxItems !== undefined && question.maxItems < 1) return false;
+  return true;
+}
 
 export interface HarnessQuestionRequest {
   requestId: string;
