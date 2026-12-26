@@ -14,6 +14,7 @@ import {
   upgradeControllerPostgresFrom119,
   upgradeControllerPostgresFrom120,
   upgradeControllerPostgresFrom121,
+  upgradeControllerPostgresFrom122,
 } from "./postgres-schema";
 import { getFreshSchemaTableNames, getResettableTableNames } from "./schema-inventory";
 import {
@@ -109,6 +110,7 @@ export async function initializeControllerPostgres(connection: SqlConnection): P
         { from: 119, run: upgradeControllerPostgresFrom119 },
         { from: 120, run: upgradeControllerPostgresFrom120, tables: ["workspace_secrets"] },
         { from: 121, run: upgradeControllerPostgresFrom121, tables: ["retained_chats", "retained_chat_entries", "chat_turn_stats"] },
+        { from: 122, run: upgradeControllerPostgresFrom122 },
       ];
       for (const step of upgrades) {
         if (marker.version <= step.from) {

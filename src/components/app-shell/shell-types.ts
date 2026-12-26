@@ -6,6 +6,7 @@ import {
   type TerminalSession,
   type Workspace,
 } from "@/shared";
+import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 import {
   getChatStatusBadgeVariant,
   getChatStatusLabel,
@@ -194,6 +195,58 @@ export function buildExecutionHostWorkItems(
     terminalItems: sortActiveWorkItems(terminalItems),
     chatItems: sortActiveWorkItems(chatItems),
   };
+}
+
+export function sortWorkspacesByLastUsed<T extends Workspace>({
+  workspaces,
+  chats,
+  terminalSessions = [],
+}: {
+  workspaces: readonly T[];
+  chats: readonly Chat[];
+  terminalSessions?: readonly TerminalSession[];
+}): T[] {
+  const lastUsedByWorkspaceId = new Map<string, string>();
+  for (const workspace of workspaces) {
+    if (workspace.lastUsedAt) {
+      lastUsedByWorkspaceId.set(workspace.id, workspace.lastUsedAt);
+    }
+  }
+  for (const chat of chats) {
+    if (!isStandaloneChat(chat) || !isWorkspaceChat(chat)) {
+      continue;
+    }
+    const workspaceId = getChatWorkspaceId(chat);
+    const timestamp = getWorkItemLastInteractionAt(chat);
+    const current = lastUsedByWorkspaceId.get(workspaceId) ?? "";
+    if (timestamp > current) {
+      lastUsedByWorkspaceId.set(workspaceId, timestamp);
+    }
+  }
+  for (const session of terminalSessions) {
+    const workspaceId = session.config.workspaceId;
+    if (!workspaceId) {
+      continue;
+    }
+    const timestamp = getTerminalLastInteractionAt(session);
+    const current = lastUsedByWorkspaceId.get(workspaceId) ?? "";
+    if (timestamp > current) {
+      lastUsedByWorkspaceId.set(workspaceId, timestamp);
+    }
+  }
+  return [...workspaces].sort((left, right) => {
+    const leftTimestamp = lastUsedByWorkspaceId.get(left.id) ?? "";
+    const rightTimestamp = lastUsedByWorkspaceId.get(right.id) ?? "";
+    if (leftTimestamp !== rightTimestamp) {
+      return rightTimestamp > leftTimestamp ? 1 : -1;
+    }
+    const leftName = getWorkspaceDisplayName(left).toLowerCase();
+    const rightName = getWorkspaceDisplayName(right).toLowerCase();
+    if (leftName !== rightName) {
+      return leftName < rightName ? -1 : 1;
+    }
+    return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+  });
 }
 
 export function buildWorkspaceSidebarGroups({

@@ -1204,6 +1204,18 @@ export const migrations: Migration[] = [
       for (const statement of chatRetentionSchema("sqlite")) db.run(statement);
     },
   },
+  {
+    version: 124,
+    name: "add_retained_chat_last_status_changed_at",
+    up(db) {
+      if (!tableExists(db, "retained_chats")) return;
+      const columns = (db.query("PRAGMA table_info(retained_chats)").all() as Array<{ name: string }>)
+        .map((row) => row.name);
+      if (!columns.includes("last_status_changed_at")) {
+        db.run("ALTER TABLE retained_chats ADD COLUMN last_status_changed_at TEXT");
+      }
+    },
+  },
 ];
 
 const MESH_PROTOCOL_PREFIXES = {

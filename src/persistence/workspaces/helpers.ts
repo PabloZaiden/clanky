@@ -75,6 +75,9 @@ export function rowToWorkspace(row: Record<string, unknown>): Workspace {
     serverSettings: parseServerSettings(row["server_settings"] as string | null),
     createdAt: row["created_at"] as string,
     updatedAt: row["updated_at"] as string,
+    ...(typeof row["last_used_at"] === "string" && row["last_used_at"].length > 0
+      ? { lastUsedAt: row["last_used_at"] }
+      : {}),
     isPrivate: row["is_private"] === 1,
     archived: row["archived"] === 1,
     allowClankyContext: row["allow_clanky_context"] === 1,

@@ -53,6 +53,8 @@ export interface Workspace {
   createdAt: string;
   /** ISO 8601 timestamp of the last update */
   updatedAt: string;
+  /** ISO 8601 timestamp of the most recent workspace interaction, including deleted chats */
+  lastUsedAt?: string;
   /** Whether the item should be visually hidden when private items are hidden in the browser */
   isPrivate?: boolean;
   /** Whether activity from this workspace should be hidden from active-work surfaces */

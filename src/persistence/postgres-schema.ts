@@ -1,7 +1,7 @@
 import type { SqlExecutor } from "./sql-connection";
 import { chatRetentionSchema } from "./chat-retention-schema";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 122;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 123;
 
 const attachmentSchemaV115 = (guard: "" | " IF NOT EXISTS") => ({
   blobs: `CREATE TABLE${guard} attachment_blobs (
@@ -1490,5 +1490,13 @@ export async function upgradeControllerPostgresFrom120(transaction: SqlExecutor)
 export async function upgradeControllerPostgresFrom121(transaction: SqlExecutor): Promise<void> {
   if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
   for (const statement of chatRetentionSchema("postgres")) await transaction.run(statement);
+  await recordPostgresUpgrade(transaction, 122);
+}
+
+export async function upgradeControllerPostgresFrom122(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  await transaction.run(
+    'ALTER TABLE retained_chats ADD COLUMN IF NOT EXISTS last_status_changed_at TEXT COLLATE "C"',
+  );
   await recordPostgresUpgrade(transaction, CONTROLLER_POSTGRES_SCHEMA_VERSION);
 }

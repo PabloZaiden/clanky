@@ -31,8 +31,8 @@ export async function getWorkspace(id: string, db: SqlExecutor = getSqlConnectio
   log.debug("Getting workspace", { id });
   const userId = await requireResourcePersistenceUserId("workspace", id, id, db);
   const row = await db.get<Record<string, unknown>>(`
-    ${SELECT_WORKSPACES} WHERE workspace.id = $1 AND workspace.user_id = $2
-  `, [id, userId]);
+    ${SELECT_WORKSPACES} WHERE workspace.user_id = $1 AND workspace.id = $2
+  `, [userId, id]);
   if (!row) {
     log.debug("Workspace not found", { id });
     return null;

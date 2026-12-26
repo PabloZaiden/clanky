@@ -144,7 +144,6 @@ export async function markChatTrashed(
     await tx.run(`
       UPDATE chats SET deleted_at = $1, state_revision = state_revision + 1,
         status = CASE WHEN status IN ('starting', 'streaming', 'waiting', 'interrupting', 'reconnecting') THEN 'stopped' ELSE status END,
-        last_status_changed_at = CASE WHEN status IN ('starting', 'streaming', 'waiting', 'interrupting', 'reconnecting') THEN $1 ELSE last_status_changed_at END,
         connection_status = 'disconnected', startup_stage = NULL, active_message_id = NULL,
         interrupt_requested = 0, pending_permission_requests = '[]', queued_messages = '[]',
         harness_state_json = $2
@@ -211,11 +210,13 @@ async function retainChatHistory(
   const header = await tx.run(`
     INSERT INTO retained_chats (
       user_id, chat_id, parent_chat_id, workspace_id, workspace_name, execution_host_id, name, source_kind, scope,
-      is_private, created_at, deleted_at, harness_adapter, model_provider_id, model_model_id, model_variant, usage_json
+      is_private, created_at, deleted_at, last_status_changed_at, harness_adapter, model_provider_id, model_model_id, model_variant, usage_json
     )
     SELECT c.user_id, c.id, c.parent_chat_id, c.workspace_id, w.name, c.execution_host_id, c.name, c.source_kind, c.scope,
       CASE WHEN c.is_private <> 0 OR w.is_private <> 0 THEN 1 ELSE 0 END,
-      c.created_at, c.deleted_at, COALESCE($3, c.harness_adapter), c.model_provider_id, c.model_model_id, c.model_variant, $4
+      c.created_at, c.deleted_at,
+      CASE WHEN c.last_status_changed_at IS NOT NULL AND c.last_status_changed_at <> c.deleted_at THEN c.last_status_changed_at ELSE NULL END,
+      COALESCE($3, c.harness_adapter), c.model_provider_id, c.model_model_id, c.model_variant, $4
     FROM chats c LEFT JOIN workspaces w ON w.id = c.workspace_id AND w.user_id = c.user_id
     WHERE c.id = $1 AND c.user_id = $2 AND c.deleted_at IS NOT NULL
   `, [chatId, userId, adapter, usage]);
