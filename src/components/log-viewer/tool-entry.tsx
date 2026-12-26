@@ -6,7 +6,7 @@ import { DiffPatchViewer } from "../common/diff-patch-viewer";
 import { HighlightedJsonBlock } from "./highlighted-json-block";
 import { LazyDetails } from "./lazy-details";
 import { ActivityIndicator } from "./activity-indicator";
-import { HarnessToolActivity } from "../harness-activity";
+import { useToolHarnessActivity } from "../harness-activity";
 import { ToolKindIcon } from "./tool-kind-icon";
 import {
   formatToolValue,
@@ -157,12 +157,21 @@ export const ToolEntry = memo(function ToolEntry({
       setDetails(null);
     }
   }, [details, isSummary, tool]);
-  const meta = getToolMeta(activeTool ?? tool, { pathDisplayRoot: toolPathDisplayRoot });
+  const harnessActivity = useToolHarnessActivity(tool.id);
+  const metaContext = useMemo(
+    () => ({
+      pathDisplayRoot: toolPathDisplayRoot,
+      activityKind: harnessActivity?.kind,
+      activityModel: harnessActivity?.effectiveModel ?? harnessActivity?.requestedModel,
+    }),
+    [harnessActivity?.effectiveModel, harnessActivity?.kind, harnessActivity?.requestedModel, toolPathDisplayRoot],
+  );
+  const meta = getToolMeta(activeTool ?? tool, metaContext);
   const structuredDetails = useMemo(
     () => activeTool
-      ? getStructuredToolDetails(activeTool, { pathDisplayRoot: toolPathDisplayRoot })
+      ? getStructuredToolDetails(activeTool, metaContext)
       : null,
-    [activeTool, toolPathDisplayRoot]
+    [activeTool, metaContext]
   );
   const normalizedOutputBlocks = useMemo(() => {
     if (!structuredDetails || structuredDetails.outputBlocks.length !== 1) {
@@ -198,15 +207,24 @@ export const ToolEntry = memo(function ToolEntry({
     </ActivityIndicator>
   );
   const hasMeaningfulInput = activeTool ? hasMeaningfulToolValue(activeTool.input) : false;
+  const hasStructuredInput = Boolean(structuredDetails && structuredDetails.inputBlocks.length > 0);
+  const hasFallbackExecutionType = !hasStructuredInput && Boolean(meta.executionTypeLabel);
   const hasOutput = activeTool ? hasMeaningfulToolValue(activeTool.output) : false;
   const canExpand = isSummary
     ? tool.hasInput || tool.hasOutput
-    : hasMeaningfulInput || hasOutput;
+    : hasMeaningfulInput || hasStructuredInput || hasOutput;
 
   const inputContent = activeTool
-    ? structuredDetails && structuredDetails.inputBlocks.length > 0
-      ? <ToolDetailSection blocks={structuredDetails.inputBlocks} />
-      : <HighlightedJsonBlock value={activeTool.input} />
+    ? hasStructuredInput
+      ? <ToolDetailSection blocks={structuredDetails!.inputBlocks} />
+      : hasFallbackExecutionType
+        ? (
+            <div className="space-y-3">
+              <ToolDetailBlockView block={{ type: "rows", rows: [{ label: "Type", value: meta.executionTypeLabel! }] }} />
+              {hasMeaningfulInput && <HighlightedJsonBlock value={activeTool.input} />}
+            </div>
+          )
+        : <HighlightedJsonBlock value={activeTool.input} />
     : null;
 
   const outputContent = activeTool
@@ -255,9 +273,11 @@ export const ToolEntry = memo(function ToolEntry({
         );
       }
 
+      const showInputSection = hasMeaningfulInput || hasStructuredInput || hasFallbackExecutionType;
+
       return (
         <div className={toolPanelClassName} data-tool-panel-tone="neutral">
-          {hasMeaningfulInput && (
+          {showInputSection && (
             <div>
               <div className="mb-2 text-[11px] uppercase tracking-[0.18em] text-gray-500 dark:text-gray-400">Input</div>
               {inputContent}
@@ -269,7 +289,7 @@ export const ToolEntry = memo(function ToolEntry({
               {outputContent}
             </div>
           )}
-          {!hasMeaningfulInput && !hasOutput && (
+          {!showInputSection && !hasOutput && (
             <div className="text-sm text-gray-500 dark:text-gray-400">No additional details.</div>
           )}
         </div>
@@ -279,8 +299,10 @@ export const ToolEntry = memo(function ToolEntry({
       activeTool,
       detailsError,
       detailsLoading,
+      hasFallbackExecutionType,
       hasMeaningfulInput,
       hasOutput,
+      hasStructuredInput,
       inputContent,
       meta.outputLabel,
       outputContent,
@@ -294,7 +316,6 @@ export const ToolEntry = memo(function ToolEntry({
       data-tool-kind={meta.kind}
       data-tool-status={tool.status}
     >
-      <HarnessToolActivity toolIds={[tool.id]} />
       <div className="min-w-0 w-full">
         {canExpand ? (
           <LazyDetails

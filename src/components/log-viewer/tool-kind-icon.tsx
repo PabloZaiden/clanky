@@ -96,7 +96,14 @@ export function ToolKindIcon({ kind, failed = false, className = "" }: ToolKindI
           <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
         </OutlineIcon>
       );
-    case "rubber_duck":
+    case "background_task":
+      return (
+        <OutlineIcon className={iconClassName}>
+          <circle cx="12" cy="12" r="9" />
+          <polyline points="12 7 12 12 15 14" />
+        </OutlineIcon>
+      );
+    case "subagent":
       return (
         <OutlineIcon className={iconClassName}>
           <rect x="4" y="8" width="16" height="12" rx="3" />

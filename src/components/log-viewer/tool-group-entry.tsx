@@ -8,7 +8,8 @@ import {
 } from "./utils";
 import { ToolEntry } from "./tool-entry";
 import { getToolMeta } from "./tool-inference";
-import { HarnessToolActivity } from "../harness-activity";
+import { useToolHarnessActivityMap } from "../harness-activity";
+import type { HarnessActivity } from "@/shared/harness-control";
 
 interface ToolGroupEntryProps {
   entry: ToolGroupEntryBase & {
@@ -45,6 +46,8 @@ function getToolCategoryLabels(kind: ToolCallKind): ToolCategoryLabels {
       return { singular: "shell read", plural: "shell reads" };
     case "write_bash":
       return { singular: "shell write", plural: "shell writes" };
+    case "background_task":
+      return { singular: "background task", plural: "background tasks" };
     case "sql":
       return { singular: "query", plural: "queries" };
     case "github_mcp":
@@ -55,8 +58,8 @@ function getToolCategoryLabels(kind: ToolCallKind): ToolCategoryLabels {
       return { singular: "todo update", plural: "todo updates" };
     case "skill":
       return { singular: "skill", plural: "skills" };
-    case "rubber_duck":
-      return { singular: "agent call", plural: "agent calls" };
+    case "subagent":
+      return { singular: "subagent", plural: "subagents" };
     case "unknown":
       return { singular: "tool", plural: "tools" };
   }
@@ -65,11 +68,15 @@ function getToolCategoryLabels(kind: ToolCallKind): ToolCategoryLabels {
 export function getToolGroupHeader(
   entry: ToolGroupEntryBase,
   toolPathDisplayRoot?: string,
+  activitiesByToolId?: ReadonlyMap<string, HarnessActivity>,
 ): { primary: string; detail?: string } {
   const counts = new Map<string, { labels: ToolCategoryLabels; count: number }>();
 
   for (const tool of entry.tools) {
-    const meta = getToolMeta(tool, { pathDisplayRoot: toolPathDisplayRoot });
+    const meta = getToolMeta(tool, {
+      pathDisplayRoot: toolPathDisplayRoot,
+      activityKind: activitiesByToolId?.get(tool.id)?.kind,
+    });
     const labels = getToolCategoryLabels(meta.kind);
     const existing = counts.get(labels.plural);
     if (existing) {
@@ -108,9 +115,10 @@ export const ToolGroupEntry = memo(function ToolGroupEntry({
   const [isExpanded, setIsExpanded] = useState(false);
   const panelId = useId();
   const labelId = useId();
+  const activitiesByToolId = useToolHarnessActivityMap();
   const header = useMemo(
-    () => getToolGroupHeader(entry, toolPathDisplayRoot),
-    [entry, toolPathDisplayRoot]
+    () => getToolGroupHeader(entry, toolPathDisplayRoot, activitiesByToolId),
+    [activitiesByToolId, entry, toolPathDisplayRoot]
   );
   const rows = entry.tools.map((tool) => (
     <ToolEntry
@@ -146,7 +154,6 @@ export const ToolGroupEntry = memo(function ToolGroupEntry({
   return (
     <div className={`group ${spacingClass}`.trim()} data-entry-type="tool-group">
       <div className="min-w-0">
-        <HarnessToolActivity toolIds={entry.tools.map((tool) => tool.id)} />
         <div className="flex min-w-0 items-center justify-between gap-2">
           <button
             type="button"

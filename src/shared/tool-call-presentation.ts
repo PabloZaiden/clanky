@@ -9,13 +9,14 @@ export const TOOL_CALL_KINDS = [
   "bash",
   "read_bash",
   "write_bash",
+  "background_task",
   "sql",
   "github_mcp",
   "web_fetch",
   "web_search",
   "todo",
   "skill",
-  "rubber_duck",
+  "subagent",
   "unknown",
 ] as const;
 
@@ -23,6 +24,8 @@ export type ToolCallKind = typeof TOOL_CALL_KINDS[number];
 
 export interface ToolCallPresentationContext {
   pathDisplayRoot?: string;
+  /** Authoritative harness activity kind linked via spawningToolCallId, when observed. */
+  activityKind?: "subagent" | "process" | "external";
 }
 
 const RG_STYLE_KEYS = [
@@ -129,8 +132,120 @@ function getStoredName(tool: ToolCallRecord): string | undefined {
   return name.length > 0 ? name : undefined;
 }
 
-export function getNamedToolKind(name: string | undefined, input?: Record<string, unknown>): ToolCallKind | undefined {
+export function normalizeToolName(name: string | undefined): string | undefined {
   const normalized = name?.trim().toLowerCase().replace(/^general tool:\s*/i, "");
+  return normalized && normalized.length > 0 ? normalized : undefined;
+}
+
+export function isClankyControlToolName(name: string | undefined, toolName: string): boolean {
+  const normalized = normalizeToolName(name);
+  if (!normalized) {
+    return false;
+  }
+  const target = toolName.toLowerCase();
+  return normalized === target
+    || normalized.endsWith(`__${target}`)
+    || normalized.endsWith(`/${target}`)
+    || normalized.endsWith(`.${target}`)
+    || normalized.endsWith(`_${target}`);
+}
+
+export function unwrapToolInput(input: Record<string, unknown>): Record<string, unknown> {
+  const itemType = getStringField(input, "type");
+  if ((itemType === "dynamicToolCall" || itemType === "mcpToolCall") && isRecord(input["arguments"])) {
+    return input["arguments"];
+  }
+  return input;
+}
+
+function isSubagentManagementToolName(normalized: string | undefined): boolean {
+  return normalized === "read_agent"
+    || normalized === "write_agent"
+    || normalized === "list_agents";
+}
+
+function isBackgroundTaskToolName(normalized: string | undefined): boolean {
+  return normalized === "stop_bash"
+    || normalized === "list_bash"
+    || normalized === "taskoutput"
+    || normalized === "task_output"
+    || normalized === "taskstop"
+    || normalized === "task_stop"
+    || normalized === "bashoutput"
+    || normalized === "bash_output"
+    || normalized === "killshell"
+    || normalized === "kill_shell"
+    || normalized === "run_dynamic_workflow";
+}
+
+function isCollabAgentToolName(normalized: string | undefined): boolean {
+  return normalized === "spawnagent"
+    || normalized === "sendinput"
+    || normalized === "resumeagent"
+    || normalized === "closeagent"
+    || normalized === "sendmessage"
+    || normalized === "followuptask"
+    || normalized === "interruptagent"
+    || normalized === "listagents";
+}
+
+export function isBackgroundCommandTool(
+  tool: ToolCallRecord,
+  context: ToolCallPresentationContext = {},
+): boolean {
+  if (context.activityKind === "process") {
+    return true;
+  }
+  if (!isRecord(tool.input)) {
+    return false;
+  }
+  const input = unwrapToolInput(tool.input);
+  const mode = getStringField(input, "mode")?.toLowerCase();
+  return mode === "async"
+    || mode === "background"
+    || input["detach"] === true
+    || input["run_in_background"] === true;
+}
+
+export function isBackgroundSubagentTool(tool: ToolCallRecord): boolean {
+  if (!isRecord(tool.input)) {
+    return false;
+  }
+  const input = unwrapToolInput(tool.input);
+  const mode = getStringField(input, "mode")?.toLowerCase();
+  return mode === "background"
+    || mode === "async"
+    || input["run_in_background"] === true;
+}
+
+export function getToolCallExecutionTypeLabel(
+  tool: ToolCallRecord,
+  kind: ToolCallKind = inferToolCallKind(tool),
+  context: ToolCallPresentationContext = {},
+): string | undefined {
+  if (kind === "subagent") {
+    return isBackgroundSubagentTool(tool) ? "Background subagent" : "Subagent";
+  }
+  if (kind === "bash") {
+    return isBackgroundCommandTool(tool, context) ? "Background command" : "Command";
+  }
+  if (kind === "read_bash" || kind === "write_bash" || kind === "background_task") {
+    return "Background task";
+  }
+  if (context.activityKind === "subagent") {
+    return "Subagent";
+  }
+  if (context.activityKind === "process") {
+    return "Background command";
+  }
+  if (context.activityKind === "external") {
+    return "Background task";
+  }
+  return undefined;
+}
+
+export function getNamedToolKind(name: string | undefined, input?: Record<string, unknown>): ToolCallKind | undefined {
+  const normalized = normalizeToolName(name);
   if (!normalized) {
     return undefined;
   }
@@ -141,8 +256,32 @@ export function getNamedToolKind(name: string | undefined, input?: Record<string
   if (normalized === "edit" || normalized === "write" || normalized === "multiedit" || normalized === "create") {
     return "edit";
   }
-  if (normalized === "execute" || normalized === "bash" || normalized === "shell" || normalized === "terminal") {
+  if (
+    normalized === "execute"
+    || normalized === "bash"
+    || normalized === "shell"
+    || normalized === "terminal"
+    || isClankyControlToolName(normalized, "clanky_exec_workspace")
+    || isClankyControlToolName(normalized, "clanky_exec_server")
+  ) {
     return "bash";
+  }
+  if (normalized === "read_bash") {
+    return "read_bash";
+  }
+  if (normalized === "write_bash") {
+    return "write_bash";
+  }
+  if (isBackgroundTaskToolName(normalized)) {
+    return "background_task";
+  }
+  if (
+    normalized === "task"
+    || normalized === "agent"
+    || isSubagentManagementToolName(normalized)
+    || isCollabAgentToolName(normalized)
+  ) {
+    return "subagent";
   }
   if (normalized === "grep" || normalized === "rg") {
     return "rg";
@@ -179,7 +318,14 @@ export function getNamedToolKind(name: string | undefined, input?: Record<string
 
 function getInputNamedKind(input: Record<string, unknown>): ToolCallKind | undefined {
   for (const key of ["tool", "tool_name", "toolName", "operation", "action", "type", "name"]) {
-    const kind = getNamedToolKind(getStringField(input, key), input);
+    const candidate = getStringField(input, key);
+    if (key === "name") {
+      const normalized = normalizeToolName(candidate);
+      if (normalized === "task" || normalized === "agent") {
+        continue;
+      }
+    }
+    const kind = getNamedToolKind(candidate, input);
     if (kind) {
       return kind;
     }
@@ -312,30 +458,52 @@ export function getPatchInput(tool: ToolCallRecord): string | undefined {
   return undefined;
 }
 
-export function inferToolCallKind(tool: ToolCallRecord): ToolCallKind {
-  const input = tool.input;
+export function inferToolCallKind(
+  tool: ToolCallRecord,
+  context: ToolCallPresentationContext = {},
+): ToolCallKind {
+  const rawInput = tool.input;
   const patchInput = getPatchInput(tool);
   if (patchInput) {
     return "apply_patch";
   }
 
-  if (!isRecord(input) || Object.keys(input).length === 0) {
-    return getNamedToolKind(getStoredName(tool)) ?? "unknown";
+  const storedName = getStoredName(tool);
+
+  if (!isRecord(rawInput) || Object.keys(rawInput).length === 0) {
+    const namedKind = getNamedToolKind(storedName);
+    if (namedKind) {
+      return namedKind;
+    }
+    if (context.activityKind === "subagent") {
+      return "subagent";
+    }
+    if (context.activityKind === "process" || context.activityKind === "external") {
+      return "background_task";
+    }
+    return "unknown";
   }
+
+  const input = unwrapToolInput(rawInput);
 
   if (Array.isArray(input["todos"])) {
     return "todo";
   }
 
-  if (getStringField(input, "agent_type") === "rubber-duck") {
-    return "rubber_duck";
+  if (
+    getStringField(input, "agent_type") !== undefined
+    || getStringField(input, "subagent_type") !== undefined
+    || getStringField(rawInput, "type") === "collabAgentToolCall"
+    || (isClankyControlToolName(storedName, "clanky_create_chat") && getStringField(input, "parentChat") !== undefined)
+  ) {
+    return "subagent";
   }
 
   if (isWebSearchInput(input)) {
     return "web_search";
   }
 
-  const inputNamedKind = getInputNamedKind(input);
+  const inputNamedKind = getInputNamedKind(rawInput);
   if (inputNamedKind) {
     return inputNamedKind;
   }
@@ -381,7 +549,7 @@ export function inferToolCallKind(tool: ToolCallRecord): ToolCallKind {
     return "github_mcp";
   }
 
-  const storedNamedKind = getNamedToolKind(getStoredName(tool), input);
+  const storedNamedKind = getNamedToolKind(storedName, input);
   if (storedNamedKind) {
     return storedNamedKind;
   }
@@ -403,6 +571,13 @@ export function inferToolCallKind(tool: ToolCallRecord): ToolCallKind {
     if (hasOnlyKeys(input, ["pattern"]) || (path && hasOnlyKeys(input, ["pattern", "path"]))) {
       return "glob";
     }
+  }
+
+  if (context.activityKind === "subagent") {
+    return "subagent";
+  }
+  if (context.activityKind === "process" || context.activityKind === "external") {
+    return "background_task";
   }
 
   return "unknown";
@@ -444,7 +619,8 @@ export function getToolCallSummary(
   kind: ToolCallKind = inferToolCallKind(tool),
   context: ToolCallPresentationContext = {},
 ): string {
-  const input = isRecord(tool.input) ? tool.input : undefined;
+  const rawInput = isRecord(tool.input) ? tool.input : undefined;
+  const input = rawInput ? unwrapToolInput(rawInput) : undefined;
 
   switch (kind) {
     case "view": {
@@ -511,17 +687,25 @@ export function getToolCallSummary(
     case "bash": {
       const description = input ? getStringField(input, "description") : undefined;
       const command = input ? getStringField(input, "command") : undefined;
+      const args = getStringArrayField(input, "args");
+      const isBackground = isBackgroundCommandTool(tool, context);
+      const formatBackground = (text: string): string => (
+        !isBackground || /^background\b/i.test(text)
+          ? text
+          : `Background: ${text}`
+      );
       if (description) {
-        return truncateSummary(description);
+        return formatBackground(truncateSummary(description));
       }
       if (command) {
         const commandUrl = getCommandUrl(command);
         if (commandUrl) {
-          return `Fetch ${formatUrlForDisplay(commandUrl)}`;
+          return formatBackground(`Fetch ${formatUrlForDisplay(commandUrl)}`);
         }
-        return truncateSummary(command);
+        const fullCommand = args && args.length > 0 ? `${command} ${args.join(" ")}` : command;
+        return formatBackground(truncateSummary(fullCommand));
       }
-      return "Run command";
+      return isBackground ? "Run background command" : "Run command";
     }
     case "read_bash":
       return `Read shell ${input ? getStringField(input, "shellId") ?? "output" : "output"}`;
@@ -533,6 +717,34 @@ export function getToolCallSummary(
         return `Write shell ${shellId}: ${JSON.stringify(preview)}`;
       }
       return `Write shell ${shellId}`;
+    }
+    case "background_task": {
+      const normalized = normalizeToolName(getStoredName(tool));
+      const shellId = input ? getStringField(input, "shellId") : undefined;
+      if (normalized === "stop_bash") {
+        return shellId ? `Stop shell ${shellId}` : "Stop shell";
+      }
+      if (normalized === "list_bash") {
+        return "List shells";
+      }
+      if (normalized === "taskoutput" || normalized === "task_output" || normalized === "bashoutput" || normalized === "bash_output") {
+        return "Read background task";
+      }
+      if (normalized === "taskstop" || normalized === "task_stop" || normalized === "killshell" || normalized === "kill_shell") {
+        return "Stop background task";
+      }
+      if (normalized === "run_dynamic_workflow") {
+        const workflowName = input ? getStringField(input, "name") : undefined;
+        if (workflowName) {
+          return `Workflow: ${truncateSummary(workflowName, 120)}`;
+        }
+        return input && getStringField(input, "resumeFromRunId") ? "Resume workflow" : "Run workflow";
+      }
+      const description = input ? getStringField(input, "description") : undefined;
+      if (description) {
+        return `Background: ${truncateSummary(description, 120)}`;
+      }
+      return "Background task";
     }
     case "sql": {
       const description = input ? getStringField(input, "description") : undefined;
@@ -567,16 +779,54 @@ export function getToolCallSummary(
       const skill = input ? getStringField(input, "skill") : undefined;
       return `Load skill ${skill ?? "unknown"}`;
     }
-    case "rubber_duck": {
+    case "subagent": {
+      const normalized = normalizeToolName(getStoredName(tool));
+      if (normalized === "read_agent") {
+        return input?.["wait"] === true ? "Wait for subagent" : "Read subagent";
+      }
+      if (normalized === "write_agent") {
+        return "Message subagent";
+      }
+      if (normalized === "list_agents") {
+        return "List subagents";
+      }
+      const collabTool = rawInput && getStringField(rawInput, "type") === "collabAgentToolCall"
+        ? normalizeToolName(getStringField(rawInput, "tool"))
+        : normalized;
+      if (collabTool === "sendinput" || collabTool === "sendmessage" || collabTool === "followuptask") {
+        return "Message subagent";
+      }
+      if (collabTool === "wait") {
+        return "Wait for subagent";
+      }
+      if (collabTool === "resumeagent") {
+        return "Resume subagent";
+      }
+      if (collabTool === "interruptagent") {
+        return "Interrupt subagent";
+      }
+      if (collabTool === "closeagent") {
+        return "Close subagent";
+      }
+      if (collabTool === "listagents") {
+        return "List subagents";
+      }
+
+      const isBackground = isBackgroundSubagentTool(tool);
+      const prefix = isBackground ? "Background subagent" : "Subagent";
       const description = input ? getStringField(input, "description") : undefined;
       const name = input ? getStringField(input, "name") : undefined;
-      if (description) {
-        return truncateSummary(description);
+      const prompt = input ? getStringField(input, "prompt") : undefined;
+      const label = description ?? name ?? (collabTool === "spawnagent" ? prompt : undefined);
+      if (label) {
+        const alreadyPrefixed = isBackground
+          ? /^background subagent\b/i.test(label)
+          : /^subagent\b/i.test(label);
+        return alreadyPrefixed
+          ? truncateSummary(label)
+          : `${prefix}: ${truncateSummary(label, 140)}`;
       }
-      if (name) {
-        return truncateSummary(name);
-      }
-      return "Subagent";
+      return prefix;
     }
     case "unknown": {
       const storedName = getStoredName(tool);

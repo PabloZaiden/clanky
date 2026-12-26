@@ -43,7 +43,6 @@ interface HarnessActivityProps {
   snapshot?: HarnessActivitySnapshot;
   capabilities?: HarnessCapabilities;
   onBack: () => void;
-  onOpenActivity?: () => void;
   inputs?: HarnessInputReceipt[];
   onInputUpdated?: () => Promise<void>;
   binding?: HarnessConversationBinding | null;
@@ -53,10 +52,17 @@ interface HarnessActivityProps {
 }
 
 const ToolActivityContext = createContext<{
-  runningToolIds: ReadonlySet<string>;
-  onOpenActivity?: () => void;
+  activitiesByToolId: ReadonlyMap<string, HarnessActivity>;
   inputs: ReadonlyMap<string, HarnessInputReceipt>;
 } | null>(null);
+
+export function useToolHarnessActivity(toolCallId: string): HarnessActivity | undefined {
+  return useContext(ToolActivityContext)?.activitiesByToolId.get(toolCallId);
+}
+
+export function useToolHarnessActivityMap(): ReadonlyMap<string, HarnessActivity> | undefined {
+  return useContext(ToolActivityContext)?.activitiesByToolId;
+}
 
 export function HarnessMessageAdmission({ inputId }: { inputId: string }) {
   const context = useContext(ToolActivityContext);
@@ -81,20 +87,6 @@ export function HarnessMessageAdmission({ inputId }: { inputId: string }) {
         )}
       </span>
       <RetryReconciliationButton inputId={inputId} error={reconciliation?.error} />
-    </div>
-  );
-}
-
-export function HarnessToolActivity({ toolIds }: { toolIds: readonly string[] }) {
-  const context = useContext(ToolActivityContext);
-  const hasRunningActivity = toolIds.some((id) => context?.runningToolIds.has(id));
-  const onOpenActivity = context?.onOpenActivity;
-  if (!hasRunningActivity || !onOpenActivity) return null;
-  return (
-    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500 dark:text-gray-400">
-      <button type="button" className="underline decoration-dotted underline-offset-2 hover:text-gray-900 dark:hover:text-gray-100" onClick={onOpenActivity}>
-        Activity
-      </button>
     </div>
   );
 }
@@ -210,13 +202,13 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, binding, 
     && (item.kind === "process" ? capabilities?.stopScopes.includes("command") === true
       : item.kind === "subagent" && capabilities?.stopScopes.includes("child-execution") === true);
   const childToolContext = useMemo(() => {
-    const runningToolIds = new Set<string>();
+    const activitiesByToolId = new Map<string, HarnessActivity>();
     for (const item of saved.items) {
       if (!selected || item.binding.nativeId !== selected.binding.nativeId || item.activity.parentId !== selected.activity.id
         || !item.activity.spawningToolCallId) continue;
-      if (item.activity.status === "running") runningToolIds.add(item.activity.spawningToolCallId);
+      activitiesByToolId.set(item.activity.spawningToolCallId, item.activity);
     }
-    return { runningToolIds, inputs: new Map<string, HarnessInputReceipt>(), onOpenActivity: () => setSelected(null) };
+    return { activitiesByToolId, inputs: new Map<string, HarnessInputReceipt>() };
   }, [saved.items, selected]);
   const hasOverlay = Boolean(selected || selectedChildChat);
   const activityRef = useScreenFade(hasOverlay);
@@ -377,22 +369,27 @@ export function HarnessEntityView({
   ...props
 }: HarnessActivityProps & { showActivity: boolean; children: ReactNode; footer?: ReactNode }) {
   const readOnly = useWorkspaceReadOnly();
-  const runningToolIds = useMemo(() => {
-    const result = new Set<string>();
+  const activitiesByToolId = useMemo(() => {
+    const result = new Map<string, HarnessActivity>();
+    for (const item of props.saved.items) {
+      if (item.activity.spawningToolCallId) {
+        result.set(item.activity.spawningToolCallId, item.activity);
+      }
+    }
     if (props.snapshot?.observation === "available") {
       for (const activity of props.snapshot.activities) {
-        if (!activity.spawningToolCallId) continue;
-        if (activity.status === "running") result.add(activity.spawningToolCallId);
+        if (activity.spawningToolCallId) {
+          result.set(activity.spawningToolCallId, activity);
+        }
       }
     }
     return result;
-  }, [props.snapshot]);
+  }, [props.saved.items, props.snapshot]);
   const inputs = useMemo(() => new Map(props.inputs?.map((receipt) => [receipt.admission.inputId, receipt])), [props.inputs]);
   const toolActivity = useMemo(() => ({
-    runningToolIds,
+    activitiesByToolId,
     inputs,
-    onOpenActivity: props.onOpenActivity,
-  }), [runningToolIds, inputs, props.onOpenActivity]);
+  }), [activitiesByToolId, inputs]);
   return (
     <HarnessInputReconciliationProvider
       entityId={props.entityId}

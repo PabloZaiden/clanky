@@ -6,20 +6,31 @@ import {
   formatToolPathForDisplay,
   getOptionalPath as formatOptionalPath,
   getPatchInput,
+  getToolCallExecutionTypeLabel,
   getToolCallOutputLabel,
   getToolCallSummary as getToolSummary,
   inferToolCallKind as inferToolKind,
+  isClankyControlToolName,
   isViewRange,
+  normalizeToolName,
+  unwrapToolInput,
   type ToolCallKind,
-  type ToolCallPresentationContext as ToolMetaContext,
+  type ToolCallPresentationContext,
 } from "@/shared/tool-call-presentation";
 import type { FileDiff } from "@/contracts";
+
+export interface ToolMetaContext extends ToolCallPresentationContext {
+  /** Authoritative model reported by the linked harness activity, when observed. */
+  activityModel?: string;
+}
 
 export interface ToolMeta {
   /** Inferred tool kind derived from the raw persisted payload shape. */
   kind: ToolCallKind;
   /** Human-readable one-line summary of what the tool is doing. */
   summary: string;
+  /** Explicit execution classification for subagents, commands, and background tasks. */
+  executionTypeLabel?: string;
   /** Label for the output section (e.g. "Output", "Result", "Done"). */
   outputLabel: string;
   /** Preferred output rendering mode. */
@@ -242,7 +253,7 @@ export function getTextFromOutput(output: unknown): string | undefined {
     return detailedContent;
   }
 
-  const rawOutput = output["output"];
+  const rawOutput = output["output"] ?? output["aggregatedOutput"];
   return typeof rawOutput === "string" ? rawOutput : undefined;
 }
 
@@ -264,11 +275,12 @@ export function getToolOutputType(tool: ToolCallData, kind: ToolCallKind): "text
     case "bash":
     case "read_bash":
     case "write_bash":
+    case "background_task":
     case "web_fetch":
     case "web_search":
     case "todo":
     case "skill":
-    case "rubber_duck":
+    case "subagent":
       return "text";
     case "sql":
     case "github_mcp":
@@ -282,23 +294,28 @@ export function getToolMeta(
   context: ToolMetaContext = {},
 ): ToolMeta {
   if (isToolCallSummary(tool)) {
-    const kind = TOOL_CALL_KINDS.includes(tool.kind) ? tool.kind : "unknown";
+    const baseKind = TOOL_CALL_KINDS.includes(tool.kind) ? tool.kind : "unknown";
+    const kind = baseKind === "unknown" && context.activityKind
+      ? inferToolKind(tool, context)
+      : baseKind;
     return {
       kind,
-      summary: tool.input !== undefined
+      summary: tool.input !== undefined || kind !== baseKind || context.activityKind !== undefined
         ? getToolSummary(tool, kind, context)
         : tool.summary,
+      executionTypeLabel: getToolCallExecutionTypeLabel(tool, kind, context),
       outputLabel: tool.outputLabel,
       outputType: tool.outputType,
     };
   }
 
-  const kind = inferToolKind(tool);
+  const kind = inferToolKind(tool, context);
   const outputLabel = getToolCallOutputLabel(kind, tool.status);
 
   return {
     kind,
     summary: getToolSummary(tool, kind, context),
+    executionTypeLabel: getToolCallExecutionTypeLabel(tool, kind, context),
     outputLabel,
     outputType: getToolOutputType(tool, kind),
   };
@@ -460,20 +477,54 @@ function buildApplyPatchDetails(patchText: string, tool: ToolCallData): Structur
   };
 }
 
-function buildBashDetails(input: Record<string, unknown>, tool: ToolCallData): StructuredToolDetails {
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function getDisplayIdentifier(value: string | undefined): string | undefined {
+  if (!value || UUID_PATTERN.test(value.trim())) {
+    return undefined;
+  }
+  return value;
+}
+
+function formatModelInput(value: unknown): string | undefined {
+  if (typeof value === "string" && value.trim().length > 0) {
+    return value.trim();
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const modelId = getStringField(value, "modelID") ?? getStringField(value, "modelId");
+  const variant = getStringField(value, "variant");
+  const providerId = getStringField(value, "providerID") ?? getStringField(value, "providerId");
+  const parts = [modelId, variant].filter(Boolean);
+  if (parts.length > 0) {
+    return parts.join(" ");
+  }
+  return providerId;
+}
+
+function buildBashDetails(rawInput: Record<string, unknown>, tool: ToolCallData, context: ToolMetaContext): StructuredToolDetails {
+  const input = unwrapToolInput(rawInput);
   const rows: ToolDetailRow[] = [];
+  appendRow(rows, "Type", getToolCallExecutionTypeLabel(tool, "bash", context));
   appendRow(rows, "Description", getStringField(input, "description"));
+  appendRow(rows, "Workspace", getDisplayIdentifier(getStringField(input, "workspace")));
+  appendRow(rows, "Host", getDisplayIdentifier(getStringField(input, "host")));
+  appendRow(rows, "Working directory", formatOptionalPath(getStringField(input, "cwd"), context));
   appendRow(rows, "Shell", getStringField(input, "shellId"));
-  appendRow(rows, "Mode", getStringField(input, "mode"));
+  const mode = getStringField(input, "mode") ?? (getBooleanField(input, "run_in_background") ? "background" : undefined);
+  appendRow(rows, "Mode", mode);
   appendRow(rows, "Initial wait", formatScalarValue(input["initial_wait"]));
   appendRow(rows, "Detached", getBooleanField(input, "detach") ? "Yes" : undefined);
 
   const command = getStringField(input, "command");
+  const args = getStringArray(input["args"]);
+  const fullCommand = command && args && args.length > 0 ? `${command} ${args.join(" ")}` : command;
   const outputText = getTextFromOutput(tool.output);
   return {
     inputBlocks: [
       ...(rows.length > 0 ? [{ type: "rows", rows } satisfies ToolDetailBlock] : []),
-      ...(command ? [{ type: "code", title: "Command", content: command } satisfies ToolDetailBlock] : []),
+      ...(fullCommand ? [{ type: "code", title: "Command", content: fullCommand } satisfies ToolDetailBlock] : []),
     ],
     outputBlocks: outputText ? [{ type: "text", title: "Output", content: outputText }] : [],
   };
@@ -481,6 +532,7 @@ function buildBashDetails(input: Record<string, unknown>, tool: ToolCallData): S
 
 function buildShellIoDetails(input: Record<string, unknown>, tool: ToolCallData): StructuredToolDetails {
   const rows: ToolDetailRow[] = [];
+  appendRow(rows, "Type", "Background task");
   appendRow(rows, "Shell", getStringField(input, "shellId"));
   appendRow(rows, "Delay", formatScalarValue(input["delay"]));
   const shellInput = getStringField(input, "input");
@@ -490,6 +542,71 @@ function buildShellIoDetails(input: Record<string, unknown>, tool: ToolCallData)
       ...(shellInput ? [{ type: "code", title: "Sent input", content: shellInput } satisfies ToolDetailBlock] : []),
     ],
     outputBlocks: getTextFromOutput(tool.output) ? [{ type: "text", title: "Output", content: getTextFromOutput(tool.output)! }] : [],
+  };
+}
+
+function getBackgroundTaskActionLabel(normalizedName: string | undefined, input: Record<string, unknown> | undefined): string | undefined {
+  switch (normalizedName) {
+    case "stop_bash":
+      return "Stop shell";
+    case "list_bash":
+      return "List shells";
+    case "taskoutput":
+    case "task_output":
+    case "bashoutput":
+    case "bash_output":
+      return "Read task output";
+    case "taskstop":
+    case "task_stop":
+    case "killshell":
+    case "kill_shell":
+      return "Stop task";
+    case "run_dynamic_workflow":
+      return input && getStringField(input, "resumeFromRunId") ? "Resume workflow" : "Run workflow";
+    default:
+      return undefined;
+  }
+}
+
+function buildBackgroundTaskDetails(
+  rawInput: Record<string, unknown> | undefined,
+  tool: ToolCallData,
+  context: ToolMetaContext,
+): StructuredToolDetails {
+  const input = rawInput ? unwrapToolInput(rawInput) : undefined;
+  const normalized = normalizeToolName(tool.name);
+  const rows: ToolDetailRow[] = [];
+  appendRow(rows, "Type", getToolCallExecutionTypeLabel(tool, "background_task", context));
+  appendRow(rows, "Action", getBackgroundTaskActionLabel(normalized, input));
+  if (input) {
+    appendRow(rows, "Description", getStringField(input, "description"));
+    if (normalized === "run_dynamic_workflow") {
+      appendRow(rows, "Workflow", getStringField(input, "name"));
+    }
+    appendRow(rows, "Shell", getStringField(input, "shellId"));
+    const block = getBooleanField(input, "block");
+    if (block !== undefined) {
+      appendRow(rows, "Blocking", block ? "Yes" : "No");
+    }
+    appendRow(rows, "Timeout", formatScalarValue(input["timeout"]));
+  }
+
+  const workflowArgs = normalized === "run_dynamic_workflow" && input && input["args"] !== undefined && input["args"] !== null
+    ? input["args"]
+    : undefined;
+  const outputText = getTextFromOutput(tool.output);
+  const outputBlocks: ToolDetailBlock[] = outputText
+    ? [{ type: "text", title: "Output", content: outputText }]
+    : tool.output !== undefined
+      ? [{ type: "json", title: "Output", value: tool.output }]
+      : [];
+
+  return {
+    inputBlocks: [
+      ...(rows.length > 0 ? [{ type: "rows", rows } satisfies ToolDetailBlock] : []),
+      ...(workflowArgs !== undefined ? [{ type: "json", title: "Arguments", value: workflowArgs } satisfies ToolDetailBlock] : []),
+    ],
+    outputBlocks,
   };
 }
 
@@ -545,13 +662,74 @@ function buildSkillDetails(input: Record<string, unknown>, tool: ToolCallData): 
   };
 }
 
-function buildRubberDuckDetails(input: Record<string, unknown>, tool: ToolCallData): StructuredToolDetails {
-  const rows: ToolDetailRow[] = [];
-  appendRow(rows, "Description", getStringField(input, "description"));
-  appendRow(rows, "Agent type", getStringField(input, "agent_type"));
-  appendRow(rows, "Name", getStringField(input, "name"));
+function getSubagentActionLabel(
+  normalizedName: string | undefined,
+  rawInput: Record<string, unknown> | undefined,
+  input: Record<string, unknown> | undefined,
+): string | undefined {
+  if (normalizedName === "read_agent") {
+    return input?.["wait"] === true ? "Wait" : "Read";
+  }
+  if (normalizedName === "write_agent") {
+    return "Message";
+  }
+  if (normalizedName === "list_agents") {
+    return "List";
+  }
+  const collabTool = rawInput && getStringField(rawInput, "type") === "collabAgentToolCall"
+    ? normalizeToolName(getStringField(rawInput, "tool"))
+    : normalizedName;
+  switch (collabTool) {
+    case "sendinput":
+    case "sendmessage":
+    case "followuptask":
+      return "Message";
+    case "wait":
+      return "Wait";
+    case "resumeagent":
+      return "Resume";
+    case "interruptagent":
+      return "Interrupt";
+    case "closeagent":
+      return "Close";
+    case "listagents":
+      return "List";
+    default:
+      return undefined;
+  }
+}
 
-  const prompt = getStringField(input, "prompt");
+function buildSubagentDetails(
+  rawInput: Record<string, unknown> | undefined,
+  tool: ToolCallData,
+  context: ToolMetaContext,
+): StructuredToolDetails {
+  const input = rawInput ? unwrapToolInput(rawInput) : undefined;
+  const normalized = normalizeToolName(tool.name);
+  const rows: ToolDetailRow[] = [];
+  appendRow(rows, "Type", getToolCallExecutionTypeLabel(tool, "subagent", context));
+  appendRow(rows, "Action", getSubagentActionLabel(normalized, rawInput, input));
+  if (input) {
+    appendRow(rows, "Description", getStringField(input, "description"));
+    appendRow(rows, "Agent type", getStringField(input, "agent_type") ?? getStringField(input, "subagent_type"));
+    appendRow(rows, "Name", getStringField(input, "name"));
+    if (isClankyControlToolName(tool.name, "clanky_create_chat")) {
+      appendRow(rows, "Workspace", getDisplayIdentifier(getStringField(input, "workspace")));
+      appendRow(rows, "Host", getDisplayIdentifier(getStringField(input, "host")));
+      appendRow(rows, "Adapter", getStringField(input, "adapter"));
+    }
+    appendRow(rows, "Model", formatModelInput(input["model"]) ?? context.activityModel);
+    appendRow(rows, "Reasoning effort", getStringField(input, "reasoning_effort") ?? getStringField(input, "reasoningEffort"));
+    appendRow(rows, "Scope", getStringField(input, "scope"));
+    if (normalized === "read_agent" && getBooleanField(input, "wait")) {
+      appendRow(rows, "Wait", "Yes");
+    }
+  } else if (context.activityModel) {
+    appendRow(rows, "Model", context.activityModel);
+  }
+
+  const prompt = input ? getStringField(input, "prompt") : undefined;
+  const message = input ? getStringField(input, "message") ?? getStringField(input, "initialMessage") : undefined;
   const outputText = getTextFromOutput(tool.output);
   const outputBlocks: ToolDetailBlock[] = outputText
     ? [{ type: "text", title: "Output", content: outputText }]
@@ -563,6 +741,7 @@ function buildRubberDuckDetails(input: Record<string, unknown>, tool: ToolCallDa
     inputBlocks: [
       ...(rows.length > 0 ? [{ type: "rows", rows } satisfies ToolDetailBlock] : []),
       ...(prompt ? [{ type: "text", title: "Prompt", content: prompt } satisfies ToolDetailBlock] : []),
+      ...(message ? [{ type: "text", title: "Message", content: message } satisfies ToolDetailBlock] : []),
     ],
     outputBlocks,
   };
@@ -589,7 +768,7 @@ function buildTodoDetails(input: Record<string, unknown>, tool: ToolCallData): S
 }
 
 export function getStructuredToolDetails(tool: ToolCallData, context: ToolMetaContext = {}): StructuredToolDetails | null {
-  const kind = inferToolKind(tool);
+  const kind = inferToolKind(tool, context);
 
   if (kind === "apply_patch") {
     const patchText = getPatchInput(tool);
@@ -603,6 +782,10 @@ export function getStructuredToolDetails(tool: ToolCallData, context: ToolMetaCo
       case "glob":
       case "rg":
         return buildFallbackSearchDetails(tool, context);
+      case "subagent":
+        return buildSubagentDetails(undefined, tool, context);
+      case "background_task":
+        return buildBackgroundTaskDetails(undefined, tool, context);
       default:
         return null;
     }
@@ -618,10 +801,12 @@ export function getStructuredToolDetails(tool: ToolCallData, context: ToolMetaCo
     case "rg":
       return buildRgDetails(tool.input, tool, context);
     case "bash":
-      return buildBashDetails(tool.input, tool);
+      return buildBashDetails(tool.input, tool, context);
     case "read_bash":
     case "write_bash":
       return buildShellIoDetails(tool.input, tool);
+    case "background_task":
+      return buildBackgroundTaskDetails(tool.input, tool, context);
     case "sql":
       return buildSqlDetails(tool.input, tool);
     case "github_mcp":
@@ -634,8 +819,8 @@ export function getStructuredToolDetails(tool: ToolCallData, context: ToolMetaCo
       return buildTodoDetails(tool.input, tool);
     case "skill":
       return buildSkillDetails(tool.input, tool);
-    case "rubber_duck":
-      return buildRubberDuckDetails(tool.input, tool);
+    case "subagent":
+      return buildSubagentDetails(tool.input, tool, context);
     case "unknown":
       return null;
   }

@@ -277,7 +277,7 @@ Treat PR badges as chat-list metadata. The controller owns discovery and
 refresh; sidebar visibility and navigation never schedule PR lookups.
 
 Activity opens through framework entity actions while preserving conversation
-DOM, scroll, and composer draft; tool rows link to their own scope.
+DOM, scroll, and composer draft.
 Saved subagent selection stays inside that Activity composition. Reuse the
 normal shared chat transcript presentation and read actions without mounting
 the composer, editable chat lifecycle or input-voice gesture. Keep both parent
