@@ -32,9 +32,8 @@ An explicit channel switches tracks, including returning from a main build
 to an older stable release. `--check --channel latest` checks that channel
 without changing the installation. Channel selection cannot be combined with
 `--version` or `--pre-release`; an exact `--version` remains available.
-If an older rolling CLI cannot read the new build version (or a pre-`v0.6.0`
-macOS CLI checks `latest` after a Linux-only build), rerun the rolling
-installer command above once or update after the next full build.
+If an older rolling CLI cannot read the new build version, rerun the rolling
+installer command above once.
 
 Workers can have a persistent default that takes precedence over version-based
 inference. Read or set it with `clanky worker channel [stable|latest]`; this
@@ -49,50 +48,43 @@ channel, then verifies that its full build version is running. This also applies
 when the previous binary already used that channel. See
 [Mesh worker maintenance](mesh-worker.md#update-servers-and-automatic-workspaces-together).
 
-Main merges do not publish distributions. The **Build and Release Binaries**
-workflow runs daily at 03:00 `America/New_York`, following Eastern daylight
-saving changes. Scheduled runs skip only when the most recently completed full
-main publication attempt succeeded for the current main revision, including
-manual full runs. A later failed full attempt forces recovery on the next
-nightly even if the revision is unchanged; fast Linux-only runs do not satisfy
-the nightly or stable-release complete-publication check.
-Use **Run workflow** on `main` or `bun run build:github <linux|full>` to force
-a rolling publication even without new commits, explicitly choosing `full` or
-`linux` (server Docker images, Linux CLIs, and Pages only, skipping macOS and
-desktop apps):
+Main merges do not publish distributions, and there is no scheduled nightly
+build. Use **Run workflow** on `main` or `bun run build:github <core|full>` to
+publish a rolling build from current `main`, explicitly choosing `core` (server
+Docker images, all Linux/macOS CLIs, and Pages, skipping native desktop apps)
+or `full` (adding macOS and Linux desktop apps):
 
 ```bash
+# Core build (server Docker, Linux/macOS CLIs, Pages)
+bun run build:github core
+
 # Full build (server Docker, Linux/macOS CLIs, macOS/Linux desktop apps, Pages)
 bun run build:github full
-
-# Fast Linux-only build (server Docker, Linux CLIs, Pages)
-bun run build:github linux
 ```
 
-`bun run release` also checks this complete main publication after the user
-confirms a stable release. It reuses a successful full run for the confirmed
-commit, waits for an active full run, or starts the complete workflow
-(`scope=full`) if the build is missing or the latest attempt failed. A failed
-build or a changed main commit prevents release creation. Stable publication
-still builds versioned artifacts; it does not reuse rolling Debug app archives
-as Release assets.
+`bun run release` checks for a complete manual main publication after the user
+confirms a stable release. It reuses a successful `scope=full` run for the
+confirmed commit (ignoring `scope=core` runs), waits for an active full run, or
+starts the complete workflow (`scope=full`) if the build is missing or the
+latest attempt failed. A failed build or a changed main commit prevents release
+creation. Stable publication still builds versioned artifacts; it does not reuse
+rolling Debug app archives as Release assets.
 
-Full main runs build the supported Linux and macOS targets from the selected
-main revision, together with the Docker images and native desktop apps. Fast
-`scope=linux` runs build only the Linux CLI targets, server Docker images, and
-Pages, leaving previously published macOS CLIs and desktop apps intact on the
-`latest` prerelease via per-target entries in `release.json`. Final Pages
-publication waits for Docker (and macOS assets on full runs) and deploys
-without post-deploy HTTP verification.
-Scheduled/manual main runs serialize; PR checks and explicit versioned releases
+Both `core` and `full` main runs build all supported Linux and macOS CLI targets
+from the selected main revision, together with the Docker images and Pages.
+`scope=full` also builds and publishes the macOS and Linux native desktop apps;
+`scope=core` skips native desktop apps and leaves previously published desktop
+app assets and feeds intact on the `latest` prerelease. Final Pages publication
+waits for Docker (and macOS assets on `full` runs) and deploys without
+post-deploy HTTP verification.
+Manual main runs serialize; PR checks and explicit versioned releases
 keep their existing triggers and the native build counter. A rolling
 publication uses one UTC version across the artifacts built in that run.
 Stable Docker images use `YY.M.N`, `YY.M`, `YY`, and `latest`; rolling
 images use `main`.
-After all selected target builds succeed, the shared installer workflow updates
-the prerelease tagged `latest`. Each target in `release.json` records its
-version and revision so partial Linux-only builds preserve prior macOS CLI
-assets and checksums while replacing only obsolete assets for rebuilt targets.
+After all target builds succeed, the shared installer workflow updates
+the prerelease tagged `latest`, recording each target's version and revision in
+`release.json` while replacing obsolete CLI assets.
 Clanky's publication gate and the reusable installer workflow
 (`pablozaiden/installer`) reject or skip commits already superseded by a newer
 published `latest` revision before writing rolling artifacts, while downstream
@@ -124,19 +116,19 @@ channels. See
 [Linux desktop](linux-desktop.md) for download, launch and update instructions.
 
 For both channels, CLI and desktop builds start independently after metadata
-resolves their shared version. An Ubuntu job compiles both Linux CLI targets;
-one Apple Silicon `xcode-27` job compiles both Darwin targets. Both jobs use
-the same Bun entrypoint and Linux also validates types and the client SDK. Only
-Darwin binaries receive Developer ID Application signing with Hardened Runtime
-and secure timestamps. On both channels, the two standalone architectures
-share one Apple notarization submission after compilation; publication requires
-accepted tickets covering their exact signed code hashes. Raw binary filenames
-and checksums remain unchanged. Apple cannot staple tickets to standalone
-executables, so those use online ticket lookup rather than an attached ticket.
-They share the Mac app/controller's signing certificate; see
+resolves their shared version. Ubuntu runners compile all Linux and Darwin CLI
+targets using the same Bun entrypoint (`linux-arm64` runs on `ubuntu-24.04-arm`),
+and Linux also validates types and the client SDK. Only Darwin binaries receive
+Developer ID Application signing with Hardened Runtime and secure timestamps.
+On both channels, the two standalone architectures share one Apple notarization
+submission after compilation; publication requires accepted tickets covering
+their exact signed code hashes. Raw binary filenames and checksums remain
+unchanged. Apple cannot staple tickets to standalone executables, so those use
+online ticket lookup rather than an attached ticket. They share the Mac
+app/controller's signing certificate; see
 [CI signing setup](apple-apps.md#ci-signing-and-notarization).
-The native Apple app job uses the same runner image separately. Metadata and
-publication remain lightweight Linux jobs; Docker and native platform E2E
+The native Apple app job uses the same Linux runner image separately. Metadata
+and publication remain lightweight Linux jobs; Docker and native platform E2E
 tests are unchanged.
 
 GitHub's latest **stable** release endpoint is separate from the tag `latest`.

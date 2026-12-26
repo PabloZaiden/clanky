@@ -501,14 +501,12 @@ export async function loadReleaseMetadata(path = canonicalMetadataPath): Promise
   return validateReleaseMetadata(parsed);
 }
 
-export function installerTargets(metadata: ReleaseMetadata, os?: ReleaseOs): InstallerTarget[] {
-  return metadata.targets
-    .filter((target) => os === undefined || target.os === os)
-    .map((target) => ({
-      os: target.runner,
-      target: target.id,
-      bun_target: target.bunTarget,
-    }));
+export function installerTargets(metadata: ReleaseMetadata): InstallerTarget[] {
+  return metadata.targets.map((target) => ({
+    os: target.runner,
+    target: target.id,
+    bun_target: target.bunTarget,
+  }));
 }
 
 export function installerBinaries(metadata: ReleaseMetadata): InstallerBinary[] {
@@ -692,13 +690,10 @@ export async function runReleaseMetadataCommand(args: string[]): Promise<void> {
       console.log(`Generated ${installerManifestPath}.`);
       return;
     case "installer-targets": {
-      let os: ReleaseOs | undefined;
-      if (args.length === 3 && args[1] === "--os") {
-        os = parseReleaseOs(requireArgument(args, 2, "release OS"), "installer-targets --os");
-      } else if (args.length > 1) {
-        throw new Error("Usage: bun scripts/release-metadata.ts installer-targets [--os <linux|darwin>]");
+      if (args.length > 1) {
+        throw new Error("Usage: bun scripts/release-metadata.ts installer-targets");
       }
-      process.stdout.write(JSON.stringify(installerTargets(metadata, os)));
+      process.stdout.write(JSON.stringify(installerTargets(metadata)));
       return;
     }
     case "installer-binaries":

@@ -1,14 +1,14 @@
 /**
  * Dispatch a rolling GitHub Actions binary build from the remote default branch.
  *
- * Requires an explicit scope choice (`linux` or `full`) with no default.
+ * Requires an explicit scope choice (`core` or `full`) with no default.
  */
 
 import { z } from "zod";
 import { github } from "./release-version";
 
 const workflow = "binary-release.yml";
-const scopeSchema = z.enum(["linux", "full"]);
+const scopeSchema = z.enum(["core", "full"]);
 type BuildScope = z.infer<typeof scopeSchema>;
 
 const dispatchResponseSchema = z.object({
@@ -16,7 +16,7 @@ const dispatchResponseSchema = z.object({
   html_url: z.string().url().optional(),
 });
 
-const usage = "Usage: bun run build:github <linux|full>";
+const usage = "Usage: bun run build:github <core|full>";
 
 function resolveScope(argv: readonly string[]): BuildScope | null {
   if (argv.length > 1) {
@@ -34,14 +34,14 @@ function resolveScope(argv: readonly string[]): BuildScope | null {
   }
 
   console.log("Choose a GitHub build scope:");
-  console.log("  linux - server Docker images, Linux CLIs, and Pages");
-  console.log("  full  - server Docker images, Linux/macOS CLIs, macOS/Linux desktop apps, and Pages");
+  console.log("  core - server Docker images, Linux/macOS CLIs, and Pages");
+  console.log("  full - server Docker images, Linux/macOS CLIs, macOS/Linux desktop apps, and Pages");
   while (true) {
-    const answer = prompt("Build scope (linux/full; Enter to cancel):")?.trim().toLowerCase();
+    const answer = prompt("Build scope (core/full; Enter to cancel):")?.trim().toLowerCase();
     if (!answer) return null;
     const parsed = scopeSchema.safeParse(answer);
     if (parsed.success) return parsed.data;
-    console.error("Choose linux or full.");
+    console.error("Choose core or full.");
   }
 }
 
