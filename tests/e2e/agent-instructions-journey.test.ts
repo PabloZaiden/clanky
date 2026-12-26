@@ -185,7 +185,7 @@ for (const provider of providers) {
       expect(combinedReported!.indexOf(userMarker)).toBeLessThan(combinedReported!.indexOf(workspaceMarker));
 
       // Instructions are preserved across server restart + native session resume.
-      await application.restart();
+      await application.restart(provider.adapter === "codex" ? { env: { CODEX_E2E_OVERLOAD_HISTORY: "1" } } : {});
       const resumedSnapshot = await queryInstructions(
         application,
         combinedChat.config.id,

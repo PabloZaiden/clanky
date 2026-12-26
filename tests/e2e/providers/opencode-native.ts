@@ -55,6 +55,7 @@ interface Plugin {
 }
 
 const sessions = new Map<string, Session>();
+let unavailableHistory = process.env["OPENCODE_E2E_UNAVAILABLE_HISTORY"] === "1";
 const active = new Map<string, {
   prompt: string; abort: AbortController; running?: Promise<void>; background?: BackgroundWork;
 }>();
@@ -433,6 +434,10 @@ const server = Bun.serve({
     }
     if (operation === "message") {
       const cursorParam = url.searchParams.get("cursor");
+      if (cursorParam && unavailableHistory) {
+        unavailableHistory = false;
+        return new Response(null, { status: 503 });
+      }
       const orderParam = url.searchParams.get("order");
       if (cursorParam && orderParam) {
         return Response.json(

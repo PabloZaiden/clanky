@@ -44,7 +44,7 @@ interface Session {
 }
 
 const sessions = new Map<string, Session>();
-const recovering = new Map<string, { rejectRead: boolean; history: PromiseWithResolvers<void> }>();
+const recovering = new Map<string, { remainingReadFailures: number; history: PromiseWithResolvers<void> }>();
 const pending = new Map<string, {
   session: Session; name: string; timer?: ReturnType<typeof setTimeout>; resolve?: (value: unknown) => void;
 }>();
@@ -529,7 +529,8 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
       if (!session) throw new Error("Copilot session unavailable.");
       const child = session.children?.[0];
       if (child && session.prompt.includes("[delayed-child-history]") && !recovering.has(session.id)) {
-        recovering.set(session.id, { rejectRead: true, history: Promise.withResolvers<void>() });
+        // Copilot can reject the same page repeatedly while evicting cold history.
+        recovering.set(session.id, { remainingReadFailures: 3, history: Promise.withResolvers<void>() });
         session.events.push({
           id: crypto.randomUUID(), timestamp: new Date().toISOString(), parentId: null,
           type: "assistant.message", agentId: child.id,
@@ -718,8 +719,8 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
       const agentIds = Array.isArray(params["agentIds"]) ? params["agentIds"] : undefined;
       const recovery = recovering.get(session!.id);
       const recoveringParent = recovery && params["agentScope"] === "primary";
-      if (recoveringParent && recovery.rejectRead && params["cursor"]) {
-        recovery.rejectRead = false;
+      if (recoveringParent && recovery.remainingReadFailures > 0 && params["cursor"]) {
+        recovery.remainingReadFailures--;
         write({ id: frame.id, error: { code: -32603, message: "History read failed" } });
         return;
       }

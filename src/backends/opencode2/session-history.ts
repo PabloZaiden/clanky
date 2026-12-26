@@ -7,6 +7,7 @@ import type { OpenCodeClient, SessionMessageInfo } from "@opencode/client";
 import type { HarnessHistoryEvent } from "@/shared/harness-history";
 import type { HarnessEvent, HarnessEventPayload, HarnessEventScope } from "@/shared/harness-events";
 import { NativeSessionHistory } from "../native-session-history";
+import type { HistoryRead } from "../native-history-reader";
 import { HarnessError } from "../harness-errors";
 import { OpenCodeEventTranslator, translateOpenCodeFailure } from "./event-translator";
 import { NativeSubagentHistory, type NativeHistoryCollector } from "../native-subagent-history";
@@ -15,32 +16,50 @@ import {
   redactProviderImagePayloads,
 } from "../provider-image-output";
 
-export async function* readOpenCodeSessionHistory(client: OpenCodeClient, sessionId: string): AsyncGenerator<HarnessHistoryEvent[]> {
-  yield* readOpenCodeHistory(client, sessionId, new NativeSessionHistory());
+export async function* readOpenCodeSessionHistory(client: OpenCodeClient, sessionId: string, read: HistoryRead): AsyncGenerator<HarnessHistoryEvent[]> {
+  yield* readOpenCodeHistory(client, sessionId, new NativeSessionHistory(), read);
 }
 
-export async function* readOpenCodeSubagentHistory(client: OpenCodeClient, sessionId: string, signal?: AbortSignal) {
-  return yield* readOpenCodeHistory(client, sessionId, new NativeSubagentHistory(sessionId), sessionId, signal);
+export async function* readOpenCodeSubagentHistory(client: OpenCodeClient, sessionId: string, read: HistoryRead) {
+  return yield* readOpenCodeHistory(client, sessionId, new NativeSubagentHistory(sessionId), read, sessionId);
 }
 
 async function* readOpenCodeHistory<TEvent extends HarnessEvent>(
-  client: OpenCodeClient, sessionId: string, history: NativeHistoryCollector<TEvent>, activityId?: string, cancellation?: AbortSignal,
+  client: OpenCodeClient, sessionId: string, history: NativeHistoryCollector<TEvent>, read: HistoryRead, activityId?: string,
 ): AsyncGenerator<TEvent[], string | undefined> {
   const translator = new OpenCodeEventTranslator();
   const native = { adapter: "opencode2" as const, conversationId: sessionId };
   const scope: HarnessEventScope = activityId ? { kind: "child", activityId, native } : { kind: "principal", native };
   const controller = new AbortController();
-  const signal = cancellation ? AbortSignal.any([controller.signal, cancellation]) : controller.signal;
+  const signal = AbortSignal.any([controller.signal, read.signal]);
   const timer = setTimeout(() => controller.abort(), 30_000);
+  const openLog = () => client.session.log({
+    sessionID: sessionId, after: translator.sequence, follow: false,
+  }, { signal })[Symbol.asyncIterator]();
+  let log: ReturnType<typeof openLog> | undefined;
   let started = false;
   try {
-    for await (const event of client.session.log({ sessionID: sessionId, follow: false }, { signal })) {
+    for (;;) {
+      const next = await read.request(async () => {
+        signal.throwIfAborted();
+        log ??= openLog();
+        try {
+          return await log.next();
+        } catch (error) {
+          // A rejected iterator is spent. Reopen after the last validated event.
+          log = undefined;
+          signal.throwIfAborted();
+          throw error;
+        }
+      });
+      if (next.done) break;
+      const event = next.value;
       if (event.type === "log.synced") {
         if (event.aggregateID !== sessionId) {
           throw new HarnessError("harness_event_gap", "The native history synchronization boundary is incomplete.");
         }
         if (!started && translator.sequence === undefined) {
-          yield* readOpenCodeMessageHistory(client, sessionId, history, scope, signal);
+          yield* readOpenCodeMessageHistory(client, sessionId, history, scope, signal, read);
           return event.seq !== undefined && event.seq > 0 ? String(event.seq) : undefined;
         }
         if (event.seq !== translator.sequence) {
@@ -64,11 +83,13 @@ async function* readOpenCodeHistory<TEvent extends HarnessEvent>(
     }
     throw new HarnessError("harness_event_gap", "The native history stream ended before synchronization.");
   } catch (error) {
+    read.signal.throwIfAborted();
     if (error instanceof HarnessError) throw error;
     throw new HarnessError("harness_event_gap", "Native history could not be recovered.", { cause: error });
   } finally {
     controller.abort();
     clearTimeout(timer);
+    await log?.return?.();
   }
 }
 
@@ -78,16 +99,20 @@ async function* readOpenCodeMessageHistory<TEvent extends HarnessEvent>(
   history: NativeHistoryCollector<TEvent>,
   scope: HarnessEventScope,
   signal: AbortSignal,
+  read: HistoryRead,
 ): AsyncGenerator<TEvent[]> {
   let cursor: string | undefined;
   const seenCursors = new Set<string>();
   for (let page = 0; page < 1000; page += 1) {
-    const response = await client.message.list(
-      cursor
-        ? { sessionID: sessionId, limit: 100, cursor }
-        : { sessionID: sessionId, order: "asc", limit: 100 },
-      { signal },
-    );
+    const response = await read.request(() => {
+      signal.throwIfAborted();
+      return client.message.list(
+        cursor
+          ? { sessionID: sessionId, limit: 100, cursor }
+          : { sessionID: sessionId, order: "asc", limit: 100 },
+        { signal },
+      );
+    });
     for (const message of response.data) {
       for (const translated of translatePersistedMessage(message, scope)) {
         history.append(translated);
