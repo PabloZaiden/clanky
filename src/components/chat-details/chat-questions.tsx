@@ -32,7 +32,11 @@ import { MicrophoneIcon } from "../common";
 import { VoiceListeningPanel } from "../conversation-composer/voice-listening-panel";
 import { useHarnessInputReconciliationStatuses } from "../harness-input-reconciliation";
 import { getEligibleQueuedQuestionMessages } from "./queued-question-answers";
-import type { EligibleQueuedQuestionMessage, QueuedQuestionFillCommand } from "./types";
+import type {
+  EligibleQueuedQuestionMessage,
+  LinkedQueuedQuestionTarget,
+  QueuedQuestionFillCommand,
+} from "./types";
 
 const actionClass = "py-1 text-xs text-gray-500 underline decoration-dotted underline-offset-2 hover:text-gray-900 disabled:opacity-50 dark:text-gray-400 dark:hover:text-gray-100";
 
@@ -313,8 +317,10 @@ function QuestionForm({
   transcriptionAvailable,
   eligibleQueuedMessages,
   queuedFillCommand,
+  linkedQuestionTargets,
   externalSubmitting,
   onDirectSubmitQueuedAnswer,
+  onFillQueuedAnswer,
   onLinkedQueuedMessagesChange,
   onChatSnapshot,
 }: {
@@ -325,8 +331,10 @@ function QuestionForm({
   transcriptionAvailable: boolean;
   eligibleQueuedMessages: readonly EligibleQueuedQuestionMessage[];
   queuedFillCommand?: QueuedQuestionFillCommand | null;
+  linkedQuestionTargets?: ReadonlyMap<string, LinkedQueuedQuestionTarget>;
   externalSubmitting: boolean;
   onDirectSubmitQueuedAnswer?: (requestId: string, queuedMessage: QueuedChatMessage) => Promise<void>;
+  onFillQueuedAnswer?: (requestId: string, questionIndex: number, queuedMessage: QueuedChatMessage) => void;
   onLinkedQueuedMessagesChange?: (
     requestId: string,
     links: ReadonlyArray<{ questionIndex: number; queuedMessageId: string }>,
@@ -343,6 +351,8 @@ function QuestionForm({
     if (!draft) return "";
     return getStoredConversationComposerDraft(answerDraftId(chatId, request.requestId, index))?.message ?? "";
   }));
+  const customRef = useRef(custom);
+  customRef.current = custom;
   useDraftFlush(useCallback(() => drafts.forEach((draft) => draft?.flush()), [drafts]));
   const [attachments, setAttachments] = useState<ComposerAttachment[][]>(() => request.questions.map(() => []));
   const attachmentsRef = useRef(attachments);
@@ -387,8 +397,12 @@ function QuestionForm({
     [eligibleQueuedMessages],
   );
 
-  // Drop links if a queued message was removed, edited, or admitted elsewhere.
+  const submissionInFlight = submitting || externalSubmitting || request.status === "submitting";
+
+  // Drop links if a queued message was removed, edited, or admitted elsewhere,
+  // preserving them while this submission is in flight so a rollback to pending retains links.
   useEffect(() => {
+    if (submissionInFlight) return;
     setLinkedQueuedIds((current) => {
       let changed = false;
       const next = current.map((id) => {
@@ -400,18 +414,18 @@ function QuestionForm({
       });
       return changed ? next : current;
     });
-  }, [eligibleQueuedById]);
+  }, [eligibleQueuedById, submissionInFlight]);
 
   useEffect(() => {
     if (!onLinkedQueuedMessagesChange) return;
     const links: Array<{ questionIndex: number; queuedMessageId: string }> = [];
     linkedQueuedIds.forEach((queuedMessageId, questionIndex) => {
-      if (queuedMessageId && eligibleQueuedById.has(queuedMessageId)) {
+      if (queuedMessageId && (submissionInFlight || eligibleQueuedById.has(queuedMessageId))) {
         links.push({ questionIndex, queuedMessageId });
       }
     });
     onLinkedQueuedMessagesChange(request.requestId, links);
-  }, [eligibleQueuedById, linkedQueuedIds, onLinkedQueuedMessagesChange, request.requestId]);
+  }, [eligibleQueuedById, linkedQueuedIds, onLinkedQueuedMessagesChange, request.requestId, submissionInFlight]);
 
   useEffect(() => () => {
     onLinkedQueuedMessagesChange?.(request.requestId, []);
@@ -426,9 +440,12 @@ function QuestionForm({
     }));
   }, []);
 
-  function updateValues(index: number, selection: string[]): void {
+  const updateValues = useCallback((index: number, selection: string[]): void => {
     setValues((current) => current.map((value, position) => position === index ? selection : value));
-  }
+    if (!request.questions[index]!.multiple && selection.length > 0) {
+      setLinkedQueuedIds((current) => current[index] === null ? current : current.map((id, pos) => pos === index ? null : id));
+    }
+  }, [request.questions]);
 
   function updateCustom(index: number, text: string): void {
     setCustom((current) => current.map((value, position) => position === index ? text : value));
@@ -441,10 +458,10 @@ function QuestionForm({
 
   const updateAttachments = useCallback((index: number, images: ComposerAttachment[]): void => {
     replaceAttachmentsAt(index, images);
-    if (images.length === 0 && !custom[index]?.trim()) {
+    if (images.length === 0 && !customRef.current[index]?.trim()) {
       setLinkedQueuedIds((current) => current[index] === null ? current : current.map((id, pos) => pos === index ? null : id));
     }
-  }, [custom, replaceAttachmentsAt]);
+  }, [replaceAttachmentsAt]);
 
   const clearLinkedQuestion = useCallback((index: number): void => {
     setLinkedQueuedIds((current) => current.map((id, pos) => pos === index ? null : id));
@@ -489,7 +506,7 @@ function QuestionForm({
       updateValues(index, []);
     }
     setFocusNonces((current) => current.map((nonce, pos) => pos === index ? nonce + 1 : nonce));
-  }, [drafts, linkedQueuedIds, request.questions]);
+  }, [drafts, linkedQueuedIds, request.questions, updateValues]);
 
   const lastFillNonceRef = useRef<number>(0);
   useEffect(() => {
@@ -516,11 +533,20 @@ function QuestionForm({
       void onDirectSubmitQueuedAnswer(request.requestId, queuedMessage);
       return;
     }
+    if (onFillQueuedAnswer) {
+      onFillQueuedAnswer(request.requestId, index, queuedMessage);
+      return;
+    }
     fillFromQueuedMessage(index, queuedMessage);
   }
 
   async function submit(): Promise<void> {
     if (!canSubmit) return;
+    const consumedQueuedMessageIds = [
+      ...new Set(
+        linkedQueuedIds.filter((id): id is string => id !== null && eligibleQueuedById.has(id)),
+      ),
+    ];
     const controller = new AbortController();
     operation.current = controller;
     setSubmitting(true);
@@ -538,11 +564,6 @@ function QuestionForm({
       const uploadedGroups = attachments.map((group) =>
         group.map(() => uploadedFlat[uploadOffset++]!),
       );
-      const consumedQueuedMessageIds = [
-        ...new Set(
-          linkedQueuedIds.filter((id): id is string => id !== null && eligibleQueuedById.has(id)),
-        ),
-      ];
       const { chat } = await apiRequest<{ chat: Chat }>(
         `/api/chats/${encodeURIComponent(chatId)}/questions/${encodeURIComponent(request.requestId)}`,
         {
@@ -598,6 +619,11 @@ function QuestionForm({
         const currentLinkedId = linkedQueuedIds[index] ?? null;
         const linkedEntry = currentLinkedId ? eligibleQueuedById.get(currentLinkedId) : undefined;
         const excludedIds = new Set(linkedQueuedIds.filter((id): id is string => id !== null));
+        if (linkedQuestionTargets) {
+          for (const queuedMessageId of linkedQuestionTargets.keys()) {
+            excludedIds.add(queuedMessageId);
+          }
+        }
         const availableQueued = eligibleQueuedMessages.filter((entry) => !excludedIds.has(entry.message.id));
         const directSubmit = request.questions.length === 1 && !question.multiple && Boolean(onDirectSubmitQueuedAnswer);
         return (
@@ -649,8 +675,10 @@ export function ChatQuestions({
   readOnly,
   transcriptionAvailable,
   queuedFillCommand,
+  linkedQuestionTargets,
   externalSubmittingRequestId,
   onDirectSubmitQueuedAnswer,
+  onFillQueuedAnswer,
   onLinkedQueuedMessagesChange,
   onChatSnapshot,
   onAnswerInputFocusChange,
@@ -666,8 +694,10 @@ export function ChatQuestions({
   readOnly: boolean;
   transcriptionAvailable: boolean;
   queuedFillCommand?: QueuedQuestionFillCommand | null;
+  linkedQuestionTargets?: ReadonlyMap<string, LinkedQueuedQuestionTarget>;
   externalSubmittingRequestId?: string | null;
   onDirectSubmitQueuedAnswer?: (requestId: string, queuedMessage: QueuedChatMessage) => Promise<void>;
+  onFillQueuedAnswer?: (requestId: string, questionIndex: number, queuedMessage: QueuedChatMessage) => void;
   onLinkedQueuedMessagesChange?: (
     requestId: string,
     links: ReadonlyArray<{ questionIndex: number; queuedMessageId: string }>,
@@ -727,8 +757,10 @@ export function ChatQuestions({
           transcriptionAvailable={transcriptionAvailable}
           eligibleQueuedMessages={eligibleQueuedMessages}
           queuedFillCommand={queuedFillCommand}
+          linkedQuestionTargets={linkedQuestionTargets}
           externalSubmitting={externalSubmittingRequestId === request.requestId}
           onDirectSubmitQueuedAnswer={onDirectSubmitQueuedAnswer}
+          onFillQueuedAnswer={onFillQueuedAnswer}
           onLinkedQueuedMessagesChange={onLinkedQueuedMessagesChange}
           prompt={prompt} readOnly={readOnly} onChatSnapshot={onChatSnapshot} />;
       })}

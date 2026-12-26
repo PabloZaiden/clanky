@@ -203,7 +203,17 @@ export class ChatQuestionService {
         if (request.responseMode === "message") {
           const latest = await this.requireChat(chatId);
           const status = latest.state.harness?.questions?.find((entry) => entry.requestId === requestId)?.status;
-          if (status === "pending" || status === "unconfirmed" || status === "answered") throw error;
+          if (status === "pending") {
+            await this.restoreConsumedQueuedMessages(chatId, requestId, consumed.messages);
+            throw error;
+          }
+          if (status === "unconfirmed" || status === "answered") {
+            const fullChat = await this.dependencies.state.getChat(chatId);
+            if (fullChat) {
+              await this.releaseUnretainedQueuedBlobs(fullChat, consumed.messages);
+            }
+            throw error;
+          }
           if (error instanceof ChatBusyError || isHarnessInputValidationError(error)
             || error instanceof HarnessError && error.code === "harness_input_capacity") {
             await this.replace(latest, requestId, { status: "pending", error: undefined }, {
@@ -342,6 +352,27 @@ export class ChatQuestionService {
       }
     } catch {
       // Best-effort cleanup of newly claimed blobs on rejected reply.
+    }
+  }
+
+  private async restoreConsumedQueuedMessages(
+    chatId: string,
+    requestId: string,
+    messages: readonly QueuedChatMessage[],
+  ): Promise<void> {
+    if (messages.length === 0) return;
+    let restored = false;
+    const updated = await this.dependencies.state.mutateState(chatId, (current) => {
+      const target = current.state.harness?.questions?.find((entry) => entry.requestId === requestId);
+      if (target?.status !== "pending") return undefined;
+      restored = true;
+      return {
+        ...current.state,
+        queuedMessages: prependQueuedMessages(current.state.queuedMessages, messages),
+      };
+    });
+    if (restored) {
+      this.dependencies.state.emitChatUpdated(updated);
     }
   }
 

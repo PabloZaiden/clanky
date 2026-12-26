@@ -30,8 +30,10 @@ export function ChatTranscript({
   readAloudStatus,
   transcriptMessageIds,
   queuedFillCommand,
+  linkedQuestionTargets,
   externalSubmittingRequestId,
   onDirectSubmitQueuedAnswer,
+  onFillQueuedAnswer,
   onLinkedQueuedMessagesChange,
 }: ChatTranscriptProps) {
   const readOnly = useWorkspaceReadOnly();
@@ -127,8 +129,10 @@ export function ChatTranscript({
             readOnly={readOnly}
             transcriptionAvailable={transcriptionAvailable}
             queuedFillCommand={queuedFillCommand}
+            linkedQuestionTargets={linkedQuestionTargets}
             externalSubmittingRequestId={externalSubmittingRequestId}
             onDirectSubmitQueuedAnswer={onDirectSubmitQueuedAnswer}
+            onFillQueuedAnswer={onFillQueuedAnswer}
             onLinkedQueuedMessagesChange={onLinkedQueuedMessagesChange}
             onChatSnapshot={onChatSnapshot}
             onAnswerInputFocusChange={onQuestionAnswerFocusChange}

@@ -362,6 +362,23 @@ export function ChatDetails({
     }
   }, [applyChatSnapshot, chatId, notifyError, readOnly, refreshChat]);
 
+  const handleFillQueuedAnswer = useCallback((
+    requestId: string,
+    questionIndex: number,
+    queuedMessage: QueuedChatMessage,
+  ): void => {
+    if (readOnly || submittingQueuedAnswerRef.current || editingQueuedMessageRef.current) {
+      return;
+    }
+    queuedFillSeqRef.current += 1;
+    setQueuedFillCommand({
+      nonce: queuedFillSeqRef.current,
+      requestId,
+      questionIndex,
+      queuedMessage,
+    });
+  }, [readOnly]);
+
   const handleUseQueuedMessageAsAnswer = useCallback((
     queuedMessage: QueuedChatMessage,
     target: QueuedQuestionAnswerTarget,
@@ -373,14 +390,8 @@ export function ChatDetails({
       void handleDirectSubmitQueuedAnswer(target.requestId, queuedMessage);
       return;
     }
-    queuedFillSeqRef.current += 1;
-    setQueuedFillCommand({
-      nonce: queuedFillSeqRef.current,
-      requestId: target.requestId,
-      questionIndex: target.questionIndex,
-      queuedMessage,
-    });
-  }, [handleDirectSubmitQueuedAnswer, readOnly]);
+    handleFillQueuedAnswer(target.requestId, target.questionIndex, queuedMessage);
+  }, [handleDirectSubmitQueuedAnswer, handleFillQueuedAnswer, readOnly]);
 
   const performEditQueuedMessage = useCallback(async (queuedMessageId: string): Promise<void> => {
     if (
@@ -704,8 +715,10 @@ export function ChatDetails({
             readAloudStatus={voicePlayback.status === "idle" ? null : voicePlayback.status}
             transcriptMessageIds={transcriptMessageIds}
             queuedFillCommand={queuedFillCommand}
+            linkedQuestionTargets={linkedQuestionTargets}
             externalSubmittingRequestId={submittingQueuedAnswer?.requestId ?? null}
             onDirectSubmitQueuedAnswer={!readOnly ? handleDirectSubmitQueuedAnswer : undefined}
+            onFillQueuedAnswer={!readOnly ? handleFillQueuedAnswer : undefined}
             onLinkedQueuedMessagesChange={handleLinkedQueuedMessagesChange}
           />
         </div>

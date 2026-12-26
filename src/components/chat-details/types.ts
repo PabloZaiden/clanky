@@ -71,8 +71,10 @@ export interface ChatTranscriptProps {
   readAloudStatus: "generating" | "playing" | null;
   transcriptMessageIds?: ReadonlySet<string>;
   queuedFillCommand?: QueuedQuestionFillCommand | null;
+  linkedQuestionTargets?: ReadonlyMap<string, LinkedQueuedQuestionTarget>;
   externalSubmittingRequestId?: string | null;
   onDirectSubmitQueuedAnswer?: (requestId: string, queuedMessage: QueuedChatMessage) => Promise<void>;
+  onFillQueuedAnswer?: (requestId: string, questionIndex: number, queuedMessage: QueuedChatMessage) => void;
   onLinkedQueuedMessagesChange?: (
     requestId: string,
     links: ReadonlyArray<{ questionIndex: number; queuedMessageId: string }>,
