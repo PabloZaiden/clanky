@@ -6,7 +6,6 @@ import {
   ControlRequestsResponseSchema,
   ControlApprovalPolicySchema,
   CreateControlCredentialSchema, ControlCredentialSummarySchema,
-  CONTROL_REQUEST_MAX_BYTES,
 } from "@/contracts/schemas/control";
 import { z } from "zod";
 import { CLANKY_CONTROL_SCOPE } from "@/shared/context-api-key";
@@ -29,6 +28,7 @@ const ERROR_STATUS: Readonly<Record<string, number>> = {
   control_workspace_unavailable: 404, control_context_unavailable: 410,
   control_authority_unavailable: 403, control_context_ended: 410,
   control_request_unavailable: 410, control_tool_unavailable: 404,
+  control_artifact_unavailable: 404,
   control_client_unavailable: 409,
   control_busy: 429, control_credential_limit: 409, control_cancelled: 499,
   control_unavailable: 503,
@@ -122,7 +122,8 @@ export const controlRoutes = defineRoutes({
     description: "Invoke one authorized shared control tool. Browser context is provenance, not authority.",
     operations: { POST: { requestSchema: ControlToolInvocationSchema, automation: EXCLUDED_INFRASTRUCTURE } },
     async POST(req, ctx) {
-      const body = await parseAndValidate(ControlToolInvocationSchema, req, { maxBodyBytes: CONTROL_REQUEST_MAX_BYTES });
+      ctx.server?.timeout(req, 0);
+      const body = await parseAndValidate(ControlToolInvocationSchema, req);
       if (!body.success) return body.response;
       try {
         const api = control();
@@ -167,6 +168,7 @@ export const controlRoutes = defineRoutes({
     description: "Account approval or rejection of an exact frozen control operation, excluded from workspace execution tools.",
     operations: { POST: { requestSchema: ControlDecisionSchema, automation: EXCLUDED_HUMAN_ONLY } },
     async POST(req, ctx) {
+      ctx.server?.timeout(req, 0);
       try {
         const api = control();
         requireAccountInteraction(ctx);

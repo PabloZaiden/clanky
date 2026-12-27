@@ -25,6 +25,7 @@ export const workspaceExecRoutes = defineRoutes({
     },
     responseSchema: WorkspaceExecResponseSchema,
     async POST(req, ctx): Promise<Response> {
+      ctx.server?.timeout(req, 0);
       const parsed = await parseAndValidate(WorkspaceExecRequestSchema, req);
       if (!parsed.success) {
         return parsed.response;

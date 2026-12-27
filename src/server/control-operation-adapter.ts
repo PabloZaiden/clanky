@@ -17,9 +17,7 @@ export function createControlOperationAuthority(
   return new ControlOperationAuthority({
     grant: access.grant, catalog, revalidate: access.revalidate,
     dispatch: async (input, authorized) => {
-      const controller = new AbortController();
-      const signal = AbortSignal.any([input.signal, controller.signal]);
-      const timer = setTimeout(() => controller.abort(), 30_000);
+      const signal = input.signal;
       let abortListener: (() => void) | undefined;
       let request: Request | undefined;
       try {
@@ -66,7 +64,6 @@ export function createControlOperationAuthority(
           message: "No authoritative result was received. Inspect the target before repeating a mutation." };
       } finally {
         if (request?.body && !request.body.locked) await request.body.cancel();
-        clearTimeout(timer);
         if (abortListener) signal.removeEventListener("abort", abortListener);
       }
     },

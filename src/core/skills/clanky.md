@@ -64,6 +64,17 @@ For binary operations follow `bodyFileRequired`, `responseFileRequired`
 and `requestHeaders`. Use absolute paths on the admitted execution host.
 Approval applies to frozen input bytes. Do not overwrite without permission.
 
+## Large tool outputs
+
+Never return more than ~64 KB of content inline from commands or tools
+you author or run. When output can exceed that size, write the full
+payload to a file on the execution host and return a compact reference
+(file path, byte/line count and brief summary or index) so callers read
+only what they need, or paginate results. When a Clanky control tool
+spills a large result (over 200 KB) to a session artifact and returns an
+`artifactId`, read targeted byte or line ranges with
+`clanky_read_tool_result`.
+
 ## Replies
 
 Use `clanky_html_render` when available for requested visuals or charts

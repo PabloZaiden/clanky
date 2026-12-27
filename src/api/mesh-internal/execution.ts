@@ -136,7 +136,8 @@ export const meshExecutionRoutes = defineRoutes({
       POST: { requestSchema: undefined, querySchema: undefined, automation: excludeFromAllAutomation("infrastructure", "Internal authenticated Mesh executor RPC bridge.") },
     },
     tags: ["mesh", "internal", "execution"],
-    async POST(req): Promise<Response> {
+    async POST(req, ctx): Promise<Response> {
+      ctx.server?.timeout(req, 0);
       const parsed = await parseAndValidate(MeshExecutionRpcRequestSchema, req);
       if (!parsed.success) return parsed.response;
       const headerError = validateMeshSessionHeaders(
@@ -252,7 +253,8 @@ export const meshExecutionRoutes = defineRoutes({
         return internalMeshErrorResponse(error);
       }
     },
-    async POST(req): Promise<Response> {
+    async POST(req, ctx): Promise<Response> {
+      ctx.server?.timeout(req, 0);
       const validation = validateRequest(
         MeshExecutionFileWriteQuerySchema,
         Object.fromEntries(new URL(req.url).searchParams.entries()),

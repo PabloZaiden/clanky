@@ -1,5 +1,4 @@
 import { createLogger } from "@pablozaiden/webapp/server";
-import { CONTROL_REQUEST_MAX_BYTES } from "@/contracts/schemas/control";
 import { ControlToolRequestSchema, type ControlToolRequest, type ControlToolFailure } from "@/contracts/schemas/control-tool-transport";
 import type { ManagedContextIdentity } from "@/shared/context-api-key";
 import type { ControlAccess } from "./control-session-service";
@@ -49,12 +48,7 @@ export async function requestControlTool(
   catch (error) {
     throw new DomainError("control_request_invalid", "The control request must be JSON serializable.", { cause: error });
   }
-  if (Buffer.byteLength(serialized) > CONTROL_REQUEST_MAX_BYTES) {
-    throw new DomainError("control_request_invalid", "The control request exceeds the supported size limit.");
-  }
-  const bounded = connection.deferWhileDisconnected
-    ? signal ?? new AbortController().signal
-    : AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]);
+  const bounded = signal ?? new AbortController().signal;
   bounded.throwIfAborted();
   const parsed = ControlToolRequestSchema.safeParse(JSON.parse(serialized));
   if (!parsed.success) throw new DomainError("control_request_invalid", "The control request is invalid.");
@@ -77,8 +71,8 @@ export async function requestControlTool(
   catch (error) {
     throw new DomainError("control_result_invalid", "The control result is not JSON serializable.", { cause: error });
   }
-  if (response === undefined || Buffer.byteLength(response) > 1024 * 1024) {
-    throw new DomainError("control_result_invalid", "The control result exceeds the supported size limit.");
+  if (response === undefined) {
+    throw new DomainError("control_result_invalid", "The control result is not JSON serializable.");
   }
   return JSON.parse(response) as unknown;
 }

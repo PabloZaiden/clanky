@@ -6,7 +6,6 @@ import type {
   CommandExecRequest,
   CommandExecResult,
 } from "@/contracts/schemas";
-import { WORKSPACE_EXEC_MAX_OUTPUT_BYTES } from "@/shared/mesh-execution";
 import {
   isCommandOutputLimitError,
   resolveCommandExecutorDirectory,
@@ -101,8 +100,8 @@ export async function executeCommand(
   try {
     return await executor.exec(request.command, request.args, {
       cwd,
-      timeout: request.timeoutMs,
-      maxOutputBytes: WORKSPACE_EXEC_MAX_OUTPUT_BYTES,
+      timeout: request.timeoutMs ?? null,
+      longRunning: true,
       signal,
       logFailures: false,
     });

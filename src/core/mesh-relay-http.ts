@@ -251,6 +251,12 @@ export async function serveMeshRelayHttpStream(
   });
 
   let responseReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let responseCompleted = false;
+  void stream.waitUntilClosed().then(() => {
+    if (!responseCompleted) {
+      controller.abort();
+    }
+  });
   try {
     const response = await options.dispatch(request)
       ?? new Response(
@@ -292,6 +298,7 @@ export async function serveMeshRelayHttpStream(
       }
     }
     await sender.complete();
+    responseCompleted = true;
   } catch (error) {
     log.warn("The inbound Mesh relay HTTP stream failed", {
       path: url.pathname,

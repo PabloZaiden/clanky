@@ -331,6 +331,7 @@ export class MeshCommandExecutorClient {
   private sessionGeneration = 0;
   private sessionRenewalTimer: ReturnType<typeof setTimeout> | undefined;
   private sessionRenewalController: AbortController | null = null;
+  private sessionRenewalPromise: Promise<void> | null = null;
   private sessionRenewalAttempt = 0;
   private readonly activeOperationControllers = new Set<AbortController>();
   private readonly activeRequestControllers = new Set<AbortController>();
@@ -739,68 +740,78 @@ export class MeshCommandExecutorClient {
     const controller = new AbortController();
     this.sessionRenewalController = controller;
     const attempt = this.sessionRenewalAttempt + 1;
-    try {
-      const expiresAt = await this.requestSessionRenewal(session, controller.signal);
-      if (
-        generation !== this.sessionGeneration
-        || this.session !== session
-      ) {
-        return;
-      }
-      this.session = { ...session, expiresAt };
-      this.sessionRenewalAttempt = 0;
-      this.scheduleSessionRenewal(generation);
-    } catch (error) {
-      if (
-        controller.signal.aborted
-        || generation !== this.sessionGeneration
-        || this.session !== session
-      ) {
-        return;
-      }
-      this.sessionRenewalAttempt = attempt;
-      const terminal = error instanceof DomainError && (
-        error.code === "mesh_execution_session_expired"
-        || error.code === "mesh_execution_session_invalid"
-        || error.code === "mesh_execution_context_changed"
-        || error.code === "mesh_execution_capability_unavailable"
-        || error.code === "mesh_remote_execution_disabled"
-        || error.code === "mesh_peer_not_trusted"
-        || error.code === "mesh_execution_protocol_mismatch"
-      );
-      const retryDelayMs = Math.min(
-        MESH_SESSION_RENEWAL_MAX_RETRY_MS,
-        MESH_SESSION_RENEWAL_RETRY_MS * (2 ** Math.min(attempt - 1, 3)),
-      );
-      const remainingMs = Math.max(0, session.expiresAt - Date.now());
-      const details = {
-        sessionId: session.sessionId,
-        attempt,
-        remainingMs,
-        error: String(error),
-      };
-      if (terminal || remainingMs <= MESH_SESSION_RENEWAL_SAFETY_MARGIN_MS) {
-        log.error(terminal
-          ? "Mesh session renewal became unrecoverable"
-          : "Mesh session renewal window elapsed", details);
-        if (this.channel === MESH_EXECUTION_CHANNEL) {
-          const failure = error instanceof DomainError ? error : new DomainError(
-            "mesh_execution_session_expired",
-            "The Mesh execution session could not be renewed.",
-            { cause: error },
-          );
-          for (const operationController of this.activeOperationControllers) {
-            operationController.abort(failure);
-          }
-          this.session = null;
+    const renewal = (async () => {
+      try {
+        const expiresAt = await this.requestSessionRenewal(session, controller.signal);
+        if (
+          generation !== this.sessionGeneration
+          || this.session !== session
+        ) {
+          return;
         }
-      } else {
-        log.warn("Mesh session renewal failed; retrying", details);
-        this.scheduleSessionRenewal(generation, retryDelayMs);
+        this.session = { ...session, expiresAt };
+        this.sessionRenewalAttempt = 0;
+        this.scheduleSessionRenewal(generation);
+      } catch (error) {
+        if (
+          controller.signal.aborted
+          || generation !== this.sessionGeneration
+          || this.session !== session
+        ) {
+          return;
+        }
+        this.sessionRenewalAttempt = attempt;
+        const terminal = error instanceof DomainError && (
+          error.code === "mesh_execution_session_expired"
+          || error.code === "mesh_execution_session_invalid"
+          || error.code === "mesh_execution_context_changed"
+          || error.code === "mesh_execution_capability_unavailable"
+          || error.code === "mesh_remote_execution_disabled"
+          || error.code === "mesh_peer_not_trusted"
+          || error.code === "mesh_execution_protocol_mismatch"
+        );
+        const retryDelayMs = Math.min(
+          MESH_SESSION_RENEWAL_MAX_RETRY_MS,
+          MESH_SESSION_RENEWAL_RETRY_MS * (2 ** Math.min(attempt - 1, 3)),
+        );
+        const remainingMs = Math.max(0, session.expiresAt - Date.now());
+        const details = {
+          sessionId: session.sessionId,
+          attempt,
+          remainingMs,
+          error: String(error),
+        };
+        if (terminal || remainingMs <= MESH_SESSION_RENEWAL_SAFETY_MARGIN_MS) {
+          log.error(terminal
+            ? "Mesh session renewal became unrecoverable"
+            : "Mesh session renewal window elapsed", details);
+          if (this.channel === MESH_EXECUTION_CHANNEL) {
+            const failure = error instanceof DomainError ? error : new DomainError(
+              "mesh_execution_session_expired",
+              "The Mesh execution session could not be renewed.",
+              { cause: error },
+            );
+            this.session = null;
+            for (const operationController of this.activeOperationControllers) {
+              operationController.abort(failure);
+            }
+          }
+        } else {
+          log.warn("Mesh session renewal failed; retrying", details);
+          this.scheduleSessionRenewal(generation, retryDelayMs);
+        }
+      } finally {
+        if (this.sessionRenewalController === controller) {
+          this.sessionRenewalController = null;
+        }
       }
+    })();
+    this.sessionRenewalPromise = renewal;
+    try {
+      await renewal;
     } finally {
-      if (this.sessionRenewalController === controller) {
-        this.sessionRenewalController = null;
+      if (this.sessionRenewalPromise === renewal) {
+        this.sessionRenewalPromise = null;
       }
     }
   }
@@ -1208,17 +1219,22 @@ export class MeshCommandExecutorClient {
           const invalidSession = isInvalidSessionError(error);
           if (
             attempt === 0
-            && options.retry !== false
+            && !signal?.aborted
             && error instanceof DomainError
             && (
               invalidSession
-              || error.code === "mesh_execution_unreachable"
-              || error.code === "mesh_execution_response_invalid"
-              || (error.code === "mesh_execution_request_failed"
-                && [502, 503, 504].includes(Number(error.details["status"])))
+              || (
+                options.retry !== false
+                && (
+                  error.code === "mesh_execution_unreachable"
+                  || error.code === "mesh_execution_response_invalid"
+                  || (error.code === "mesh_execution_request_failed"
+                    && [502, 503, 504].includes(Number(error.details["status"])))
+                )
+              )
             )
           ) {
-            if (invalidSession) this.session = null;
+            if (invalidSession && this.session === session) this.session = null;
             continue;
           }
           throw error;
@@ -1370,7 +1386,7 @@ export class MeshCommandExecutorClient {
     const releaseSlot = await this.acquireRequestSlot(options?.signal);
     try {
       if (options?.signal?.aborted) throw this.requestAbortedError(options.signal);
-      await this.ensureSession();
+      await this.ensureSession(options?.signal);
       const session = this.session;
       const route = this.route;
       if (!session || !route) {
@@ -1378,7 +1394,6 @@ export class MeshCommandExecutorClient {
       }
 
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), this.requestTimeoutMs);
       const abortHandler = () => controller.abort();
       options?.signal?.addEventListener("abort", abortHandler, { once: true });
       if (options?.signal?.aborted) controller.abort();
@@ -1445,14 +1460,14 @@ export class MeshCommandExecutorClient {
           ...(body.errorCode === "size_limit" ? { errorCode: body.errorCode } : {}),
         };
       } catch (error) {
-        if (controller.signal.aborted && controller.signal.reason instanceof DomainError) {
-          throw controller.signal.reason;
-        }
-        if (error instanceof DomainError) {
-          if (isInvalidSessionError(error)) {
+        const effectiveError = controller.signal.aborted && controller.signal.reason instanceof DomainError
+          ? controller.signal.reason
+          : error;
+        if (effectiveError instanceof DomainError) {
+          if (isInvalidSessionError(effectiveError) && this.session === session) {
             this.session = null;
           }
-          throw error;
+          throw effectiveError;
         }
         if (options?.signal?.aborted) {
           throw new DomainError("mesh_execution_aborted", "The mesh execution request was aborted.", { cause: error });
@@ -1461,7 +1476,6 @@ export class MeshCommandExecutorClient {
           cause: error,
         });
       } finally {
-        clearTimeout(timeoutId);
         options?.signal?.removeEventListener("abort", abortHandler);
         this.activeOperationControllers.delete(controller);
         this.updateOperationSessionRenewal();
@@ -1528,8 +1542,17 @@ export class MeshCommandExecutorClient {
           slotTransferred = true;
           return stream;
         } catch (error) {
-          if (error instanceof DomainError) {
-            throw error;
+          const effectiveError = controller.signal.aborted && controller.signal.reason instanceof DomainError
+            ? controller.signal.reason
+            : error;
+          if (attempt === 0 && !signal?.aborted && isInvalidSessionError(effectiveError)) {
+            if (this.session === session) {
+              this.session = null;
+            }
+            continue;
+          }
+          if (effectiveError instanceof DomainError) {
+            throw effectiveError;
           }
           if (signal?.aborted) {
             throw new DomainError("mesh_execution_aborted", "The mesh execution request was aborted.", { cause: error });
@@ -1713,12 +1736,17 @@ export class MeshCommandExecutorClient {
         } catch (error) {
           commandDispatched ||= error instanceof DomainError
             && error.details["requestDispatched"] === true;
+          const effectiveError = controller.signal.aborted && controller.signal.reason instanceof DomainError
+            ? controller.signal.reason
+            : error;
+          if (attempt === 0 && !signal?.aborted && isInvalidSessionError(effectiveError)) {
+            if (this.session === session) {
+              this.session = null;
+            }
+            continue;
+          }
           if (controller.signal.aborted && controller.signal.reason instanceof DomainError) {
             throw controller.signal.reason;
-          }
-          if (attempt === 0 && isInvalidSessionError(error)) {
-            this.session = null;
-            continue;
           }
           throw error;
         } finally {
@@ -1785,8 +1813,64 @@ export class MeshCommandExecutorClient {
   }
 
   private async ensureSession(signal?: AbortSignal): Promise<void> {
-    if (!this.session || this.session.expiresAt <= Date.now()) {
+    if (signal?.aborted) {
+      throw this.requestAbortedError(signal);
+    }
+    const current = this.session;
+    const now = Date.now();
+    if (!current || current.expiresAt <= now + MESH_SESSION_RENEWAL_SAFETY_MARGIN_MS) {
+      if (current && this.session === current) {
+        this.session = null;
+      }
       await this.openSession(signal);
+      return;
+    }
+    if (
+      this.channel !== MESH_EXECUTION_CHANNEL
+      || current.expiresAt - now > MESH_EXECUTION_SESSION_RENEWAL_LEAD_MS
+    ) {
+      return;
+    }
+    if (!current.renewable) {
+      if (this.activeOperationControllers.size === 0) {
+        if (this.session === current) {
+          this.session = null;
+        }
+        await this.openSession(signal);
+      }
+      return;
+    }
+    await this.proactivelyRenewSession(signal);
+    if (!this.session || this.session.expiresAt <= Date.now() + MESH_SESSION_RENEWAL_SAFETY_MARGIN_MS) {
+      if (this.session && this.session.expiresAt <= Date.now() + MESH_SESSION_RENEWAL_SAFETY_MARGIN_MS) {
+        this.session = null;
+      }
+      await this.openSession(signal);
+    }
+  }
+
+  private async proactivelyRenewSession(signal?: AbortSignal): Promise<void> {
+    const renewal = this.sessionRenewalPromise ?? this.renewSession(this.sessionGeneration);
+    if (!signal) {
+      await renewal;
+      return;
+    }
+    if (signal.aborted) {
+      throw this.requestAbortedError(signal);
+    }
+    let abortHandler: (() => void) | undefined;
+    try {
+      await Promise.race([
+        renewal,
+        new Promise<never>((_resolve, reject) => {
+          abortHandler = () => reject(this.requestAbortedError(signal));
+          signal.addEventListener("abort", abortHandler, { once: true });
+        }),
+      ]);
+    } finally {
+      if (abortHandler) {
+        signal.removeEventListener("abort", abortHandler);
+      }
     }
   }
 

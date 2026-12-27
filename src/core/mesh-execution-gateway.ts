@@ -106,6 +106,7 @@ function rethrowFileAccessError(error: unknown): never {
   );
 }
 const MAX_REQUEST_IDS = 512;
+const ASYNC_COMMAND_OUTPUT_POLL_CHUNK_CHARS = 2 * 1024 * 1024;
 const EXCLUSIVE_EXECUTION_OPERATIONS = new Set<MeshExecutionOperation>([
   "writeFile",
   "copyFile",
@@ -262,7 +263,7 @@ interface MeshExecutionAsyncCommand {
   args: string[];
   cwd: string;
   timeout: number | null | undefined;
-  maxOutputBytes: number;
+  maxOutputBytes?: number;
   env?: Record<string, string>;
   stdout: string;
   stderr: string;
@@ -843,7 +844,7 @@ export class MeshExecutionGateway {
       args: request.args ?? [],
       cwd,
       timeout: request.timeout,
-      maxOutputBytes: request.maxOutputBytes ?? MESH_EXECUTION_MAX_RESULT_BYTES,
+      maxOutputBytes: request.maxOutputBytes ?? undefined,
       env: request.env,
       stdout: "",
       stderr: "",
@@ -994,13 +995,19 @@ export class MeshExecutionGateway {
       offsets?.stderrOffset,
       "stderr",
     );
+    const stdoutChunk = command.status === "running"
+      ? command.stdout.slice(stdoutOffset, stdoutOffset + ASYNC_COMMAND_OUTPUT_POLL_CHUNK_CHARS)
+      : command.stdout.slice(stdoutOffset);
+    const stderrChunk = command.status === "running"
+      ? command.stderr.slice(stderrOffset, stderrOffset + ASYNC_COMMAND_OUTPUT_POLL_CHUNK_CHARS)
+      : command.stderr.slice(stderrOffset);
     const output: MeshExecutionAsyncCommandOutput = {
-      stdout: command.stdout.slice(stdoutOffset),
-      stderr: command.stderr.slice(stderrOffset),
+      stdout: stdoutChunk,
+      stderr: stderrChunk,
       stdoutOffset,
       stderrOffset,
-      nextStdoutOffset: command.stdout.length,
-      nextStderrOffset: command.stderr.length,
+      nextStdoutOffset: stdoutOffset + stdoutChunk.length,
+      nextStderrOffset: stderrOffset + stderrChunk.length,
     };
     return {
       jobId: command.jobId,
@@ -1133,7 +1140,7 @@ export class MeshExecutionGateway {
         case "git": {
           const options = {
             timeout: request.timeout,
-            maxOutputBytes: request.maxOutputBytes,
+            maxOutputBytes: request.maxOutputBytes ?? undefined,
             env: request.env,
             signal: operation.signal,
             logFailures: false,

@@ -14,6 +14,10 @@ import { AGENT_NOTIFICATION_INSTRUCTIONS } from "@/shared/agent-notifications";
 import { HARNESS_ADAPTER_IDS } from "@/shared/harness-events";
 import { HtmlRenderInputSchema } from "@/contracts/schemas/html-render";
 import { HTML_LAYOUT_GUIDE, HTML_THEME_GUIDE, HtmlRenderReferenceSchema } from "@/shared/html-render";
+import {
+  CONTROL_RESULT_MAX_READ_BYTES,
+  CONTROL_RESULT_MAX_READ_LINES,
+} from "./control-tool-result-store";
 
 const results = new WeakMap<z.ZodType, { schema: z.ZodType; envelope?: "operation" }>();
 function withResult<T extends z.ZodType>(input: T, schema: z.ZodType, envelope?: "operation"): T {
@@ -57,7 +61,7 @@ const commandExecFields = {
   command: CommandExecRequestSchema.shape.command.describe("Executable name or path to run directly without a shell wrapper."),
   args: CommandExecRequestSchema.shape.args.describe("Argument array passed directly to the executable."),
   cwd: CommandExecRequestSchema.shape.cwd.unwrap().nullable().default(null).describe("Optional working directory on the target execution host; null uses the default directory."),
-  timeoutMs: CommandExecRequestSchema.shape.timeoutMs.unwrap().nullable().default(null).describe("Optional execution timeout in milliseconds; null uses the default timeout."),
+  timeoutMs: CommandExecRequestSchema.shape.timeoutMs.unwrap().nullable().default(null).describe("Optional execution timeout in milliseconds; null runs without a timeout."),
   confirmationDescription: confirmation,
 };
 
@@ -180,6 +184,29 @@ export const controlToolSchemas = {
   clanky_execute_operation: operation(ExecuteOperationSchema.extend({
     confirmationDescription: ControlConfirmationDescriptionSchema.nullable(),
   })),
+  clanky_read_tool_result: withResult(z.object({
+    artifactId: z.string().trim().min(1).max(200).describe("Artifact ID returned in a storedAsArtifact tool result envelope."),
+    byteOffset: z.number().int().min(0).nullable().default(null).describe("0-based UTF-8 byte offset to read from; null starts at 0. Do not combine with lineStart."),
+    maxBytes: z.number().int().min(1).max(CONTROL_RESULT_MAX_READ_BYTES).nullable().default(null).describe("Maximum UTF-8 bytes to return in this chunk; null uses the default chunk size."),
+    lineStart: z.number().int().min(1).nullable().default(null).describe("1-based starting line number to read from; null reads by byteOffset."),
+    maxLines: z.number().int().min(1).max(CONTROL_RESULT_MAX_READ_LINES).nullable().default(null).describe("Maximum lines to return when lineStart is provided; bounded by maxBytes."),
+  }).strict(), z.object({
+    ok: z.literal(true),
+    artifactId: z.string(),
+    toolName: z.string(),
+    contentType: z.literal("application/json"),
+    totalBytes: z.number().int(),
+    totalLines: z.number().int(),
+    byteOffset: z.number().int(),
+    returnedBytes: z.number().int(),
+    nextByteOffset: z.number().int().nullable(),
+    eof: z.boolean(),
+    content: z.string(),
+    lineStart: z.number().int().optional(),
+    returnedLines: z.number().int().optional(),
+    nextLine: z.number().int().nullable().optional(),
+    lineTruncated: z.boolean().optional(),
+  })),
 };
 
 export type ControlToolName = keyof typeof controlToolSchemas;
@@ -202,6 +229,7 @@ export const controlToolDescriptions: Record<ControlToolName, string> = {
   clanky_find_operations: "Filtered lookup for intents not covered by a direct tool. Matches all words literally, with optional domain/method filters. Empty text lists a page; follow nextCursor. Use clanky_list_operations for the complete compact index in one call instead of repeated keyword guesses.",
   clanky_describe_operation: "Read the exact contract (parameters, querySchema, requestSchema, responseSchema) and risk/completion policy. Start with section/cursor null; if contractSections are returned, read query/body/response separately. Content parts identify JSON paths; continue with nextCursor until null to obtain the complete schema.",
   clanky_execute_operation: "Execute a described API operation with exact parameters/query and bodyJson (null without a body). Authorized JSON operations accept configuration and credential fields directly in bodyJson and return their documented JSON inline. General-access workspace executions can also use absolute paths on their admitted execution host: bodyFile freezes streamed raw bytes or JSON (at most 1 MiB) instead of bodyJson; headersFile freezes a JSON string record (at most 40,000 bytes) of only the described requestHeaders; responseFile saves binary/file output with mode 600 and returns its path, bytes and content type. Obey bodyFileRequired and responseFileRequired when declared (binary/streamed transfers). Files are frozen before human review; overwrite requires explicit permission. Ordinary JSON reads select compact pages or literal history. Follow nextCursor with the same read, filters and public body; section=details and item read original rows. Content parts contain JSON paths/offsets, not summaries. For policy confirm, supply confirmationDescription: one or two short plain-text sentences in the user's language describing the exact action, named target and consequences. No API paths, technical identifiers, JSON or credentials. Use null for other policies. Confirm-class actions await a visual decision only when the user's approval setting is enabled. Inspect pending/completion status. Mutations are never retried automatically.",
+  clanky_read_tool_result: "Read chunks of a large tool result stored as a session artifact (when a tool returned storedAsArtifact: true with an artifactId). Supports lossless UTF-8 byte ranges (byteOffset, maxBytes) or line ranges (lineStart, maxLines). Follow nextByteOffset or nextLine until eof is true. Scoped strictly to artifacts created in this control session.",
 };
 
 export const controlToolDefinitions: ControlToolDefinition[] = Object.entries(controlToolSchemas).map(([name, schema]) => {
