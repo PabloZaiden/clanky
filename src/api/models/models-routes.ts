@@ -70,7 +70,7 @@ export const modelsRoutes = defineRoutes({
     delegation: workspaceOperation("workspace"),
     auth: "user",
     sameOrigin: "mutations",
-    description: "Get the model from the most recently active chat in a workspace, including chats in Trash.",
+    description: "Get the model from the most recently created chat in a workspace, including chats in Trash.",
     operations: {
       GET: {
         requestSchema: undefined,

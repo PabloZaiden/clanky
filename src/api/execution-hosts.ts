@@ -563,7 +563,7 @@ export const executionHostRoutes = defineRoutes({
   "/api/execution-hosts/:kind/:id/recent-chat-model": {
     auth: "user",
     sameOrigin: "mutations",
-    description: "Get the provider and model from the most recently active direct chat on an execution host, including chats in Trash.",
+    description: "Get the provider and model from the most recently created direct chat on an execution host, including chats in Trash.",
     operations: {
       GET: {
         requestSchema: undefined,

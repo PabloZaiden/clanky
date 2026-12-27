@@ -72,7 +72,7 @@ A workspace brings together your project and its conversations.
    connection and create the workspace.
 
 Open **New Chat** from the workspace's menu. Clanky preselects the model and
-variant from the chat with the most recent activity in that workspace
+variant from the most recently created chat in that workspace
 (including chats in Trash), or the first available model if it can't reuse that
 selection. You can choose a different model before creating the chat. Use
 worktrees to give independent coding tasks their own working copy.
