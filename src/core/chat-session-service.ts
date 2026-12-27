@@ -3,6 +3,7 @@
  */
 
 import type {
+  AgentSession,
   Backend,
 } from "../backends/types";
 import type { Chat } from "@/shared";
@@ -603,6 +604,17 @@ export class ChatSessionService implements ChatSessionPort {
     sessions.set(nativeId, customInstructions);
   }
 
+  private resumedConfigStale(chat: Chat, backend: Backend, session: AgentSession, instructions: string | undefined): boolean {
+    // A live Mesh reattach does not apply resume instructions. After a controller
+    // upgrade the retained worker may never have received the automation link.
+    if (session.continuity === "live" && (session.configStale || (chat.config.automationContext
+      && this.sessionCustomInstructions.get(backend)?.get(session.id) !== instructions))) {
+      return true;
+    }
+    this.rememberSessionCustomInstructions(backend, session.id, instructions);
+    return false;
+  }
+
   async ensureSession(
     chat: Chat,
     backend: Backend,
@@ -660,7 +672,7 @@ export class ChatSessionService implements ChatSessionPort {
         await this.failChat(chat, error);
         throw error;
       }
-      this.rememberSessionCustomInstructions(backend, existing.id, customInstructions);
+      const configStale = this.resumedConfigStale(chat, backend, existing, customInstructions);
       if (existing.binding) chat = await this.state.updateState(chat, {
         ...chat.state, session: { id: existing.id, binding: existing.binding },
         ...(existing.continuity === "cold" ? {
@@ -669,7 +681,7 @@ export class ChatSessionService implements ChatSessionPort {
       });
       if (existing.binding) await this.observe(chat.config.id, existing.binding, backend, existing.continuity === "live" ? "live" : true, options?.signal);
       const updated = await this.state.getChat(chat.config.id) ?? chat;
-      if (existing.continuity === "live" && existing.configStale) {
+      if (configStale) {
         this.connectedMcpSignatures.set(backend, "\0stale");
         if (!options?.skipStaleReload
           && await this.canSafelyReloadConnectedBackend(updated, backend)) {
@@ -828,7 +840,7 @@ export class ChatSessionService implements ChatSessionPort {
       if (!existing) {
         throw new HarnessError("harness_session_not_found", "The saved harness session is unavailable.");
       }
-      this.rememberSessionCustomInstructions(backend, existing.id, customInstructions);
+      const configStale = this.resumedConfigStale(reconnectingChat, backend, existing, customInstructions);
       if (existing.continuity === "cold" || hasRemoteChatContinuity(reconnectingChat)
         && backend.harness.capabilities.remoteContinuity !== 1) {
         reconnectingChat = await this.state.mutateState(chat.config.id, (current) => ({
@@ -858,7 +870,7 @@ export class ChatSessionService implements ChatSessionPort {
         ...current.state, session: { id: existing.id, binding: existing.binding },
       }));
       if (existing.binding) await this.observe(chat.config.id, existing.binding, backend, existing.continuity === "live" ? "live" : true, options.signal);
-      if (existing.continuity === "live" && existing.configStale) {
+      if (configStale) {
         this.connectedMcpSignatures.set(backend, "\0stale");
       }
       return await this.finishReconnect(reconnectingChat, restoreDoneOnLimit);
