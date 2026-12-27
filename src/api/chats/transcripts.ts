@@ -49,6 +49,19 @@ export const chatsTranscriptRoutes = defineRoutes({
         return options;
       }
       try {
+        const ifNoneMatch = req.headers.get("If-None-Match");
+        if (ifNoneMatch) {
+          const headerRevision = await chatManager.getChatSnapshotHeaderRevision(ctx.params["id"]!, options);
+          if (headerRevision !== null) {
+            const etag = `"${headerRevision}"`;
+            if (ifNoneMatch === etag || ifNoneMatch === headerRevision) {
+              return new Response(null, {
+                status: 304,
+                headers: new Headers({ "Cache-Control": "private, no-cache", ETag: etag }),
+              });
+            }
+          }
+        }
         const snapshot = await chatManager.getChatSnapshot(ctx.params["id"]!, options);
         if (!snapshot) {
           return errorResponse("not_found", "Chat not found", 404);

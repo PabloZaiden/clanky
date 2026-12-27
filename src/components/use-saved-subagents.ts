@@ -80,9 +80,11 @@ export function useSavedSubagents(
     }
     const current = new AbortController();
     controller.current = current;
-    void refresh();
+    if (pages > 1 || realtimeStatusRef.current === "open") {
+      void refresh();
+    }
     return () => { current.abort(); coordinator.reset(); };
-  }, [coordinator, enabled, refresh]);
+  }, [coordinator, enabled, pages, refresh]);
   const { status: realtimeStatus } = useRealtime<ResourceRealtimeEvent>({
     resources: ["subagents"],
     targets: { chatId: entityId },

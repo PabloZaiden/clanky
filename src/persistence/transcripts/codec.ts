@@ -329,6 +329,9 @@ export function rowToStorageEntry(
       ...(row.tool_has_image_preview !== undefined && row.tool_has_image_preview !== null
         ? { toolHasImagePreview: row.tool_has_image_preview === 1 }
         : {}),
+      ...(row.tool_has_input !== undefined && row.tool_has_input !== null
+        ? { toolHasInput: row.tool_has_input === 1 }
+        : {}),
       ...(row.tool_has_output !== undefined && row.tool_has_output !== null
         ? { toolHasOutput: row.tool_has_output === 1 }
         : {}),

@@ -42,6 +42,27 @@ test("a user keeps a published visual after its source is removed and the server
     const restored = await readReference();
     if (!restored) throw new Error("Restored artifact reference unavailable");
     expect(restored).toMatchObject({ chatId, id: published.id, title: "Project comparison" });
+    const snapshotResponse = await application.request(snapshotPath);
+    expect(snapshotResponse.status).toBe(200);
+    const snapshotEtag = snapshotResponse.headers.get("etag");
+    expect(snapshotEtag).toBeTruthy();
+    const notModifiedResponse = await application.request(snapshotPath, {
+      headers: { "If-None-Match": snapshotEtag! },
+    });
+    expect(notModifiedResponse.status).toBe(304);
+    const snapshotBody = await snapshotResponse.json() as {
+      transcript: {
+        toolCalls: Array<{ id: string; name: string; input?: Record<string, unknown>; hasInput?: boolean }>;
+      };
+    };
+    const renderTool = snapshotBody.transcript.toolCalls.find((tool) => tool.name.endsWith("clanky_html_render"));
+    expect(renderTool).toBeTruthy();
+    expect(renderTool?.hasInput).toBe(true);
+    expect(renderTool?.input?.["height"]).toBeUndefined();
+    const toolDetail = (await application.json<{ input?: Record<string, unknown> }>(
+      `/api/chats/${chatId}/tool-calls/${encodeURIComponent(renderTool!.id)}`,
+    )).data;
+    expect(toolDetail.input).toMatchObject({ path: htmlPath, title: "Project comparison", height: 240 });
     const response = await application.request(`/api/chats/${restored.chatId}/html-renders/${restored.id}`);
     expect(response.status).toBe(200);
     const html = await response.text();

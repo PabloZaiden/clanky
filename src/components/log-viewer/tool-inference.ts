@@ -330,9 +330,13 @@ export function getToolMeta(
       : baseKind === "unknown" && context.activityKind
         ? inferToolKind(tool, metaContext)
         : baseKind;
+    const needsRecompute = tool.input !== undefined
+      || kind !== baseKind
+      || hasImagePreview
+      || (kind === "bash" && context.activityKind === "process");
     return {
       kind,
-      summary: tool.input !== undefined || kind !== baseKind || context.activityKind !== undefined || hasImagePreview
+      summary: needsRecompute
         ? getToolSummary(tool, kind, metaContext)
         : tool.summary,
       executionTypeLabel: getToolCallExecutionTypeLabel(tool, kind, metaContext),
