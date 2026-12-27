@@ -279,15 +279,26 @@ function mergeToolCallSummaries(
   };
   const hasImagePreview = !(isHtmlToolName(selected.name) && selected.name.endsWith("_preview"))
     && (existing.hasImagePreview === true || incoming.hasImagePreview === true);
-  const inferredKind = inferToolCallKind(displayTool, { hasImagePreview });
+  const other = selected === incoming ? existing : incoming;
+  const knownKind = selected.kind !== "unknown"
+    ? selected.kind
+    : other.kind !== "unknown"
+      ? other.kind
+      : undefined;
   const kind = hasImagePreview
     ? "view_image"
-    : input !== undefined || selected.kind === "unknown"
-      ? inferredKind
-      : selected.kind;
-  const summary = input !== undefined || kind !== selected.kind || hasImagePreview || !selected.summary
+    : knownKind ?? inferToolCallKind(displayTool, { hasImagePreview });
+  const summary = input !== undefined
     ? getToolCallSummary(displayTool, kind, { hasImagePreview })
-    : selected.summary;
+    : hasImagePreview && !selected.hasImagePreview
+      ? (other.hasImagePreview && other.summary
+        ? other.summary
+        : getToolCallSummary(displayTool, kind, { hasImagePreview }))
+      : kind !== selected.kind || !selected.summary
+        ? (kind === other.kind && other.summary
+          ? other.summary
+          : getToolCallSummary(displayTool, kind, { hasImagePreview }))
+        : selected.summary;
 
   return {
     ...selected,

@@ -17,15 +17,19 @@ import type { TranscriptEntriesPage } from "../persistence/transcripts/types";
 import type { LiveTranscriptState } from "./transcript-stream-projection";
 
 const liveToolCallRevisions = new WeakMap<ToolCallRecord, string>();
-let nextLiveToolCallRevision = 0;
 
 export function withLiveToolCallRevision(tool: ToolCallRecord): ToolCallRecord {
-  const existing = liveToolCallRevisions.get(tool);
-  if (existing !== undefined) {
-    return tool.detailRevision === existing ? tool : { ...tool, detailRevision: existing };
+  let detailRevision = liveToolCallRevisions.get(tool);
+  if (detailRevision === undefined) {
+    const { id, name, status, timestamp, completedAt, input, output, extras } = tool;
+    detailRevision = createHash("sha256")
+      .update(JSON.stringify({ id, name, status, timestamp, completedAt, input, output, extras }))
+      .digest("hex");
+    liveToolCallRevisions.set(tool, detailRevision);
   }
-  const detailRevision = `live:${String(++nextLiveToolCallRevision)}`;
-  liveToolCallRevisions.set(tool, detailRevision);
+  if (tool.detailRevision === detailRevision) {
+    return tool;
+  }
   const revised: ToolCallRecord = { ...tool, detailRevision };
   liveToolCallRevisions.set(revised, detailRevision);
   return revised;

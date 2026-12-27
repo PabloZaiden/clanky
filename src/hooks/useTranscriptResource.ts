@@ -27,6 +27,8 @@ import {
   notePerformanceChatSnapshot,
   performanceFailure,
 } from "@/platform/web/performance-stats";
+import { getClientSession, getClientStorageScope, subscribeClientSession } from "@/platform/web/client-session";
+import { clankyClientRuntime } from "@/platform/web/runtime";
 
 export interface TranscriptResourceSnapshot<TResource> {
   resource: TResource;
@@ -51,7 +53,46 @@ interface CachedTranscriptEntry {
 const MAX_TRANSCRIPT_CACHE_ENTRIES = 16;
 const transcriptSnapshotCache = new Map<string, CachedTranscriptEntry>();
 
-function readTranscriptCache<TResource>(key: string): (Omit<CachedTranscriptEntry, "resource"> & { resource: TResource }) | undefined {
+function getTranscriptCacheScope(): string {
+  const runtime = clankyClientRuntime.getSnapshot();
+  const session = getClientSession();
+  const ready = runtime.ready && (!session.enabled || (session.ready && session.authenticated));
+  if (!ready) return "";
+  const scope = session.enabled ? getClientStorageScope() : runtime.scope;
+  return `${runtime.generation}:${session.generation}:${scope}`;
+}
+
+let activeTranscriptCacheScope = getTranscriptCacheScope();
+
+function syncTranscriptCacheScope(): string {
+  const nextScope = getTranscriptCacheScope();
+  if (nextScope !== activeTranscriptCacheScope) {
+    activeTranscriptCacheScope = nextScope;
+    transcriptSnapshotCache.clear();
+  }
+  return nextScope;
+}
+
+clankyClientRuntime.subscribe(() => {
+  syncTranscriptCacheScope();
+});
+subscribeClientSession(() => {
+  syncTranscriptCacheScope();
+});
+
+function buildTranscriptCacheKey(scope: string, url: string): string {
+  return `${scope}\0${url}`;
+}
+
+function readTranscriptCache<TResource>(
+  url: string,
+  expectedScope?: string,
+): (Omit<CachedTranscriptEntry, "resource"> & { resource: TResource }) | undefined {
+  const currentScope = syncTranscriptCacheScope();
+  if (!currentScope || (expectedScope !== undefined && currentScope !== expectedScope)) {
+    return undefined;
+  }
+  const key = buildTranscriptCacheKey(currentScope, url);
   const entry = transcriptSnapshotCache.get(key);
   if (!entry) return undefined;
   transcriptSnapshotCache.delete(key);
@@ -60,9 +101,15 @@ function readTranscriptCache<TResource>(key: string): (Omit<CachedTranscriptEntr
 }
 
 function writeTranscriptCache<TResource>(
-  key: string,
+  url: string,
   entry: Omit<CachedTranscriptEntry, "resource"> & { resource: TResource },
+  expectedScope: string,
 ): void {
+  const currentScope = syncTranscriptCacheScope();
+  if (!currentScope || currentScope !== expectedScope) {
+    return;
+  }
+  const key = buildTranscriptCacheKey(currentScope, url);
   transcriptSnapshotCache.delete(key);
   transcriptSnapshotCache.set(key, entry);
   while (transcriptSnapshotCache.size > MAX_TRANSCRIPT_CACHE_ENTRIES) {
@@ -72,8 +119,12 @@ function writeTranscriptCache<TResource>(
   }
 }
 
-function evictTranscriptCacheForBaseUrl(baseUrl: string): void {
-  const prefix = `${baseUrl}/snapshot`;
+function evictTranscriptCacheForBaseUrl(baseUrl: string, expectedScope?: string): void {
+  const currentScope = syncTranscriptCacheScope();
+  if (!currentScope || (expectedScope !== undefined && currentScope !== expectedScope)) {
+    return;
+  }
+  const prefix = buildTranscriptCacheKey(currentScope, `${baseUrl}/snapshot`);
   for (const key of [...transcriptSnapshotCache.keys()]) {
     if (key === prefix || key.startsWith(`${prefix}?`)) {
       transcriptSnapshotCache.delete(key);
@@ -268,6 +319,7 @@ export function useTranscriptResource<TResource, TSnapshot>(
     metadataControllerRef.current?.abort();
     const controller = new AbortController();
     metadataControllerRef.current = controller;
+    const requestScope = syncTranscriptCacheScope();
     try {
       const response = await requestApiResponse(metadataUrl, {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(SNAPSHOT_REQUEST_TIMEOUT_MS)]),
@@ -275,7 +327,7 @@ export function useTranscriptResource<TResource, TSnapshot>(
         fallbackMessage: `Failed to fetch ${resourceLabel}`,
         acceptedStatuses: [404],
       });
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || syncTranscriptCacheScope() !== requestScope) return;
       metadataErrorRef.current = undefined;
       setMetadataError(undefined);
       setDismissedMetadataError(undefined);
@@ -284,13 +336,13 @@ export function useTranscriptResource<TResource, TSnapshot>(
         return;
       }
       const incoming = await readApiResponse<TResource>(response);
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || syncTranscriptCacheScope() !== requestScope) return;
       setResource((current) => {
         const merged = settings.current.mergeResource?.(current, incoming) ?? incoming;
         const cacheUrl = buildSnapshotUrl(baseUrl, settings.current.initialWindow ?? {});
-        const cached = readTranscriptCache<TResource>(cacheUrl);
+        const cached = readTranscriptCache<TResource>(cacheUrl, requestScope);
         if (cached) {
-          writeTranscriptCache(cacheUrl, { ...cached, etag: null, resource: merged });
+          writeTranscriptCache(cacheUrl, { ...cached, etag: null, resource: merged }, requestScope);
         }
         return merged;
       });
@@ -316,9 +368,10 @@ export function useTranscriptResource<TResource, TSnapshot>(
   });
 
   useEffect(() => {
+    const effectScope = syncTranscriptCacheScope();
     const initialWindow = settings.current.initialWindow ?? {};
     const initialUrl = buildSnapshotUrl(baseUrl, initialWindow);
-    const cachedInitial = readTranscriptCache<TResource>(initialUrl);
+    const cachedInitial = readTranscriptCache<TResource>(initialUrl, effectScope);
     windowRef.current = initialWindow;
     historyRef.current = null;
     metadataControllerRef.current?.abort();
@@ -367,7 +420,8 @@ export function useTranscriptResource<TResource, TSnapshot>(
       const requestStarted = settings.current.performanceDiagnostics && isPerformanceCaptureEnabled()
         ? performance.now()
         : undefined;
-      const cached = readTranscriptCache<TResource>(url);
+      const requestScope = syncTranscriptCacheScope();
+      const cached = readTranscriptCache<TResource>(url, requestScope);
       const headers = cached?.etag ? { "If-None-Match": cached.etag } : undefined;
       const response = await requestApiResponse(url, {
         signal: AbortSignal.any([signal, AbortSignal.timeout(SNAPSHOT_REQUEST_TIMEOUT_MS)]),
@@ -376,8 +430,11 @@ export function useTranscriptResource<TResource, TSnapshot>(
         fallbackMessage: `Failed to fetch ${resourceLabel}`,
         acceptedStatuses: cached?.etag ? [304, 404] : [404],
       });
+      if (syncTranscriptCacheScope() !== requestScope) {
+        throw new DOMException("Client session changed", "AbortError");
+      }
       if (response.status === 404) {
-        evictTranscriptCacheForBaseUrl(baseUrl);
+        evictTranscriptCacheForBaseUrl(baseUrl, requestScope);
         return { status: 404 };
       }
       if (response.status === 304 && cached) {
@@ -394,6 +451,9 @@ export function useTranscriptResource<TResource, TSnapshot>(
         };
       }
       const body = await readApiResponse<TSnapshot>(response);
+      if (syncTranscriptCacheScope() !== requestScope) {
+        throw new DOMException("Client session changed", "AbortError");
+      }
       const decoded = settings.current.decodeSnapshot(body);
       const replacesHistory = Boolean(window.full || window.since);
       const expandedWindow = Boolean(window.full || window.since);
@@ -411,7 +471,7 @@ export function useTranscriptResource<TResource, TSnapshot>(
         transcript: decoded.transcript,
         replacesHistory,
         expandedWindow,
-      });
+      }, requestScope);
       return { status: 200, snapshot, etag };
     };
 
@@ -423,7 +483,7 @@ export function useTranscriptResource<TResource, TSnapshot>(
       prefetchController = new AbortController();
       pendingPrefetch = fetchSnapshotRequest(initialUrl, initialWindow, prefetchController.signal)
         .then((result) => {
-          if (disposed || committedTranscript) return;
+          if (disposed || committedTranscript || syncTranscriptCacheScope() !== effectScope) return;
           if (result.status !== 200) return;
           const prefetched = result.snapshot;
           hasBaselineRef.current = true;
@@ -534,7 +594,7 @@ export function useTranscriptResource<TResource, TSnapshot>(
             : latest);
           setTranscript(nextTranscript);
           if (!historyRef.current && !snapshot.expandedWindow) {
-            const cached = readTranscriptCache<TResource>(initialUrl);
+            const cached = readTranscriptCache<TResource>(initialUrl, effectScope);
             if (!cached || cached.transcript !== latest) {
               writeTranscriptCache(initialUrl, {
                 etag: null,
@@ -542,7 +602,7 @@ export function useTranscriptResource<TResource, TSnapshot>(
                 transcript: latest,
                 replacesHistory: false,
                 expandedWindow: false,
-              });
+              }, effectScope);
             }
           }
         }
