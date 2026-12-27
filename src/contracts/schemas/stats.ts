@@ -9,12 +9,9 @@ const page = z.object({
 });
 
 export const StatsQuerySchema = page.extend({
-  from: timestamp,
+  from: timestamp.optional(),
   until: timestamp,
-}).strict().refine(({ from, until }) => {
-  const span = Date.parse(until) - Date.parse(from);
-  return span > 0 && span <= 211 * 86_400_000;
-});
+}).strict().refine(({ from, until }) => !from || Date.parse(until) > Date.parse(from));
 export const ChatTotalsQuerySchema = page.strict();
 export type StatsQuery = z.infer<typeof StatsQuerySchema>;
 export type ChatTotalsQuery = z.infer<typeof ChatTotalsQuerySchema>;

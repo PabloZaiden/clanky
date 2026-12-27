@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { DestinationIcon } from "../app-shell/destination-section";
 import {
-  buckets, clamp, colors, dateLabel, dimensions, format, groups, hourLabel, lengthOf, localDate, measure, metrics,
+  buckets, clamp, colors, dateLabel, dimensions, displayBuckets, format, groups, hourLabel, lengthOf, localDate,
+  maxTrackBars, measure, metrics, rangeLabel, spansDifferentYears,
   type Dimension, type Metric, type Period, type Selection, type Turn,
 } from "./metrics";
 
@@ -111,7 +112,8 @@ export function Trends({ rows, metric, period, previous, select, zoom, dimension
   const index = focus !== undefined && series[focus] ? focus : undefined;
   const active = index === undefined ? rows : series[index]!;
   const peak = values.indexOf(maxKnown(values));
-  const tick = (i: number) => hourly ? hourLabel(i) : dateLabel(period.start + i);
+  const includeYear = spansDifferentYears(period);
+  const tick = (i: number) => hourly ? hourLabel(i) : dateLabel(period.start + i, includeYear);
   const ranked = index === undefined ? leaders : groups(active, dimension, metric).slice(0, colors.length);
   const { line, area } = paths(values, max);
   return <section className="st-panel">
@@ -174,9 +176,10 @@ const week = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 export function Rhythm({ rows, period, metric, zoom, select }: ChartProps) {
   const [cell, setCell] = useState<number>();
-  const days = buckets(rows, period, false);
-  const daily = days.map((items) => measure(items, metric) ?? 0);
+  const bars = displayBuckets(rows, period, maxTrackBars);
+  const daily = bars.map((bin) => measure(bin.items, metric) ?? 0);
   const max = Math.max(1, ...daily);
+  const includeYear = spansDifferentYears(period);
   const slots = Array.from({ length: 84 }, (): Turn[] => []);
   for (const t of rows) slots[((localDate(t.day).getDay() + 6) % 7) * 12 + Math.floor(t.hour / 2)]!.push(t);
   const values = slots.map((items) => measure(items, metric));
@@ -186,12 +189,12 @@ export function Rhythm({ rows, period, metric, zoom, select }: ChartProps) {
   const top = groups(slots[chosen]!, "Projects", metric)[0];
   return <section className="st-panel">
     <h2>Daily {metric.toLowerCase()}</h2>
-    <div className="st-bars">{days.map((items, i) => {
-      const text = `${dateLabel(period.start + i)}: ${format(measure(items, metric), metric)}`;
-      return <button key={i} title={text} aria-label={text} onClick={() => zoom(period.start + i)}>
+    <div className="st-bars" data-dense={bars.length > 45}>{bars.map((bin, i) => {
+      const text = `${rangeLabel(bin)}: ${format(measure(bin.items, metric), metric)}`;
+      return <button key={i} title={text} aria-label={text} onClick={() => zoom(bin.start)}>
         <i style={{ height: `${daily[i]! / max * 100}%` }} /></button>;
     })}</div>
-    <div className="st-row st-between"><small>{dateLabel(period.start)}</small><small>{dateLabel(period.end)}</small></div>
+    <div className="st-row st-between"><small>{dateLabel(period.start, includeYear)}</small><small>{dateLabel(period.end, includeYear)}</small></div>
     <h2>Weekly rhythm</h2>
     <div className="st-heat">
       <span />{Array.from({ length: 12 }, (_, i) => <small key={i}>{i % 2 === 0 ? i * 2 : ""}</small>)}
@@ -226,7 +229,7 @@ export function Replay({ rows, metric, period, select, zoom }: ChartProps) {
     <div className="st-poster" key={slide}>
       <Spark values={winner ? buckets(winner.items, period, false).map((items) => measure(items, metric) ?? 0) : series} />
       <small>{winner ? `${dimension} \u00b7 #1` : "Peak day"}</small>
-      <h2>{winner ? winner.label : dateLabel(period.start + peak)}</h2>
+      <h2>{winner ? winner.label : dateLabel(period.start + peak, spansDifferentYears(period))}</h2>
       <strong>{format(value, metric)}</strong>
       <span>{metric}{total !== undefined && total > 0 && value !== undefined ? ` \u00b7 ${Math.round(value / total * 100)}% of period` : ""}</span>
       <button onClick={() => winner ? select(winner) : zoom(period.start + peak)}>Explore <DestinationIcon name="next" /></button>

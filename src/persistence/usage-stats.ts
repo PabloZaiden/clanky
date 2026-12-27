@@ -47,8 +47,19 @@ type TurnRow = Omit<StatsTurn, "tools" | "usage" | "removed"> & {
 };
 
 export async function listUsageStats(query: StatsQuery): Promise<StatsPage> {
-  const values = [requirePersistenceUserId(), query.from, query.until];
-  if (query.cursor) values.push(...cursorValues(query.cursor));
+  const values: string[] = [requirePersistenceUserId()];
+  let fromClause = "";
+  if (query.from) {
+    values.push(query.from);
+    fromClause = ` AND t.started_at >= $${values.length}`;
+  }
+  values.push(query.until);
+  const untilParam = `$${values.length}`;
+  let cursorClause = "";
+  if (query.cursor) {
+    values.push(...cursorValues(query.cursor));
+    cursorClause = ` AND (t.started_at, t.chat_id, t.turn_id) > ($${values.length - 2}, $${values.length - 1}, $${values.length})`;
+  }
   const hide = query.includePrivate === "false";
   const rows = await getSqlConnection().all<TurnRow>(`
     ${hide ? hiddenChats : ""}
@@ -63,9 +74,9 @@ export async function listUsageStats(query: StatsQuery): Promise<StatsPage> {
     LEFT JOIN chats c ON c.id = t.chat_id AND c.user_id = t.user_id
     LEFT JOIN retained_chats r ON r.chat_id = t.chat_id AND r.user_id = t.user_id
     LEFT JOIN workspaces w ON w.id = t.workspace_id AND w.user_id = t.user_id
-    WHERE t.user_id = $1 AND t.started_at >= $2 AND t.started_at < $3
+    WHERE t.user_id = $1${fromClause} AND t.started_at < ${untilParam}
       ${hide ? "AND (c.id IS NOT NULL OR r.chat_id IS NOT NULL) AND t.chat_id NOT IN (SELECT id FROM hidden)" : ""}
-      ${query.cursor ? "AND (t.started_at, t.chat_id, t.turn_id) > ($4, $5, $6)" : ""}
+      ${cursorClause}
     ORDER BY t.started_at, t.chat_id, t.turn_id LIMIT 501
   `, values);
   const more = rows.length > 500;
