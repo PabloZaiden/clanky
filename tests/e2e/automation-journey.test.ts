@@ -117,6 +117,7 @@ test("ticket agents can extend or replace their tools without sharing permission
     const { id, root } = await openWorkspace(app);
     const folder = join(root, "tickets");
     const model = await workspaceModel(app, id);
+    const extras = Array.from({ length: 127 }, (_, i) => `price${i}`);
     const agent = {
       prompt: "Quote three tickets and report available tools. [tool-inventory]",
       output: { type: "object", required: ["names", "value"], properties: {
@@ -131,12 +132,16 @@ test("ticket agents can extend or replace their tools without sharing permission
       }`);
       await Bun.write(join(folder, "automation.json"), JSON.stringify({
         id: "tickets", name: "Tickets", model,
-        customTools: { quote: {
+        customTools: { ...Object.fromEntries(extras.map(id => [id, {
+          module: "./quote.ts", description: id, input: { type: "object" }, output: { type: "string" },
+        }])), quote: {
           module: "./quote.ts", description: "Ticket price", output: { type: "string" },
           input: { type: "object", required: ["tickets"], properties: { tickets: { type: "integer" } } },
         } },
         steps: [
-          { ...agent, id: "extend", tools: { add: ["custom:quote"], deny: ["native:bash", "clanky:clanky_list_chats"] } },
+          { ...agent, id: "extend", tools: {
+            add: ["custom:quote", ...extras.map(id => `custom:${id}`)], deny: ["native:bash", "clanky:clanky_list_chats"],
+          } },
           { ...agent, id: "only", tools: { allow: ["custom:quote", "native:view", "clanky:clanky_list_chats"], deny: ["native:view"] } },
           { ...agent, id: "closed", tools: { allow: [] } },
           { ...agent, id: "bad", tools: { allow: ["custom:quote"] } },
@@ -154,6 +159,7 @@ test("ticket agents can extend or replace their tools without sharing permission
     expect(outputs.get("extend")?.value).toBe("extend: 36");
     expect(outputs.get("extend")?.names).toContain("view");
     expect(outputs.get("extend")?.names).toContain("clanky_list_workspaces");
+    expect(outputs.get("extend")?.names.filter(name => name.startsWith("custom_"))).toHaveLength(128);
     expect(outputs.get("extend")?.names).not.toContain("bash");
     expect(outputs.get("extend")?.names).not.toContain("clanky_list_chats");
     const { data } = await app.json<{ transcript: { toolCalls: Array<{ name: string; completedAt?: string; hasOutput: boolean }> } }>(

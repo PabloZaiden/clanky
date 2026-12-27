@@ -119,6 +119,7 @@ export class CopilotSessionService {
     const ids = referencedTools(policy);
     const native = ids.some(id => id.startsWith("native:"))
       ? (await this.runtime.client.rpc.tools.list({ model })).tools : [];
+    let includeMcp = false;
     for (const id of ids) {
       const [source, name, tool] = id.split(":");
       const include = permitsTool(policy, id);
@@ -132,13 +133,18 @@ export class CopilotSessionService {
         if (matches.length !== 1 || !mcp.find(server => server.serverId === matches[0]!.serverId)?.tools.includes(tool!)) {
           throw new HarnessError("harness_unsupported_feature", `Verify the workspace MCP server before using ${id}.`);
         }
-        (include ? allowed : excluded)?.addMcp(`${name}-${tool}`);
+        if (include) includeMcp = true;
       }
     }
+    // Server configs select exact raw names. Copilot's wire names can differ
+    // (e.g. dotted MCP names), so bind the hook to the verified inventory below.
+    if (includeMcp) allowed?.addMcp("*");
     return { availableTools: allowed?.toArray(), excludedTools: excluded.toArray() };
   }
 
-  private async verifyToolFilters(session: CopilotSession, scoped: AutomationProviderTools, definitions: Tool[]) {
+  private async verifyToolFilters(
+    session: CopilotSession, scoped: AutomationProviderTools, definitions: Tool[], permitted: Set<string>,
+  ) {
     const { policy } = scoped;
     await session.rpc.tools.initializeAndValidate();
     const { tools } = await session.rpc.tools.getCurrentMetadata();
@@ -164,6 +170,7 @@ export class CopilotSessionService {
     if (registered.size) {
       throw new HarnessError("harness_unsupported_feature", `Copilot did not register ${[...registered].join(", ")}.`);
     }
+    for (const tool of tools) permitted.add(tool.name);
   }
 
   private async sessionOptions(
@@ -176,8 +183,7 @@ export class CopilotSessionService {
     const scoped = inventory?.providerTools;
     const tools = this.nativeTools(ownership, inventory?.tools ?? [], scoped);
     const filters = scoped ? await this.toolFilters(scoped, tools, model) : undefined;
-    const allowed = filters?.availableTools?.map(id => id.slice(id.indexOf(":") + 1));
-    const denied = filters?.excludedTools.map(id => id.slice(id.indexOf(":") + 1));
+    const permitted = new Set<string>();
     const mcp = this.buildMcpOptions(scoped);
     const sessionOptions = {
       workingDirectory: directory,
@@ -198,7 +204,7 @@ export class CopilotSessionService {
       // Keep the same ceiling for delegated calls and tools loaded after discovery.
       ...(filters ? { hooks: { handlers: {
         onPreToolUse: ({ toolName }) => {
-          if (denied?.includes(toolName) || allowed && !allowed.includes(toolName)) {
+          if (!permitted.has(toolName)) {
             return { permissionDecision: "deny", permissionDecisionReason: "Tool outside this automation step's policy." };
           }
         },
@@ -213,7 +219,9 @@ export class CopilotSessionService {
         onUserInputRequest: this.questions.handler(ownership.questionPolicy),
       },
     } satisfies SessionOptionsBase;
-    return { sessionOptions, scoped };
+    return { sessionOptions, verify: async (session: CopilotSession) => {
+      if (scoped) await this.verifyToolFilters(session, scoped, tools, permitted);
+    } };
   }
 
   create(options: CreateSessionOptions): Promise<AgentSession> {
@@ -223,7 +231,7 @@ export class CopilotSessionService {
   private async createNative(options: CreateSessionOptions): Promise<AgentSession> {
     if (!options.ownership) throw new HarnessError("harness_session_not_owned", "Native conversations require Clanky ownership.");
     if (options.directory !== this.runtime.directory) throw new HarnessError("harness_session_not_owned", "Native conversations must use their selected execution host directory.");
-    const [choice, { sessionOptions, scoped }] = await Promise.all([
+    const [choice, { sessionOptions, verify }] = await Promise.all([
       options.model ? this.catalog.requireModel(options.model) : Promise.resolve(undefined),
       this.sessionOptions(options.directory, options.ownership, options.customInstructions, options.model),
     ]);
@@ -239,7 +247,7 @@ export class CopilotSessionService {
       directory: options.directory,
     };
     try {
-      if (scoped) await this.verifyToolFilters(session, scoped, sessionOptions.tools.definitions);
+      await verify(session);
       await session.rpc.metadata.updateClientMetadata({ set: { "clanky/binding": JSON.stringify(binding) } });
       return await this.attach(session, binding, options.title);
     } catch (error) {
@@ -268,7 +276,7 @@ export class CopilotSessionService {
   }
 
   private async resumeNative(binding: HarnessConversationBinding, options?: ResumeSessionOptions): Promise<AgentSession> {
-    const [{ sessionOptions, scoped }, metadata] = await Promise.all([
+    const [{ sessionOptions, verify }, metadata] = await Promise.all([
       this.sessionOptions(binding.directory, binding, options?.customInstructions),
       this.runtime.client.getSessionMetadata(binding.nativeId),
     ]);
@@ -285,7 +293,7 @@ export class CopilotSessionService {
     try {
       const metadata = await session.rpc.metadata.getClientMetadata();
       requireMatchingHarnessBinding(metadata["clanky/binding"], binding);
-      if (scoped) await this.verifyToolFilters(session, scoped, sessionOptions.tools.definitions);
+      await verify(session);
       await session.rpc.metadata.updateClientMetadata({ set: { "clanky/binding": JSON.stringify(binding) } });
       return await this.attach(session, binding);
     } catch (error) {

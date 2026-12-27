@@ -203,7 +203,7 @@ lines.on("line", (line) => {
     const prefix = process.argv.indexOf("--prefix");
     const ready = prefix >= 0 && process.argv[prefix + 1] === ""
       && process.env.STDIO_SECRET === "secret-v2" && process.env.STDIO_KEEP === "keep-1" && !process.env.STDIO_DROP;
-    send({ tools: ready ? [{ name: "workspace_ping", description: process.cwd() }] : [] });
+    send({ tools: ready ? [{ name: "workspace_ping", description: process.cwd() }, { name: "search.docs" }] : [] });
   }
 });
 `, { mode: 0o700 });
@@ -418,7 +418,7 @@ test.concurrent("an existing private Mesh chat picks up a worker-only MCP server
         module: "./quote.ts", description: "Ticket price", output: { type: "string" },
         input: { type: "object", required: ["tickets"], properties: { tickets: { type: "integer" } } },
       } },
-      tools: { allow: ["custom:quote", "mcp:mesh-local-stdio-mcp:workspace_ping"] },
+      tools: { allow: ["custom:quote", "mcp:mesh-local-stdio-mcp:search.docs"] },
       output: { type: "object", required: ["names", "value"], properties: {
         names: { type: "array", items: { type: "string" } }, value: { type: "string" },
       } },
@@ -427,7 +427,7 @@ test.concurrent("an existing private Mesh chat picks up a worker-only MCP server
       folder: "inventory", chatId: chatPath.split("/").at(-1),
     });
     expect(inventory.steps[0]?.output).toEqual({
-      names: ["custom_quote", "mesh-local-stdio-mcp-workspace_ping", "return_result"], value: "run: 30",
+      names: ["custom_quote", "mesh-local-stdio-mcp-search.docs", "return_result"], value: "run: 30",
     });
     await request(`${servers}/${server.id}`, "PATCH", { enabled: false });
     expect(await readMcpServers()).toEqual([]);

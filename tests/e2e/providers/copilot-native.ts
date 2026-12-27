@@ -612,7 +612,8 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
     case "session.create": {
       const id = String(params["sessionId"] ?? crypto.randomUUID());
       const tools = params["tools"] as { definitions?: Session["tools"]; availableTools?: string[]; excludedTools?: string[] } | undefined;
-      const enabled = (id: string) => (!tools?.availableTools || tools.availableTools.includes(id)) && !tools?.excludedTools?.includes(id);
+      const enabled = (id: string) => (!tools?.availableTools || tools.availableTools.includes(id)
+        || tools.availableTools.includes(`${id.split(":")[0]}:*`)) && !tools?.excludedTools?.includes(id);
       const servers = (params["mcp"] as { servers?: Record<string, { tools: string[] }> } | undefined)?.servers;
       const offered = [
         ...["bash", "view"].filter(name => enabled(`builtin:${name}`)).map(name => ({ name })),

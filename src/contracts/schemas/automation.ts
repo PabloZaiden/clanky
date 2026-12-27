@@ -5,7 +5,8 @@ import { CollaborationResourceIdSchema } from "./collaboration";
 import { BaseRefSchema, RepositoryNameSchema } from "./repository-group";
 
 const timezone = z.string().trim().refine(isValidIanaTimeZone, "Expected an IANA time zone");
-const toolList = z.array(z.string().regex(/^(?:(?:custom|native|clanky):[\w-]+|mcp:[\w-]+:[\w-]+)$/)).max(128);
+export const MAX_AUTOMATION_TOOL_SELECTION = 128;
+const toolList = z.array(z.string().regex(/^(?:(?:custom|native|clanky):[\w-]+|mcp:[\w-]+:[\w.-]+)$/)).max(MAX_AUTOMATION_TOOL_SELECTION);
 export const AutomationToolPolicySchema = z.strictObject({
   add: toolList.optional(), allow: toolList.optional(), deny: toolList.optional(),
 }).refine(policy => !policy.add || !policy.allow, "Use either tools.add or tools.allow, not both");

@@ -2,7 +2,7 @@
  * Session-owned access to the common application-control tools.
  */
 import { z } from "zod";
-import { AutomationProviderToolsSchema } from "@/contracts/schemas/automation";
+import { AutomationProviderToolsSchema, MAX_AUTOMATION_TOOL_SELECTION } from "@/contracts/schemas/automation";
 import { ClankyControlContextSchema, type ClankyControlContext } from "@/shared/clanky-control";
 import {
   requestControlTool, controlToolTransportFailure, type ControlToolConnection,
@@ -19,7 +19,7 @@ const ToolInventorySchema = z.object({
     name: z.string().regex(/^[A-Za-z0-9_-]+$/).max(128),
     description: z.string().max(30_000),
     inputSchema: z.record(z.string(), z.json()),
-  }).strict()).max(100),
+  }).strict()).max(100 + MAX_AUTOMATION_TOOL_SELECTION + 1),
 }).strict();
 export type ClankyControlToolDefinition = z.infer<typeof ToolInventorySchema>["tools"][number];
 interface ToolDiscoveryOptions { chatId?: string; signal?: AbortSignal }
