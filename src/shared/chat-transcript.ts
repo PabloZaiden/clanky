@@ -102,8 +102,7 @@ export function compareTranscriptRecords(
   left: { id: string; timestamp: string },
   right: { id: string; timestamp: string },
 ): number {
-  const byTimestamp = left.timestamp.localeCompare(right.timestamp);
-  return byTimestamp !== 0 ? byTimestamp : left.id.localeCompare(right.id);
+  return left.timestamp.localeCompare(right.timestamp);
 }
 
 export function mergeTranscriptSnapshot(
@@ -173,16 +172,15 @@ export function mergeTranscriptToolCalls(
   incoming: ToolCallDisplayData[],
 ): ToolCallDisplayData[] {
   const merged = new Map<string, ToolCallDisplayData>();
-  for (const toolCall of incoming) {
+  for (const toolCall of current) {
     merged.set(toolCall.id, toolCall);
   }
-  for (const toolCall of current) {
+  for (const toolCall of incoming) {
     const existing = merged.get(toolCall.id);
-    if (!existing) {
-      merged.set(toolCall.id, toolCall);
-      continue;
-    }
-    merged.set(toolCall.id, mergeToolCallDisplayData(toolCall, existing));
+    merged.set(
+      toolCall.id,
+      existing ? mergeToolCallDisplayData(existing, toolCall) : toolCall,
+    );
   }
   return Array.from(merged.values()).sort(compareTranscriptRecords);
 }

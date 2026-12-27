@@ -17,11 +17,11 @@ import type { TranscriptEntriesPage } from "../persistence/transcripts/types";
 import type { LiveTranscriptState } from "./transcript-stream-projection";
 
 export function withLiveToolCallRevision(tool: ToolCallRecord): ToolCallRecord {
-  const { id, name, status, timestamp, input, output, extras } = tool;
+  const { id, name, status, timestamp, completedAt, input, output, extras } = tool;
   return {
     ...tool,
     detailRevision: createHash("sha256")
-      .update(JSON.stringify({ id, name, status, timestamp, input, output, extras }))
+      .update(JSON.stringify({ id, name, status, timestamp, completedAt, input, output, extras }))
       .digest("hex"),
   };
 }

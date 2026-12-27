@@ -194,7 +194,7 @@ export class AgentEventTranscriptInterpreter {
         ...tool,
         status: "failed",
         output: tool.output ?? output,
-        timestamp,
+        completedAt: timestamp,
       };
       this.state.toolCalls.set(tool.id, cancelledTool);
       this.removeRunningTool(tool);
@@ -327,6 +327,7 @@ export class AgentEventTranscriptInterpreter {
     const flushedBlocks = this.flushActiveBlock(timestamp);
     const toolId = event.toolCallId
       ?? this.idFactories.createToolCallId(event, this.state);
+    const existing = this.state.toolCalls.get(toolId);
     const tool: PersistedToolCall = {
       id: toolId,
       name: event.toolName,
@@ -334,7 +335,6 @@ export class AgentEventTranscriptInterpreter {
       status: "running",
       timestamp,
     };
-    const existing = this.state.toolCalls.get(toolId);
     const persistedTool = existing ? mergeToolCallRecord(existing, tool) : tool;
     this.state.toolCalls.set(toolId, persistedTool);
     this.addRunningTool(persistedTool);
@@ -370,6 +370,7 @@ export class AgentEventTranscriptInterpreter {
       ...(event.extras?.length ? { extras: event.extras } : {}),
       status: "completed",
       timestamp,
+      completedAt: timestamp,
     };
     const persistedTool = existing
       ? mergeToolCallRecord(existing, completedTool)

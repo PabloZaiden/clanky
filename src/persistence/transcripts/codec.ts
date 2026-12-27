@@ -125,6 +125,10 @@ export function isToolCallRecord(value: unknown): value is ToolCallRecord {
     && isString(value["id"])
     && isString(value["name"])
     && isString(value["timestamp"])
+    && (
+      value["completedAt"] === undefined
+      || isString(value["completedAt"])
+    )
     && typeof value["status"] === "string"
     && TOOL_STATUSES.has(value["status"])
     && (
@@ -239,6 +243,21 @@ function getEntryId(row: TranscriptRow): string {
     : row.entry_id;
 }
 
+function decodeToolCompletedAt(value: string | null): string | undefined {
+  if (value === null || value === "{}") {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (isRecord(parsed) && isString(parsed["completedAt"])) {
+      return parsed["completedAt"];
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 function createNormalizedTool(
   row: TranscriptRow,
   resource: TranscriptResource,
@@ -248,6 +267,7 @@ function createNormalizedTool(
     return null;
   }
   const toolId = getEntryId(row);
+  const completedAt = decodeToolCompletedAt(row.payload);
   const input = decodeToolValue(
     row.tool_input,
     `${resource}_transcript_tool_input`,
@@ -272,6 +292,7 @@ function createNormalizedTool(
     name: row.tool_name,
     status: row.tool_status,
     timestamp: row.timestamp,
+    ...(completedAt !== undefined ? { completedAt } : {}),
     detailRevision: row.updated_at,
     ...(input !== undefined ? { input } : {}),
     ...(output !== undefined ? { output } : {}),

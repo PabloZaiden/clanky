@@ -88,7 +88,7 @@ export class AutomationRunStreamPersistence {
         );
         break;
       case "chat.tool_call":
-        this.upsertToolCall(event.tool);
+        this.upsertToolCall(event.tool, event.timestamp);
         shouldCheckpoint = true;
         break;
       case "chat.error":
@@ -273,12 +273,12 @@ export class AutomationRunStreamPersistence {
     });
   }
 
-  private upsertToolCall(tool: PersistedToolCall): void {
+  private upsertToolCall(tool: PersistedToolCall, updatedAt: string): void {
     this.transcript.upsertToolCall(tool);
     this.run = {
       ...this.run,
       toolCalls: this.transcript.toolCalls,
-      updatedAt: tool.timestamp,
+      updatedAt,
     };
   }
 

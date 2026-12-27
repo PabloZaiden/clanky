@@ -23,6 +23,7 @@ export interface ToolCallRecord {
   output?: unknown;
   status: "pending" | "running" | "completed" | "failed";
   timestamp: string;
+  completedAt?: string;
   extras?: ToolCallExtra[];
   /** Server-side revision used to invalidate cached lazy details. */
   detailRevision?: string;
@@ -39,6 +40,7 @@ export interface ToolCallSummary {
   input?: unknown;
   status: ToolCallRecord["status"];
   timestamp: string;
+  completedAt?: string;
   summary: string;
   kind: ToolCallKind;
   outputLabel: string;
@@ -94,6 +96,7 @@ export function createToolCallSummary(
     ...(summaryTool.input !== undefined ? { input: summaryTool.input } : {}),
     status: tool.status,
     timestamp: tool.timestamp,
+    ...(tool.completedAt !== undefined ? { completedAt: tool.completedAt } : {}),
     summary: getToolCallSummary(summaryTool, kind, { hasImagePreview }),
     kind,
     outputLabel: getToolCallOutputLabel(kind, tool.status),
@@ -152,11 +155,38 @@ function mergeToolStatus(
   return incoming;
 }
 
+function pickToolStartTimestamp(
+  existingTimestamp: string,
+  incomingTimestamp: string,
+): string {
+  if (!existingTimestamp) {
+    return incomingTimestamp;
+  }
+  if (!incomingTimestamp) {
+    return existingTimestamp;
+  }
+  return existingTimestamp.localeCompare(incomingTimestamp) <= 0
+    ? existingTimestamp
+    : incomingTimestamp;
+}
+
+function pickToolCompletedAt(
+  existingCompletedAt: string | undefined,
+  incomingCompletedAt: string | undefined,
+): string | undefined {
+  if (!existingCompletedAt) {
+    return incomingCompletedAt;
+  }
+  if (!incomingCompletedAt) {
+    return existingCompletedAt;
+  }
+  return existingCompletedAt.localeCompare(incomingCompletedAt) >= 0
+    ? existingCompletedAt
+    : incomingCompletedAt;
+}
+
 function sortToolCalls<T extends ToolCallRecord>(toolCalls: T[]): T[] {
-  return [...toolCalls].sort((left, right) => {
-    const byTimestamp = left.timestamp.localeCompare(right.timestamp);
-    return byTimestamp !== 0 ? byTimestamp : left.id.localeCompare(right.id);
-  });
+  return [...toolCalls].sort((left, right) => left.timestamp.localeCompare(right.timestamp));
 }
 
 function mergeToolCallRecordMap<T extends ToolCallRecord>(toolCalls: T[]): Map<string, T> {
@@ -193,10 +223,13 @@ export function mergeToolCallRecord<T extends ToolCallRecord>(
   const mergedInput = mergeToolValue(existing.input, incoming.input) ?? incoming.input;
   const mergedOutput = mergeToolValue(existing.output, incoming.output);
   const mergedExtras = mergeToolCallExtras(existing.extras, incoming.extras);
+  const mergedCompletedAt = pickToolCompletedAt(existing.completedAt, incoming.completedAt);
 
   return {
     ...existing,
     ...incoming,
+    timestamp: pickToolStartTimestamp(existing.timestamp, incoming.timestamp),
+    ...(mergedCompletedAt !== undefined ? { completedAt: mergedCompletedAt } : {}),
     input: mergedInput,
     status: mergeToolStatus(existing.status, incoming.status),
     ...(mergedOutput !== undefined ? { output: mergedOutput } : {}),
@@ -212,7 +245,11 @@ function mergeToolCallSummaries(
   existing: ToolCallSummary,
   incoming: ToolCallSummary,
 ): ToolCallSummary {
-  const latest = incoming.timestamp.localeCompare(existing.timestamp) >= 0 ? incoming : existing;
+  const existingActivity = existing.completedAt ?? existing.timestamp;
+  const incomingActivity = incoming.completedAt ?? incoming.timestamp;
+  const latest = incomingActivity.localeCompare(existingActivity) >= 0 ? incoming : existing;
+  const timestamp = pickToolStartTimestamp(existing.timestamp, incoming.timestamp);
+  const completedAt = pickToolCompletedAt(existing.completedAt, incoming.completedAt);
   const status = isTerminalToolStatus(existing.status) && !isTerminalToolStatus(incoming.status)
     ? existing.status
     : isTerminalToolStatus(incoming.status) && !isTerminalToolStatus(existing.status)
@@ -223,12 +260,15 @@ function mergeToolCallSummaries(
     : status === existing.status
       ? existing
       : incoming;
-  const input = latest.input ?? existing.input ?? incoming.input;
+  const input = latest === incoming
+    ? mergeToolValue(existing.input, incoming.input)
+    : mergeToolValue(incoming.input, existing.input);
   const displayTool: ToolCallRecord = {
     id: selected.id,
     name: selected.name,
     status,
-    timestamp: selected.timestamp,
+    timestamp,
+    ...(completedAt !== undefined ? { completedAt } : {}),
     ...(input !== undefined ? { input } : {}),
   };
   const hasImagePreview = !(isHtmlToolName(selected.name) && selected.name.endsWith("_preview"))
@@ -237,6 +277,8 @@ function mergeToolCallSummaries(
 
   return {
     ...selected,
+    timestamp,
+    ...(completedAt !== undefined ? { completedAt } : {}),
     ...(input !== undefined ? { input } : {}),
     status,
     summary: getToolCallSummary(displayTool, kind, { hasImagePreview }),
