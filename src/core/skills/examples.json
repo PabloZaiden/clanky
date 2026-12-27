@@ -12,6 +12,13 @@
   "workflow": {
     "automation.json": {
       "id": "exhibition", "name": "Exhibition proof",
+      "customTools": {
+        "glossary": {
+          "module": "./glossary.ts", "description": "Get the preferred exhibition title for a locale.",
+          "input": { "type": "object", "properties": { "locale": { "type": "string" } }, "required": ["locale"] },
+          "output": { "type": "string" }
+        }
+      },
       "input": { "type": "object", "required": ["locales"], "properties": {
         "locales": { "type": "array", "items": { "type": "object", "required": ["locale"], "properties": { "locale": { "type": "string" } } } }
       } },
@@ -19,12 +26,14 @@
         { "id": "rights", "name": "Credits", "module": "./rights.ts",
           "output": { "type": "object", "properties": { "credit": { "type": "string" } }, "required": ["credit"] } },
         { "id": "translate", "name": "Translate", "each": { "from": "$input.locales", "key": "locale" }, "promptFile": "./translate.md",
+          "tools": { "add": ["custom:glossary"], "deny": ["clanky:clanky_send_notification"] },
           "output": { "type": "object", "properties": { "caption": { "type": "string" } }, "required": ["caption"] } },
         { "id": "proof", "name": "Print proof", "module": "./proof.ts", "in": { "captions": "$translate", "credit": "$rights.credit" } }
       ]
     },
     "rights.ts": "export default function run() { return { credit: 'Demo Studio' }; }",
-    "translate.md": "Translate 'Opening Friday' into the supplied locale. Submit caption using return_result.",
+    "glossary.ts": "import type { AutomationContext, AutomationTools } from './automation.d.ts';\ntype Glossary = AutomationTools['glossary'];\nexport default function run(_ctx: AutomationContext, input: Glossary['input']): Glossary['output'] { return input.locale === 'fr' ? 'Printemps' : input.locale === 'it' ? 'Primavera' : 'Spring'; }",
+    "translate.md": "Use custom_glossary for the title, then translate 'Opening Friday' into the supplied locale. Submit caption using return_result.",
     "proof.ts": "import type { AutomationContext, AutomationSteps } from './automation.d.ts';\nexport default function run(ctx: AutomationContext, input: AutomationSteps['proof']['input']) { ctx.signal.throwIfAborted(); return { lines: [...input.captions.map(c => c.caption), input.credit] }; }"
   },
   "workflowInputs": { "locales": [{ "locale": "fr" }, { "locale": "it" }] }

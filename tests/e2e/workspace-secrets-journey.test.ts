@@ -390,6 +390,16 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
       201,
     );
     const claudeModel = await connectedModel(claudeWorkspace.id, "claude");
+    const restricted = await discoverAutomation(application, claudeWorkspace.id, "restricted", async () => {
+      const directory = join(application.runDirectory, ".clanky", "automations", "restricted");
+      await mkdir(directory, { recursive: true });
+      await Bun.write(join(directory, "automation.json"), JSON.stringify({
+        id: "restricted", name: "Restricted", model: claudeModel, prompt: "List secrets request", tools: { allow: [] },
+      }));
+    });
+    const blocked = await runAutomation(application, `/api/automations/${restricted.id}/run`, {}, "failed");
+    expect(blocked.steps[0]?.error).toContain("cannot enforce");
+    expect(blocked.steps[0]?.chatId).toBeUndefined();
     const claudeChat = await createLocalChat(application, claudeWorkspace.id, claudeModel, "Claude subagent secrets");
     await application.json(`/api/chats/${encodeURIComponent(claudeChat.id)}/messages`, {
       method: "POST",

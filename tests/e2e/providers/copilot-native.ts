@@ -32,6 +32,7 @@ interface Session {
     parameters?: { required?: string[]; properties?: Record<string, { type: string }> };
   }>;
   mcpServerKeys: string[];
+  offered?: Array<{ name: string; mcpServerName?: string; mcpToolName?: string }>;
   systemMessageContent?: string;
   skillRoots?: string[];
   metadata: Record<string, string>;
@@ -186,6 +187,20 @@ function extractMcpServerKeys(params: Record<string, unknown>): string[] {
 }
 
 function execute(session: Session): void {
+  if (session.prompt.includes("[tool-inventory]")) {
+    const names = session.offered?.map(tool => tool.name).sort() ?? [];
+    const report = (value: unknown) => requestTool(session, "return_result", { names, value });
+    if (names.includes("custom_quote")) {
+      requestTool(session, "custom_quote", {}, error => {
+        if ((error as { code?: string }).code !== "invalid_arguments") return finish(session, "Expected input rejection");
+        requestTool(session, "custom_quote", { tickets: 3 }, response => {
+          const receipt = response as { result?: unknown; code?: string };
+          report(receipt.result ?? receipt.code);
+        });
+      });
+    } else report("none");
+    return;
+  }
   if (session.prompt.includes("[exhibition-caption]")) {
     const tool = session.tools.find(({ name }) => name === "return_result");
     if (tool?.parameters?.properties?.["caption"]?.type !== "string" || !tool.parameters.required?.includes("caption")) {
@@ -548,6 +563,15 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
     case "auth.getStatus":
       result = { isAuthenticated: true, authType: "user", login: "e2e" };
       break;
+    case "tools.list":
+      result = { tools: [{ name: "bash", description: "Run a command" }, { name: "view", description: "Read a file" }] };
+      break;
+    case "session.tools.initializeAndValidate":
+      result = {};
+      break;
+    case "session.tools.getCurrentMetadata":
+      result = { tools: session?.offered ?? null };
+      break;
     case "models.list":
       result = { models: [{ id: "e2e-copilot-model", name: "E2E Copilot", capabilities: {
         supports: { vision: true, reasoningEffort: false }, limits: { max_prompt_tokens: 32_000 },
@@ -587,12 +611,21 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
       break;
     case "session.create": {
       const id = String(params["sessionId"] ?? crypto.randomUUID());
-      const tools = params["tools"] as { definitions?: Session["tools"] } | undefined;
+      const tools = params["tools"] as { definitions?: Session["tools"]; availableTools?: string[]; excludedTools?: string[] } | undefined;
+      const enabled = (id: string) => (!tools?.availableTools || tools.availableTools.includes(id)
+        || tools.availableTools.includes(`${id.split(":")[0]}:*`)) && !tools?.excludedTools?.includes(id);
+      const servers = (params["mcp"] as { servers?: Record<string, { tools: string[] }> } | undefined)?.servers;
+      const offered = [
+        ...["bash", "view"].filter(name => enabled(`builtin:${name}`)).map(name => ({ name })),
+        ...(tools?.definitions ?? []).filter(tool => enabled(`custom:${tool.name}`)).map(({ name }) => ({ name })),
+        ...Object.entries(servers ?? {}).flatMap(([server, config]) => config.tools.map(tool =>
+          ({ name: `${server}-${tool}`, mcpServerName: server, mcpToolName: tool })).filter(entry => enabled(`mcp:${entry.name}`))),
+      ];
       const systemMessage = params["systemMessage"] as { content?: unknown } | undefined;
       sessions.set(id, {
         id, directory: String(params["workingDirectory"] ?? process.cwd()),
         model: String(params["model"] ?? "e2e-copilot-model"),
-        tools: tools?.definitions ?? [],
+        tools: tools?.definitions ?? [], offered,
         mcpServerKeys: extractMcpServerKeys(params),
         skillRoots: (params["skills"] as { directories?: string[] } | undefined)?.directories,
         systemMessageContent: typeof systemMessage?.content === "string" ? systemMessage.content : undefined,

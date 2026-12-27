@@ -2,7 +2,8 @@ import { z } from "zod";
 import { createHash } from "node:crypto";
 import { ModelConfigSchema } from "@/contracts/schemas/model";
 import { RepositoryNameSchema } from "@/contracts/schemas/repository-group";
-import { AutomationScheduleSchema } from "@/contracts/schemas/automation";
+import { AutomationScheduleSchema, AutomationToolPolicySchema } from "@/contracts/schemas/automation";
+import { permitsTool, referencedTools } from "@/shared/automation-workflow";
 import type { AutomationDefinition, AutomationObject, AutomationStep, AutomationValue } from "@/shared/automation-workflow";
 import { calculateNextRunAt } from "./automation-schedule";
 
@@ -14,6 +15,7 @@ const executable = {
   module: name.optional(),
   prompt: name.optional(),
   promptFile: name.optional(),
+  tools: AutomationToolPolicySchema.optional(),
   model: ModelConfigSchema.optional(),
   input: schemaRef.optional(),
   output: schemaRef.optional(),
@@ -31,6 +33,9 @@ export const automationManifestSchema = z.strictObject({
   id: identifier,
   name,
   repositories: z.array(RepositoryNameSchema).optional(),
+  customTools: z.record(identifier.max(57), z.strictObject({
+    module: name, description: name.max(30_000), input: schemaRef, output: schemaRef,
+  })).optional(),
   steps: z.array(stepSchema).nonempty().optional(),
   schedule: AutomationScheduleSchema.omit({ nextRunAt: true }).extend({
     inputs: jsonObject.optional(),
@@ -170,9 +175,19 @@ export function compileAutomation(files: Record<string, string>): AutomationDefi
     return schema;
   }
   const spec = automationManifestSchema.parse(JSON.parse(read("automation.json")));
+  const customTools = spec.customTools && Object.fromEntries(Object.entries(spec.customTools).map(([id, tool]) => {
+    const module = tool.module.replace(/^\.\//, "");
+    if (!module.endsWith(".ts") || module.endsWith(".d.ts") || !read(module).trim()) {
+      throw new Error(`custom:${id}: expected a TypeScript module`);
+    }
+    const input = boundary(tool.input, "input")!;
+    if (input["type"] !== "object") throw new Error(`custom:${id}: expected an object input`);
+    return [id, { module, description: tool.description, input, output: boundary(tool.output, "output")! }];
+  }));
   const input = boundary(spec.input, "input");
   if (input && input["type"] !== "object") throw new Error("Automation input must be an object");
   if (spec.schedule) calculateNextRunAt(spec.schedule);
+  if (spec.steps && spec.tools) throw new Error("Set tools on individual prompt steps");
   if (spec.steps && (spec.module || spec.prompt || spec.promptFile || spec.output)) {
     throw new Error("Use either steps or a single module or prompt");
   }
@@ -186,6 +201,14 @@ export function compileAutomation(files: Record<string, string>): AutomationDefi
       throw new Error(`${entry.id}: expected one module, prompt or promptFile`);
     }
     const module = entry.module?.replace(/^\.\//, "");
+    if (entry.tools) {
+      if (module) throw new Error(`${entry.id}: only prompt steps accept tools`);
+      for (const id of referencedTools(entry.tools)) {
+        if (id.startsWith("custom:") && !Object.hasOwn(customTools ?? {}, id.slice(7))) {
+          throw new Error(`${entry.id}: unknown tool ${id}`);
+        }
+      }
+    }
     if (module && (!module.endsWith(".ts") || !read(module).trim())) throw new Error(`${entry.id}: expected a TypeScript module`);
     const prompt = entry.promptFile ? name.parse(read(entry.promptFile)) : entry.prompt;
     const dependsOn = new Set(entry.dependsOn);
@@ -202,7 +225,7 @@ export function compileAutomation(files: Record<string, string>): AutomationDefi
     const step = {
       id: entry.id, name: entry.name ?? entry.id, module, prompt,
       model: entry.model ?? spec.model, dependsOn: [...dependsOn], in: entry.in, each: entry.each,
-      input: stepInput, output,
+      input: stepInput, output, tools: entry.tools,
     };
     return { ...step, kind: module ? "code" : "agent", fingerprint: "" };
   });
@@ -215,10 +238,12 @@ export function compileAutomation(files: Record<string, string>): AutomationDefi
     for (const step of ready) {
       const derived = deriveInput(step, input, ordered);
       step.input ??= derived;
-      step.fingerprint = automationDigest([step, step.module && modules]);
+      const policy = step.tools;
+      const used = policy && Object.entries(customTools ?? {}).filter(([id]) => permitsTool(policy, `custom:${id}`));
+      step.fingerprint = automationDigest([step, used?.length ? [modules, used] : step.module && modules]);
       ordered.push(step);
       remaining.delete(step.id);
     }
   }
-  return { id: spec.id, name: spec.name, repositories: spec.repositories, input, model: spec.model, schedule: spec.schedule, steps: ordered };
+  return { id: spec.id, name: spec.name, repositories: spec.repositories, input, model: spec.model, schedule: spec.schedule, steps: ordered, customTools };
 }

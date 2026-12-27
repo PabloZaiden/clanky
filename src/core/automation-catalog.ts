@@ -172,7 +172,7 @@ export async function contextPackage(workspace: Workspace, request: AutomationPa
 
 export async function validatePackage(workspace: Workspace, request: AutomationPackage, signal: AbortSignal) {
   const { config, files, scheduleIssue } = await contextPackage(workspace, request);
-  if (config.definition.steps.some(step => step.kind === "code")) {
+  if (config.definition.customTools || config.definition.steps.some(step => step.kind === "code")) {
     const executor = await backendManager.getCommandExecutorAsync(workspace.id, config.directory);
     try {
       await checkAutomationModules(executor, files, signal);

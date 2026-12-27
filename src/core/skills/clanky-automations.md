@@ -43,6 +43,24 @@ the code examples as described below.
   Only default-branch or workspace-directory files feed schedules, subject
   to workspace opt-in and local pauses. Git merge is not a separate publish.
 
+## Give an agent tools
+
+Declare `customTools` by ID at the package root. Each entry needs a
+`description`, `module`, object `input` and `output` schema. Use the same
+default function as a code step, typed with `AutomationTools["glossary"]`
+as in the workflow example. Declaring a tool does not expose it.
+
+On a prompt or prompt file, `"tools":{"add":["custom:glossary"],
+"deny":["clanky:clanky_send_notification"]}` keeps the usual tools except
+the named exclusion and adds `custom_glossary`. Use `allow` **instead of**
+`add` for a closed list. `allow: []` leaves only `return_result` if needed.
+`deny` wins. Use exact IDs, never wildcards. `native:bash` and
+`mcp:server-key:tool_name` use the provider name and verified workspace MCP
+server key respectively. Closed lists, native, MCP and secret-tool filters
+require Copilot with tool inventory support; unsupported steps fail before
+prompting. These lists restrict the agent's tool calls, not the actions of
+trusted code or other tools. Inspect tool inputs and results in run history.
+
 ## Type a code step
 
 Use the workspace validation operation with the same chat or branch and

@@ -168,7 +168,8 @@ export class ControlServer {
           const bound = { grant: access.grant, revalidate };
           return await runWithAuthenticatedUser(current.user, async () => {
             if (request.operation === "list") {
-              return { tools: await this.sessions.tools(bound, request.chatId) };
+              const providerTools = current.automationAgent?.providerTools;
+              return { tools: await this.sessions.tools(bound, request.chatId), ...(providerTools ? { providerTools } : {}) };
             }
             if (request.operation === "call") {
               return await this.sessions.call(bound, {

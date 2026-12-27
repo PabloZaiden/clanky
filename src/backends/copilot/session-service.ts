@@ -2,11 +2,13 @@
  * Owns Clanky-created SDK conversations, native bindings and lifetime listeners.
  */
 
-import { approveAll, convertMcpCallToolResult, type CopilotSession, type SessionOptionsBase, type Tool } from "@microsoft/copilot-sdk";
+import { approveAll, convertMcpCallToolResult, ToolSet, type CopilotSession, type SessionOptionsBase, type Tool } from "@microsoft/copilot-sdk";
+import type { AutomationProviderTools } from "@/contracts/schemas/automation";
+import { permitsTool, referencedTools } from "@/shared/automation-workflow";
 import type { AgentSession, CreateSessionOptions, ResumeSessionOptions, ConfigOption, PromptInput } from "../types";
 import type { HarnessConversationBinding } from "@/shared/harness-control";
 import type { ClankyControlContext } from "@/shared/clanky-control";
-import { ClankyControlToolService } from "../clanky-control-tools";
+import { ClankyControlToolService, type ClankyControlToolDefinition } from "../clanky-control-tools";
 import { AUTOMATION_RESULT_TOOL, type ControlToolConnection } from "../../core/control-tool-transport";
 import type { HarnessEventHub } from "../harness-event-hub";
 import { HarnessError } from "../harness-errors";
@@ -73,11 +75,21 @@ export class CopilotSessionService {
     this.secrets = new SecretCoordinator(this.events, dependencies.workspaceSecrets);
   }
 
-  private buildMcpOptions() {
-    if (this.mcpServers.length === 0) return undefined;
+  private buildMcpOptions(scoped?: AutomationProviderTools) {
+    const servers = this.mcpServers.flatMap(endpoint => {
+      const prefix = `mcp:${endpoint.serverKey}:`;
+      const policy = scoped?.policy;
+      if (!policy || !policy.allow && !policy.deny?.some(id => id.startsWith(prefix))) {
+        return [{ endpoint, tools: ["*"] }];
+      }
+      const verified = scoped.mcp.find(server => server.serverId === endpoint.serverId);
+      const tools = verified?.tools.filter(name => name !== "*" && permitsTool(policy, prefix + name));
+      return tools?.length ? [{ endpoint, tools }] : [];
+    });
+    if (!servers.length) return undefined;
     return {
       servers: Object.fromEntries(
-        this.mcpServers.map((endpoint) => [
+        servers.map(({ endpoint, tools }) => [
           endpoint.serverKey,
           endpoint.transport === "stdio"
             ? {
@@ -86,30 +98,96 @@ export class CopilotSessionService {
                 args: [...endpoint.args],
                 ...(endpoint.env && Object.keys(endpoint.env).length > 0 ? { env: endpoint.env } : {}),
                 ...(endpoint.cwd ? { workingDirectory: endpoint.cwd } : {}),
-                tools: ["*"],
+                tools,
               }
             : {
                 type: "http" as const,
                 url: endpoint.url,
                 headers: endpoint.headers,
-                tools: ["*"],
+                tools,
               },
         ]),
       ),
     };
   }
 
-  private async sessionOptions(
-    directory: string, ownership: NonNullable<CreateSessionOptions["ownership"]>, customInstructions?: string,
+  private async toolFilters(scoped: AutomationProviderTools, definitions: Tool[], model?: string) {
+    const { policy, mcp } = scoped;
+    const allowed = policy.allow && new ToolSet();
+    const excluded = new ToolSet().addBuiltIn("ask_user");
+    for (const tool of definitions) allowed?.addCustom(tool.name);
+    const ids = referencedTools(policy);
+    const native = ids.some(id => id.startsWith("native:"))
+      ? (await this.runtime.client.rpc.tools.list({ model })).tools : [];
+    let includeMcp = false;
+    for (const id of ids) {
+      const [source, name, tool] = id.split(":");
+      const include = permitsTool(policy, id);
+      if (source === "native") {
+        if (!native.some(entry => entry.name === name) || name === "ask_user" && include) {
+          throw new HarnessError("harness_unsupported_feature", `Unavailable Copilot tool: ${id}`);
+        }
+        (include ? allowed : excluded)?.addBuiltIn(name!);
+      } else if (source === "mcp") {
+        const matches = this.mcpServers.filter(endpoint => endpoint.serverKey === name);
+        if (matches.length !== 1 || !mcp.find(server => server.serverId === matches[0]!.serverId)?.tools.includes(tool!)) {
+          throw new HarnessError("harness_unsupported_feature", `Verify the workspace MCP server before using ${id}.`);
+        }
+        if (include) includeMcp = true;
+      }
+    }
+    // Server configs select exact raw names. Copilot's wire names can differ
+    // (e.g. dotted MCP names), so bind the hook to the verified inventory below.
+    if (includeMcp) allowed?.addMcp("*");
+    return { availableTools: allowed?.toArray(), excludedTools: excluded.toArray() };
+  }
+
+  private async verifyToolFilters(
+    session: CopilotSession, scoped: AutomationProviderTools, definitions: Tool[], permitted: Set<string>,
   ) {
-    const [tools, skills] = await Promise.all([
-      this.nativeTools(ownership),
+    const { policy } = scoped;
+    await session.rpc.tools.initializeAndValidate();
+    const { tools } = await session.rpc.tools.getCurrentMetadata();
+    if (!tools) throw new HarnessError("harness_unsupported_feature", "Copilot did not confirm the automation tool inventory.");
+    const registered = new Set(definitions.map(tool => tool.name));
+    const offered = new Set<string>();
+    for (const tool of tools) {
+      if (!tool.mcpServerName && registered.has(tool.name)) {
+        registered.delete(tool.name);
+        continue;
+      }
+      const id = tool.mcpServerName ? `mcp:${tool.mcpServerName}:${tool.mcpToolName}` : `native:${tool.name}`;
+      if (!permitsTool(policy, id) || id === "native:ask_user") {
+        throw new HarnessError("harness_unsupported_feature", `Copilot still offers ${id} despite the automation tool policy.`);
+      }
+      offered.add(id);
+    }
+    for (const id of policy.allow ?? policy.add ?? []) {
+      if ((id.startsWith("native:") || id.startsWith("mcp:")) && permitsTool(policy, id) && !offered.has(id)) {
+        throw new HarnessError("harness_unsupported_feature", `Copilot did not offer ${id}.`);
+      }
+    }
+    if (registered.size) {
+      throw new HarnessError("harness_unsupported_feature", `Copilot did not register ${[...registered].join(", ")}.`);
+    }
+    for (const tool of tools) permitted.add(tool.name);
+  }
+
+  private async sessionOptions(
+    directory: string, ownership: NonNullable<CreateSessionOptions["ownership"]>, customInstructions?: string, model?: string,
+  ) {
+    const [inventory, skills] = await Promise.all([
+      ownership.controlTools ? this.getControlToolService().inventory({ chatId: ownership.controlChatId }) : undefined,
       ownership.controlTools ? harnessSkills() : undefined,
     ]);
-    const mcp = this.buildMcpOptions();
-    return {
+    const scoped = inventory?.providerTools;
+    const tools = this.nativeTools(ownership, inventory?.tools ?? [], scoped);
+    const filters = scoped ? await this.toolFilters(scoped, tools, model) : undefined;
+    const permitted = new Set<string>();
+    const mcp = this.buildMcpOptions(scoped);
+    const sessionOptions = {
       workingDirectory: directory,
-      enableConfigDiscovery: true,
+      enableConfigDiscovery: !scoped?.policy.allow,
       ...(skills ? { skills: { directories: [skills.directory] } } : {}),
       systemMessage: {
         mode: "append",
@@ -123,9 +201,17 @@ export class CopilotSessionService {
       },
       events: { streaming: true },
       permissions: { onRequest: approveAll },
+      // Keep the same ceiling for delegated calls and tools loaded after discovery.
+      ...(filters ? { hooks: { handlers: {
+        onPreToolUse: ({ toolName }) => {
+          if (!permitted.has(toolName)) {
+            return { permissionDecision: "deny", permissionDecisionReason: "Tool outside this automation step's policy." };
+          }
+        },
+      } } } : {}),
       tools: {
         definitions: tools,
-        excludedTools: ownership.questionPolicy === "interactive" ? [] : ["ask_user"],
+        ...filters ?? { excludedTools: ownership.questionPolicy === "interactive" ? [] : ["ask_user"] },
       },
       ...(mcp ? { mcp } : {}),
       interaction: {
@@ -133,6 +219,9 @@ export class CopilotSessionService {
         onUserInputRequest: this.questions.handler(ownership.questionPolicy),
       },
     } satisfies SessionOptionsBase;
+    return { sessionOptions, verify: async (session: CopilotSession) => {
+      if (scoped) await this.verifyToolFilters(session, scoped, tools, permitted);
+    } };
   }
 
   create(options: CreateSessionOptions): Promise<AgentSession> {
@@ -142,9 +231,9 @@ export class CopilotSessionService {
   private async createNative(options: CreateSessionOptions): Promise<AgentSession> {
     if (!options.ownership) throw new HarnessError("harness_session_not_owned", "Native conversations require Clanky ownership.");
     if (options.directory !== this.runtime.directory) throw new HarnessError("harness_session_not_owned", "Native conversations must use their selected execution host directory.");
-    const [choice, sessionOptions] = await Promise.all([
+    const [choice, { sessionOptions, verify }] = await Promise.all([
       options.model ? this.catalog.requireModel(options.model) : Promise.resolve(undefined),
-      this.sessionOptions(options.directory, options.ownership, options.customInstructions),
+      this.sessionOptions(options.directory, options.ownership, options.customInstructions, options.model),
     ]);
     const session = await this.runtime.client.createSession({
       ...sessionOptions,
@@ -158,6 +247,7 @@ export class CopilotSessionService {
       directory: options.directory,
     };
     try {
+      await verify(session);
       await session.rpc.metadata.updateClientMetadata({ set: { "clanky/binding": JSON.stringify(binding) } });
       return await this.attach(session, binding, options.title);
     } catch (error) {
@@ -186,7 +276,7 @@ export class CopilotSessionService {
   }
 
   private async resumeNative(binding: HarnessConversationBinding, options?: ResumeSessionOptions): Promise<AgentSession> {
-    const [sessionOptions, metadata] = await Promise.all([
+    const [{ sessionOptions, verify }, metadata] = await Promise.all([
       this.sessionOptions(binding.directory, binding, options?.customInstructions),
       this.runtime.client.getSessionMetadata(binding.nativeId),
     ]);
@@ -203,6 +293,7 @@ export class CopilotSessionService {
     try {
       const metadata = await session.rpc.metadata.getClientMetadata();
       requireMatchingHarnessBinding(metadata["clanky/binding"], binding);
+      await verify(session);
       await session.rpc.metadata.updateClientMetadata({ set: { "clanky/binding": JSON.stringify(binding) } });
       return await this.attach(session, binding);
     } catch (error) {
@@ -425,10 +516,14 @@ export class CopilotSessionService {
     this.secrets.cancel(conversation.info.id);
   }
 
-  private async nativeTools(binding: Pick<HarnessConversationBinding, "controlTools" | "controlChatId" | "questionPolicy" | "secretFiles">): Promise<Tool[]> {
-    const tools = binding.controlTools ? await this.nativeControlTools(binding.controlChatId) : [];
+  private nativeTools(
+    binding: Pick<HarnessConversationBinding, "controlTools" | "controlChatId" | "secretFiles">,
+    definitions: ClankyControlToolDefinition[], scoped?: AutomationProviderTools,
+  ): Tool[] {
+    const tools = binding.controlTools ? this.nativeControlTools(definitions, binding.controlChatId) : [];
     if (binding.secretFiles !== 1) return tools;
     for (const definition of [secretToolDefinition, listSecretsToolDefinition]) {
+      if (scoped && !permitsTool(scoped.policy, `clanky:${definition.name}`)) continue;
       const request = definition === secretToolDefinition;
       tools.push({
         name: definition.name,
@@ -454,9 +549,9 @@ export class CopilotSessionService {
     return tools;
   }
 
-  private async nativeControlTools(chatId?: string): Promise<Tool[]> {
+  private nativeControlTools(definitions: ClankyControlToolDefinition[], chatId?: string): Tool[] {
     const service = this.getControlToolService();
-    return (await service.listTools({ chatId })).map((definition) => ({
+    return definitions.map((definition) => ({
       name: definition.name,
       description: definition.description,
       parameters: definition.inputSchema,
@@ -465,7 +560,8 @@ export class CopilotSessionService {
         const conversation = this.conversations.get(invocation.sessionId);
         const active = conversation?.activeControlTurn;
         if (!conversation?.info.binding?.controlTools || !active
-          || definition.name === AUTOMATION_RESULT_TOOL && (invocation.agentId || conversation.info.binding.controlChatId !== chatId)) return {
+          || (definition.name === AUTOMATION_RESULT_TOOL || definition.name.startsWith("custom_"))
+            && (invocation.agentId || conversation.info.binding.controlChatId !== chatId)) return {
           ok: false,
           error: {
             code: "control_context_unavailable",

@@ -179,6 +179,10 @@ export function automationTypes(definition: AutomationDefinition, stepsOnly = fa
     ...definition.steps.map(step =>
       `  ${JSON.stringify(step.id)}: { input: ${typeName(step.input)}; output: ${typeName(step.output)} };`),
     "};",
+    "export type AutomationTools = {",
+    ...Object.entries(definition.customTools ?? {}).map(([id, tool]) =>
+      `  ${JSON.stringify(id)}: { input: ${typeName(tool.input)}; output: ${typeName(tool.output)} };`),
+    "};",
     stepsOnly ? "" : automationSdk().declarations,
   ].join("\n");
 }

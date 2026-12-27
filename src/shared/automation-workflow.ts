@@ -21,12 +21,35 @@ export function isManualSource(source: AutomationSource) {
   return source.kind === "chat" || source.kind === "branch";
 }
 
+export interface AutomationToolPolicy {
+  add?: string[];
+  allow?: string[];
+  deny?: string[];
+}
+
+export interface AutomationTool {
+  description: string;
+  module: string;
+  input: AutomationObject;
+  output: AutomationObject;
+}
+
+export function referencedTools(policy: AutomationToolPolicy): string[] {
+  return [...new Set([...(policy.allow ?? policy.add ?? []), ...(policy.deny ?? [])])];
+}
+
+export function permitsTool(policy: AutomationToolPolicy, id: string): boolean {
+  const included = policy.allow?.includes(id) ?? (!id.startsWith("custom:") || !!policy.add?.includes(id));
+  return included && !policy.deny?.includes(id);
+}
+
 export interface AutomationStep {
   id: string;
   name: string;
   kind: "code" | "agent";
   module?: string;
   prompt?: string;
+  tools?: AutomationToolPolicy;
   model?: ModelConfig;
   dependsOn: string[];
   in?: Record<string, string>;
@@ -40,6 +63,7 @@ export interface AutomationDefinition {
   id: string;
   name: string;
   repositories?: string[];
+  customTools?: Record<string, AutomationTool>;
   model?: ModelConfig;
   input?: AutomationObject;
   schedule?: Omit<AutomationSchedule, "nextRunAt"> & { inputs?: AutomationObject };

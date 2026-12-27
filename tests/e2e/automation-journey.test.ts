@@ -21,6 +21,15 @@ async function openWorkspace(app: E2EApplication) {
   return { id, root, directory };
 }
 
+async function workspaceModel(app: E2EApplication, id: string) {
+  const models = (await app.json<Array<{ connected: boolean; providerID: string; modelID: string }>>(
+    `/api/models?workspaceId=${id}`,
+  )).data;
+  const model = models.find(item => item.connected);
+  if (!model) throw new Error("Missing fixture model");
+  return { providerID: model.providerID, modelID: model.modelID, variant: "" };
+}
+
 test("repair one missing translation without regenerating the other or publishing a partial proof", async () => {
   const app = await E2EApplication.create();
   const notices: unknown[] = [];
@@ -36,11 +45,7 @@ test("repair one missing translation without regenerating the other or publishin
     await app.json("/api/preferences/notifications", {
       method: "PUT", body: JSON.stringify({ webhookUrl: `http://127.0.0.1:${webhook.port}/proof` }),
     });
-    const models = (await app.json<Array<{ connected: boolean; providerID: string; modelID: string }>>(
-      `/api/models?workspaceId=${id}`,
-    )).data;
-    const model = models.find(item => item.connected);
-    if (!model) throw new Error("Missing fixture model");
+    const model = await workspaceModel(app, id);
     const folder = join(root, "exhibition");
     const prompt = join(folder, "translate.md");
     const proof = Bun.file(join(directory, "proof.txt"));
@@ -59,7 +64,7 @@ test("repair one missing translation without regenerating the other or publishin
           return { file: "proof.txt", notice: receipt.status };
         }`);
       await Bun.write(join(folder, "automation.json"), JSON.stringify({
-        id: "exhibition", name: "Exhibition", model: { providerID: model.providerID, modelID: model.modelID, variant: "" },
+        id: "exhibition", name: "Exhibition", model,
         input: { type: "object", required: ["locales"], properties: { locales: { type: "array", items: {
           type: "object", required: ["locale"], properties: { locale: { type: "string" } },
         } } } },
@@ -102,6 +107,73 @@ test("repair one missing translation without regenerating the other or publishin
     expect(notices).toEqual([{ title: "Exhibition", shortDescription: "Proof ready", markdownContent: await proof.text() }]);
   } finally {
     await webhook.stop(true);
+    await app.cleanup();
+  }
+});
+
+test("ticket agents can extend or replace their tools without sharing permissions", async () => {
+  const app = await E2EApplication.create();
+  try {
+    const { id, root } = await openWorkspace(app);
+    const folder = join(root, "tickets");
+    const model = await workspaceModel(app, id);
+    const extras = Array.from({ length: 127 }, (_, i) => `price${i}`);
+    const agent = {
+      prompt: "Quote three tickets and report available tools. [tool-inventory]",
+      output: { type: "object", required: ["names", "value"], properties: {
+        names: { type: "array", items: { type: "string" } }, value: { type: "string" },
+      } },
+    };
+    const active = await discoverAutomation(app, id, "tickets", async () => {
+      await mkdir(folder);
+      await Bun.write(join(folder, "quote.ts"), `export default function quote(ctx, { tickets }) {
+        if (ctx.stepKey === "bad") return 123;
+        return ctx.stepKey + ": " + tickets * 12;
+      }`);
+      await Bun.write(join(folder, "automation.json"), JSON.stringify({
+        id: "tickets", name: "Tickets", model,
+        customTools: { ...Object.fromEntries(extras.map(id => [id, {
+          module: "./quote.ts", description: id, input: { type: "object" }, output: { type: "string" },
+        }])), quote: {
+          module: "./quote.ts", description: "Ticket price", output: { type: "string" },
+          input: { type: "object", required: ["tickets"], properties: { tickets: { type: "integer" } } },
+        } },
+        steps: [
+          { ...agent, id: "extend", tools: {
+            add: ["custom:quote", ...extras.map(id => `custom:${id}`)], deny: ["native:bash", "clanky:clanky_list_chats"],
+          } },
+          { ...agent, id: "only", tools: { allow: ["custom:quote", "native:view", "clanky:clanky_list_chats"], deny: ["native:view"] } },
+          { ...agent, id: "closed", tools: { allow: [] } },
+          { ...agent, id: "bad", tools: { allow: ["custom:quote"] } },
+          { ...agent, id: "default" },
+        ],
+      }));
+    });
+    const run = await runAutomation(app, `/api/automations/${active.id}/run`);
+    const outputs = new Map(run.steps.map(step => [step.key, step.output as { names: string[]; value: string }]));
+    expect(outputs.get("only")).toEqual({ names: ["clanky_list_chats", "custom_quote", "return_result"], value: "only: 36" });
+    expect(outputs.get("closed")).toEqual({ names: ["return_result"], value: "none" });
+    expect(outputs.get("bad")?.value).toBe("invalid_tool_output");
+    expect(outputs.get("default")?.names).not.toContain("custom_quote");
+    expect(outputs.get("default")?.names).toContain("bash");
+    expect(outputs.get("extend")?.value).toBe("extend: 36");
+    expect(outputs.get("extend")?.names).toContain("view");
+    expect(outputs.get("extend")?.names).toContain("clanky_list_workspaces");
+    expect(outputs.get("extend")?.names.filter(name => name.startsWith("custom_"))).toHaveLength(128);
+    expect(outputs.get("extend")?.names).not.toContain("bash");
+    expect(outputs.get("extend")?.names).not.toContain("clanky_list_chats");
+    const { data } = await app.json<{ transcript: { toolCalls: Array<{ name: string; completedAt?: string; hasOutput: boolean }> } }>(
+      `/api/automation-runs/${run.runId}/snapshot?full=1`,
+    );
+    expect(data.transcript.toolCalls.some(call => call.name === "custom_quote" && call.completedAt && call.hasOutput)).toBe(true);
+    await discoverAutomation(app, id, "tickets", async () => {
+      await Bun.write(join(folder, "quote.ts"), `export default () => "New rate";`);
+    }, item => item.source.revision !== active.source.revision);
+    const plan = await app.json<{ changed: string[] }>(`/api/automations/${active.id}/plan`, {
+      method: "POST", body: JSON.stringify({ restart: { runId: run.runId, step: "bad" } }),
+    });
+    expect(plan.data.changed.sort()).toEqual(["extend", "only"]);
+  } finally {
     await app.cleanup();
   }
 });

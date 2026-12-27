@@ -327,7 +327,13 @@ test("a worktree chat authors and runs a proof with workspace instructions befor
         return run.data.id;
       }
     `);
-    await requireCommand([process.execPath, "check", "--strict", "--target=es2022", "proof.ts", "consumer.ts"], { cwd: sample });
+    await requireCommand([process.execPath, "check", "--strict", "--target=es2022", "proof.ts", "glossary.ts", "consumer.ts"], { cwd: sample });
+    await Bun.write(join(sample, "automation.json"), JSON.stringify({
+      id: "sample", name: "Sample", prompt: "Translate.", tools: { add: [], allow: [] },
+    }));
+    await application.json(`${base}/validate`, {
+      method: "POST", body: JSON.stringify({ chatId, folder: "sample" }),
+    }, 400);
     await rm(sample, { recursive: true });
     await askAutomationAuthor(application, chatId, "Prepare an exhibition proof. [author-exhibition-proof]");
     const source = { chatId, folder: "proof" };

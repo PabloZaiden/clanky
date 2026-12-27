@@ -13,7 +13,9 @@ import { preferencesManager } from "./preferences-manager";
 import { controlToolDefinitions, isControlToolName } from "./control-tool-contracts";
 import { controlUiToolDefinitions, isControlUiToolName } from "./control-ui-tools";
 import { executeControlTool } from "./control-tools";
-import { submitAutomationResult } from "./automation-result";
+import { callAutomationTool } from "./automation-agent-tools";
+import { permitsTool, referencedTools } from "@/shared/automation-workflow";
+import { LIST_SECRETS_TOOL_NAME, SECRET_TOOL_NAME } from "@/shared/harness-secrets";
 import { requireControlChat, resolveControlOrigin } from "./control-origin";
 import { controlUiActionService } from "./control-ui-action-service";
 import { chatEventEmitter, resourcePrivacyEventEmitter } from "./event-emitter";
@@ -105,11 +107,28 @@ export class ControlSessionService {
   async tools(access: ControlAccess, chatId?: string) {
     const session = await this.session(access);
     if (chatId) await requireControlChat(access.grant, chatId);
-    return [
+    const agent = access.grant.automationAgent;
+    const tools = [
       ...controlToolDefinitions.filter(({ name }) => (session.authority.general || !GENERAL_TOOLS.has(name))
         && (!isHtmlToolName(name) || !!chatId && access.grant.htmlArtifacts === 1)),
       ...(chatId ? controlUiToolDefinitions : []),
-      ...(access.grant.automationResult ? [access.grant.automationResult] : []),
+    ];
+    if (!agent) return tools;
+    const { policy, custom, result } = agent;
+    if (policy && chatId) {
+      for (const id of referencedTools(policy)) {
+        if (!id.startsWith("clanky:")) continue;
+        const name = id.slice(7);
+        if (name !== SECRET_TOOL_NAME && name !== LIST_SECRETS_TOOL_NAME && !tools.some(tool => tool.name === name)
+          && (permitsTool(policy, id) || !isControlToolName(name))) {
+          throw new DomainError("control_tool_unavailable", `Unavailable automation tool: ${id}`);
+        }
+      }
+    }
+    return [
+      ...tools.filter(({ name }) => !policy || permitsTool(policy, `clanky:${name}`)),
+      ...Array.from(custom, ([name, tool]) => ({ name, description: tool.description, inputSchema: tool.input })),
+      ...(result ? [result] : []),
     ];
   }
 
@@ -117,20 +136,23 @@ export class ControlSessionService {
     name: string; input: unknown; browser?: ClankyControlContext; signal: AbortSignal;
   }): Promise<unknown> {
     const session = await this.session(access);
-    const resultTool = access.grant.automationResult?.name === input.name;
-    if ((!isControlToolName(input.name) && !isControlUiToolName(input.name) && !resultTool)
-      || GENERAL_TOOLS.has(input.name) && !session.authority.general) {
+    const agent = access.grant.automationAgent;
+    const agentTool = agent?.result?.name === input.name || agent?.custom.has(input.name);
+    const controlTool = (isControlToolName(input.name) || isControlUiToolName(input.name))
+      && (!agent?.policy || permitsTool(agent.policy, `clanky:${input.name}`))
+      && (!GENERAL_TOOLS.has(input.name) || session.authority.general);
+    if (!agentTool && !controlTool) {
       throw new DomainError("control_tool_unavailable", "This tool is outside the authorized catalog.");
     }
     if (isControlUiToolName(input.name) && input.name !== "clanky_get_ui_state" && !input.browser?.clientId) {
       throw new DomainError("control_client_unavailable", "This operation needs the real originating browser tab.");
     }
     const origin = await resolveControlOrigin(access.grant, input.browser);
-    if (resultTool) {
+    if (agentTool) {
       return await this.start(session, input.signal, input.browser, async () => {
         const grant = await access.revalidate();
         session.actions.signal.throwIfAborted();
-        return await submitAutomationResult(grant, input.input);
+        return await callAutomationTool(grant, input.name, input.input, session.actions.signal);
       });
     }
     return await this.start(session, input.signal, input.browser, async () => await executeControlTool({
