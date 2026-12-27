@@ -27,7 +27,6 @@ import {
 } from "./shell-types";
 import {
   getShellRouteSelection,
-  isMissingShellRouteTarget,
 } from "./shell-route-composition";
 import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
 
@@ -184,7 +183,6 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
     workspaces,
     workspacesLoading,
   ]);
-  const missingRouteTarget = isMissingShellRouteTarget(route, shellRouteResources);
 
   return {
     chats,
@@ -239,7 +237,6 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
     shellLoading,
     shellErrors,
     shellRouteResources,
-    missingRouteTarget,
     ...routeSelection,
   };
 }

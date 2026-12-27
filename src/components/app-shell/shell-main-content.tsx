@@ -522,6 +522,7 @@ function renderMainContent(props: ShellMainContentProps) {
         executionHosts={executionHosts}
         inspectionView={props.chatInspection?.chatId === chatId ? props.chatInspection.view : undefined}
         onCloseInspection={props.closeChatInspection}
+        isDeleting={props.deletingChatId === chatId}
         onMissingEntity={() => {
           if (props.deletingChatId !== chatId) navigateWithinShell({ view: "home" });
         }}

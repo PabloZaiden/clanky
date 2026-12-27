@@ -92,6 +92,7 @@ export function ChatDetails({
   showActivity = false,
   onCloseActivity,
   onOpenActivity,
+  isDeleting = false,
   onMissingEntity,
   previewWorkspace,
   workspaces,
@@ -106,6 +107,7 @@ export function ChatDetails({
   showActivity?: boolean;
   onCloseActivity?: () => void;
   onOpenActivity?: () => void;
+  isDeleting?: boolean;
   onMissingEntity?: () => void;
   previewWorkspace?: Workspace;
   workspaces?: readonly Workspace[];
@@ -140,8 +142,8 @@ export function ChatDetails({
     setLinkedQueuedByRequest({});
   }, [chatId]);
   const {
-    chat,
-    transcript,
+    chat: liveChat,
+    transcript: liveTranscript,
     loading,
     loadingTranscript,
     error,
@@ -156,14 +158,25 @@ export function ChatDetails({
     handleContinueFromHistory,
     isContinuingFromHistory,
   } = useChatLifecycle(chatId, !isEmbedded);
+  const preservedSnapshotRef = useRef<{ chatId: string; chat: Chat; transcript: typeof liveTranscript } | null>(null);
+  if (liveChat) {
+    preservedSnapshotRef.current = { chatId, chat: liveChat, transcript: liveTranscript };
+  } else if (preservedSnapshotRef.current && preservedSnapshotRef.current.chatId !== chatId) {
+    preservedSnapshotRef.current = null;
+  }
+  const preservedSnapshot = isDeleting && !liveChat && preservedSnapshotRef.current?.chatId === chatId
+    ? preservedSnapshotRef.current
+    : null;
+  const chat = preservedSnapshot ? preservedSnapshot.chat : liveChat;
+  const transcript = preservedSnapshot ? preservedSnapshot.transcript : liveTranscript;
   const noteChatPaint = useCallback(() => notePerformanceChatOpenPaint(chatId), [chatId]);
   usePerformanceContent("chat", !isEmbedded && contentView === "conversation"
     && Boolean(chat && transcript.revision) && !showActivity, transcript.position, transcriptPositionRevision, { onPaint: noteChatPaint });
   useEffect(() => {
-    if (!isEmbedded && notFound) {
+    if (!isEmbedded && notFound && !isDeleting) {
       onMissingEntity?.();
     }
-  }, [isEmbedded, notFound, onMissingEntity]);
+  }, [isDeleting, isEmbedded, notFound, onMissingEntity]);
   const openActivity = useCallback(() => {
     if (isEmbedded) setEmbeddedActivity(true);
     else onOpenActivity?.();

@@ -83,6 +83,7 @@ export type ShellRouteCompositionContext = Omit<
   "route" | "missingRouteTarget" | keyof ShellRouteContentSelection
 > & {
   shellRouteResources: ShellRouteEntityResources;
+  deletingChat?: Chat | null;
 };
 
 interface ShellRouteSelectionData {
@@ -121,6 +122,7 @@ function isMissingFromCollection<T>(
 export function isMissingShellRouteTarget(
   route: WebAppRoute,
   resources: ShellRouteEntityResources,
+  options?: { deletingChatId?: string | null },
 ): boolean {
   const codeExplorerType = route.view === "code-explorer"
     ? getRouteString(route, "contentType")
@@ -128,7 +130,10 @@ export function isMissingShellRouteTarget(
   const chatId = route.view === "chat" || codeExplorerType === "chat"
     ? getRouteString(route, "chatId")
     : undefined;
-  if (isMissingFromCollection(chatId, resources.chats, (chat) => chat.config.id)) {
+  if (
+    chatId !== options?.deletingChatId
+    && isMissingFromCollection(chatId, resources.chats, (chat) => chat.config.id)
+  ) {
     return true;
   }
 
@@ -242,7 +247,8 @@ function renderShellRouteContent(
   route: WebAppRoute,
   context: ShellRouteCompositionContext,
 ): ReactNode {
-  const { shellRouteResources, ...mainContentContext } = context;
+  const { shellRouteResources, deletingChat, ...mainContentContext } = context;
+  const deletingChatId = deletingChat?.config.id ?? context.deletingChatId ?? null;
   const unavailable = getClankyRouteUnavailableReason(route);
   if (unavailable) {
     return <Page><ErrorState title="Operation unavailable" description={unavailable} /></Page>;
@@ -256,7 +262,7 @@ function renderShellRouteContent(
   if (route.view === "control-consent") {
     return <ControlConsentPage />;
   }
-  const missingRouteTarget = isMissingShellRouteTarget(route, shellRouteResources);
+  const missingRouteTarget = isMissingShellRouteTarget(route, shellRouteResources, { deletingChatId });
   if (route.view === "chat-transcript") {
     const transcriptChatId = getRouteString(route, "chatId");
     return (
@@ -269,7 +275,7 @@ function renderShellRouteContent(
                 key={transcriptChatId}
                 chatId={transcriptChatId}
                 onMissingEntity={() => {
-                  if (context.deletingChatId !== transcriptChatId) {
+                  if (deletingChatId !== transcriptChatId) {
                     context.navigateWithinShell({ view: "home" });
                   }
                 }}
@@ -285,8 +291,13 @@ function renderShellRouteContent(
     );
   }
 
+  const routeChats = deletingChat
+    && !context.chats.some((chat) => chat.config.id === deletingChat.config.id)
+    ? [...context.chats, deletingChat]
+    : context.chats;
+
   const selection = getShellRouteSelection(route, {
-    chats: context.chats,
+    chats: routeChats,
     workspaces: context.workspaces,
     executionHosts: context.executionHosts,
     automations: context.automations.automations,
@@ -295,6 +306,8 @@ function renderShellRouteContent(
   return (
     <AppRouteContent
       {...mainContentContext}
+      chats={routeChats}
+      deletingChatId={deletingChatId}
       missingRouteTarget={missingRouteTarget}
       route={route}
       selectedChat={selection.selectedChat}

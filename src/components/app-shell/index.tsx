@@ -12,6 +12,7 @@ import {
 import type { Automation } from "@/shared";
 import {
   buildShellRoutes,
+  isMissingShellRouteTarget,
   ShellRuntimeObserver,
   type ShellRouteCompositionContext,
 } from "./shell-route-composition";
@@ -102,7 +103,6 @@ export function AppShell() {
     shellLoading,
     shellErrors,
     shellRouteResources,
-    missingRouteTarget,
     chatId,
     composeKind,
     selectedChat,
@@ -132,17 +132,6 @@ export function AppShell() {
       setReplacingLiveVoiceChat(null);
     }
   }, [chatId, replacingLiveVoiceChatId, route.view, setReplacingLiveVoiceChat]);
-
-  useEffect(() => {
-    const isReplacingCurrentChat = route.view === "chat" && Boolean(chatId) && chatId === replacingLiveVoiceChatId;
-    if (route.view === "chat" && chatId) {
-      if (missingRouteTarget && !isReplacingCurrentChat) notePerformanceChatOpenFailure(chatId, "error");
-      else if (chatInspection?.chatId === chatId || (activityRoute?.view === "chat" && activityRoute["chatId"] === chatId)) {
-        notePerformanceChatOpenFailure(chatId, "aborted");
-      }
-    }
-    if (missingRouteTarget && !isReplacingCurrentChat) navigateWithinShell(HOME_ROUTE);
-  }, [activityRoute, chatId, chatInspection, missingRouteTarget, navigateWithinShell, replacingLiveVoiceChatId, route.view]);
 
   const readOnly = isReadOnlyWorkspaceRoute(route, { workspaces, chats, automations: automations.automations, terminalSessions });
   const canUseChatLive = route.view === "chat"
@@ -316,6 +305,7 @@ export function AppShell() {
     pullingLatestWorkspaceIds,
     pullLatestWorkspaceChanges,
     getChatActions,
+    deletingChat,
     deletingChatId,
     toggleChatPrivate,
     toggleAutomationPrivate,
@@ -347,6 +337,28 @@ export function AppShell() {
     githubUsername,
     quickChatWorkspace,
   });
+
+  const missingRouteTarget = isMissingShellRouteTarget(route, shellRouteResources, { deletingChatId });
+  const activeSelectedChat = selectedChat ?? (
+    deletingChat
+    && chatId === deletingChat.config.id
+    && (route.view === "chat"
+      || route.view === "chat-transcript"
+      || (route.view === "code-explorer" && route["contentType"] === "chat"))
+      ? deletingChat
+      : null
+  );
+
+  useEffect(() => {
+    const isReplacingCurrentChat = route.view === "chat" && Boolean(chatId) && chatId === replacingLiveVoiceChatId;
+    if (route.view === "chat" && chatId) {
+      if (missingRouteTarget && !isReplacingCurrentChat) notePerformanceChatOpenFailure(chatId, "error");
+      else if (chatInspection?.chatId === chatId || (activityRoute?.view === "chat" && activityRoute["chatId"] === chatId)) {
+        notePerformanceChatOpenFailure(chatId, "aborted");
+      }
+    }
+    if (missingRouteTarget && !isReplacingCurrentChat) navigateWithinShell(HOME_ROUTE);
+  }, [activityRoute, chatId, chatInspection, missingRouteTarget, navigateWithinShell, replacingLiveVoiceChatId, route.view]);
 
   const editingAutomation = route.view === "automation" && !readOnly
     && dialogs.editingAutomationId === selectedAutomation?.config.id;
@@ -487,6 +499,7 @@ export function AppShell() {
     workerUpdates,
     toast,
     getChatActions,
+    deletingChat,
     deletingChatId,
     showPrivateItems: privateItemsPreference.showPrivateItems,
   } satisfies ShellRouteCompositionContext), [
@@ -512,6 +525,7 @@ export function AppShell() {
     dialogs.editingAutomationId,
     dialogs.handleAutomationSaved,
     getChatActions,
+    deletingChat,
     deletingChatId,
     navigateWithinShell,
     privateItemsPreference.showPrivateItems,
@@ -657,7 +671,7 @@ export function AppShell() {
     headerNodes: sidebarComposition.headerNodes,
     chatId,
     composeKind,
-    selectedChat,
+    selectedChat: activeSelectedChat,
     selectedWorkspace,
     composeWorkspace,
     composeExecutionHost,
@@ -692,7 +706,7 @@ export function AppShell() {
             key={routeToHash(header.headerOwnerRoute ?? route)}
             model={header.headerModel}
             defaultTitle={defaultTitle}
-            onInfo={route.view === "chat" && chatId && selectedChat?.config.id === chatId
+            onInfo={route.view === "chat" && chatId && activeSelectedChat?.config.id === chatId
               ? () => openChatInspection({ chatId, view: "info" })
               : undefined}
           />,

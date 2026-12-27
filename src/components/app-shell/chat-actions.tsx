@@ -318,7 +318,8 @@ export function useChatActions({
     setTranscriptTarget(null);
   }, []);
 
-  const deletingChatId = isDeletePending && deleteTarget ? deleteTarget.config.id : null;
+  const deletingChat = isDeletePending ? deleteTarget : null;
+  const deletingChatId = deletingChat?.config.id ?? null;
 
-  return { getItems, modals, dismissModals, deletingChatId };
+  return { getItems, modals, dismissModals, deletingChat, deletingChatId };
 }
