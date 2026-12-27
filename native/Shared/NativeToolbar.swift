@@ -318,6 +318,14 @@ final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWit
         return item
     }
 
+    func currentItem(_ id: String) -> (item: NativeToolbarItem, scope: String)? {
+        guard supported, let snapshot,
+              let item = (snapshot.sidebar + snapshot.primary + snapshot.menu).first(where: { $0.id == id }) else {
+            return nil
+        }
+        return (item, snapshot.scope)
+    }
+
     func activate(_ id: String, scope: String) {
         guard let item = item(id, scope: scope), !item.disabled, !item.busy, let webView else {
             onError?("This toolbar action is no longer available.")
@@ -366,42 +374,14 @@ struct NativeToolbarContent: View {
                     if toolbar.canPresent, let snapshot = toolbar.snapshot {
                         ForEach(entries(for: snapshot), id: \.id) { entry in
                             ToolbarItem(id: entry.id, placement: .topBarTrailing) {
-                                NativeToolbarButton(toolbar: toolbar, id: entry.item.id, scope: snapshot.scope)
+                                NativeToolbarButton(toolbar: toolbar, id: entry.item.id)
                             }
                             .sharedBackgroundVisibility(.hidden)
                             .visibilityPriority(entry.priority)
                         }
                         if snapshot.hasPageActions {
-                            ToolbarItem(id: snapshot.scope + ":page-actions", placement: .topBarTrailing) {
-                                Menu {
-                                    if !snapshot.quickPageItems.isEmpty {
-                                        ControlGroup {
-                                            ForEach(snapshot.quickPageItems) { item in
-                                                NativeToolbarButton(toolbar: toolbar, id: item.id, scope: snapshot.scope)
-                                            }
-                                        }
-                                    }
-                                    ForEach(snapshot.pageSections) { section in
-                                        if let label = section.label {
-                                            Section(label) {
-                                                ForEach(section.items) { item in
-                                                    NativeToolbarButton(toolbar: toolbar, id: item.id, scope: snapshot.scope)
-                                                }
-                                            }
-                                        } else {
-                                            Section {
-                                                ForEach(section.items) { item in
-                                                    NativeToolbarButton(toolbar: toolbar, id: item.id, scope: snapshot.scope)
-                                                }
-                                            }
-                                        }
-                                    }
-                                } label: {
-                                    Label("Actions", systemImage: "list.bullet")
-                                }
-                                .tint(snapshot.symbolTint)
-                                .accessibilityLabel("Actions")
-                                .help("Actions")
+                            ToolbarItem(id: "page-actions", placement: .topBarTrailing) {
+                                NativeToolbarPageActionsMenu(toolbar: toolbar)
                             }
                             .sharedBackgroundVisibility(.hidden)
                             .visibilityPriority(.low)
@@ -420,9 +400,49 @@ struct NativeToolbarContent: View {
         var priority = ToolbarItemVisibilityPriority.low
         let entries = snapshot.globalItems.reversed().map { item in
             priority = .init(higherThan: priority)
-            return (snapshot.scope + ":" + item.id, item, priority)
+            return (item.id, item, priority)
         }
         return entries.reversed()
+    }
+}
+
+@available(iOS 27.1, *)
+private struct NativeToolbarPageActionsMenu: View {
+    @ObservedObject var toolbar: NativeToolbar
+
+    var body: some View {
+        if let snapshot = toolbar.snapshot, snapshot.hasPageActions {
+            Menu {
+                if !snapshot.quickPageItems.isEmpty {
+                    ControlGroup {
+                        ForEach(snapshot.quickPageItems) { item in
+                            NativeToolbarButton(toolbar: toolbar, id: item.id, scope: snapshot.scope)
+                        }
+                    }
+                    .id(snapshot.scope)
+                }
+                ForEach(snapshot.pageSections) { section in
+                    if let label = section.label {
+                        Section(label) {
+                            ForEach(section.items) { item in
+                                NativeToolbarButton(toolbar: toolbar, id: item.id, scope: snapshot.scope)
+                            }
+                        }
+                    } else {
+                        Section {
+                            ForEach(section.items) { item in
+                                NativeToolbarButton(toolbar: toolbar, id: item.id, scope: snapshot.scope)
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Label("Actions", systemImage: "list.bullet")
+            }
+            .tint(snapshot.symbolTint)
+            .accessibilityLabel("Actions")
+            .help("Actions")
+        }
     }
 }
 
@@ -430,13 +450,20 @@ struct NativeToolbarContent: View {
 private struct NativeToolbarButton: View {
     @ObservedObject var toolbar: NativeToolbar
     let id: String
-    let scope: String
+    var scope: String? = nil
 
     var body: some View {
-        if let item = toolbar.item(id, scope: scope) {
+        let resolved: (item: NativeToolbarItem, scope: String)? = if let scope {
+            toolbar.item(id, scope: scope).map { ($0, scope) }
+        } else {
+            toolbar.currentItem(id)
+        }
+        if let resolved {
+            let item = resolved.item
+            let activeScope = resolved.scope
             let label = id == "sidebar:home" ? "Home" : id == "sidebar:settings" ? "Clanky Settings" : item.label
             let button = Button(role: item.destructive ? .destructive : nil) {
-                toolbar.activate(id, scope: scope)
+                toolbar.activate(id, scope: activeScope)
             } label: {
                 if item.busy {
                     Label(label, systemImage: "hourglass")
