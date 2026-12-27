@@ -112,7 +112,7 @@ export function ChatPermissionPanel({
   );
 }
 
-const QUEUED_MESSAGE_COLLAPSED_LINES = 3;
+const QUEUED_MESSAGE_COLLAPSED_LINES = 2;
 
 function isElementOverflowingLines(element: HTMLElement, maxLines: number, expanded: boolean): boolean {
   if (!expanded) {
@@ -267,7 +267,7 @@ function QueuedMessageCard({
           id={contentId}
           ref={contentRef}
           onClick={isCollapsible ? handleContentClick : undefined}
-          className={`whitespace-pre-wrap${!expanded ? " line-clamp-3" : ""}${isCollapsible ? " cursor-pointer" : ""}`}
+          className={`whitespace-pre-wrap${!expanded ? " line-clamp-2" : ""}${isCollapsible ? " cursor-pointer" : ""}`}
         >
           {queuedMessage.content}
         </p>
