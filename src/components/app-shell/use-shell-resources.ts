@@ -27,7 +27,6 @@ import {
 } from "./shell-types";
 import {
   getShellRouteSelection,
-  isMissingShellRouteTarget,
 } from "./shell-route-composition";
 import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
 
@@ -153,7 +152,7 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
     executionHosts: executionHosts.hosts,
     automations: automations.automations,
   });
-  const missingRouteTarget = isMissingShellRouteTarget(route, {
+  const shellRouteResources = useMemo(() => ({
     chats: { items: chats, loading: chatsLoading, error: chatsError },
     workspaces: { items: workspaces, loading: workspacesLoading, error: workspaceError },
     executionHosts: {
@@ -167,7 +166,23 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
       loading: terminalSessionsLoading,
       error: terminalSessionsError,
     },
-  });
+  }), [
+    automations.automations,
+    automations.error,
+    automations.loading,
+    chats,
+    chatsError,
+    chatsLoading,
+    executionHosts.error,
+    executionHosts.hosts,
+    executionHosts.loading,
+    terminalSessions,
+    terminalSessionsError,
+    terminalSessionsLoading,
+    workspaceError,
+    workspaces,
+    workspacesLoading,
+  ]);
 
   return {
     chats,
@@ -221,7 +236,7 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
     quickChatUnavailableReason,
     shellLoading,
     shellErrors,
-    missingRouteTarget,
+    shellRouteResources,
     ...routeSelection,
   };
 }
