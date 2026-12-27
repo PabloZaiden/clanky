@@ -84,10 +84,9 @@ export async function transcriptAttachmentResponse(
 }
 
 /**
- * Parse the paged transcript contract. An omitted option returns only the
- * latest response page; callers that need every persisted entry must request
- * `full=1`, while `before` loads older history and `since` refreshes an
- * explicitly loaded window from its oldest response cursor.
+ * Parse transcript window options. An omitted option (or `full=1`) returns all
+ * retained transcript entries; `before` loads an older response page and
+ * `since` refreshes an explicitly loaded window from its oldest response cursor.
  */
 export function parseTranscriptSnapshotOptions(
   request: Request,

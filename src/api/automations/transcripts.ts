@@ -21,10 +21,10 @@ export const transcriptRoutes = defineRoutes({
     delegation: workspaceOperation("automation-run"),
     auth: "user",
     sameOrigin: "mutations",
-    description: "Read the latest 100 automation-run responses; use before for older history, since to refresh a loaded window, or full=1 for the complete transcript.",
+    description: "Read the full automation-run transcript by default; use before for an older response page, since to refresh a cursor window, or full=1 explicitly.",
     operations: {
       GET: {
-        description: "Read one bounded page of automation-run history; use before for older history.",
+        description: "Read the automation-run transcript; use before to load an older response page.",
         requestSchema: undefined,
         querySchema: TranscriptSnapshotQuerySchema.extend(ConversationReadOptionsSchema.shape),
         automation: { policy: "read", hiddenQuery: ["full", "since"] },

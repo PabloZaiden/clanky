@@ -38,12 +38,23 @@ function readingAnchor(container: HTMLElement, content: HTMLElement) {
   return row && { row, offset: row.getBoundingClientRect().top - top };
 }
 
-export function useStickyBottomScroll(dependencies: DependencyList, readingWindow?: ConversationViewerProps["readingWindow"]) {
+export function useStickyBottomScroll(
+  dependencies: DependencyList,
+  readingWindow?: ConversationViewerProps["readingWindow"],
+  canPinToBottom = true,
+) {
   const visible = useDocumentVisibility();
   const positions = useContext(ChatReadingPositions);
   const scrollKey = readingWindow?.chatId;
   const cursor = useRef(readingWindow?.nextCursor);
   useLayoutEffect(() => { cursor.current = readingWindow?.nextCursor; }, [readingWindow?.nextCursor]);
+  const canPinToBottomRef = useRef(canPinToBottom);
+  useLayoutEffect(() => {
+    canPinToBottomRef.current = canPinToBottom;
+    if (!canPinToBottom) {
+      isPinnedToBottomRef.current = false;
+    }
+  }, [canPinToBottom]);
   const containerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const isPinnedToBottomRef = useRef(true);
@@ -52,6 +63,7 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
   const animationFrameRef = useRef<number | null>(null);
   const scheduledScrollTopRef = useRef(0);
   const pendingPrependScrollRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+  const pendingAnchorScrollRef = useRef<{ row: Element; offset: number } | null>(null);
 
   const cancelScheduledScroll = useCallback(() => {
     if (animationFrameRef.current === null) {
@@ -102,11 +114,27 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
     if (!container) {
       return;
     }
+    pendingAnchorScrollRef.current = null;
     pendingPrependScrollRef.current = {
       scrollHeight: container.scrollHeight,
       scrollTop: container.scrollTop,
     };
   }, []);
+
+  const preserveAnchorScrollPosition = useCallback(() => {
+    const container = containerRef.current;
+    const content = contentRef.current;
+    if (!container || !content) {
+      return;
+    }
+    const anchor = readingAnchor(container, content);
+    if (anchor) {
+      pendingPrependScrollRef.current = null;
+      pendingAnchorScrollRef.current = anchor;
+      return;
+    }
+    preserveScrollPosition();
+  }, [preserveScrollPosition]);
 
   const releaseBottomPin = useCallback(() => {
     isPinnedToBottomRef.current = false;
@@ -118,6 +146,7 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
 
   const cancelPreservedScrollPosition = useCallback(() => {
     pendingPrependScrollRef.current = null;
+    pendingAnchorScrollRef.current = null;
   }, []);
 
   useLayoutEffect(() => {
@@ -222,7 +251,7 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
         // A shorter transcript can clamp the old position to its new end.
         if (container.scrollTop === Math.min(scrollTop, container.scrollHeight - container.clientHeight)) return;
       }
-      const isCurrentlyNearBottom = isNearBottom(container);
+      const isCurrentlyNearBottom = canPinToBottomRef.current && isNearBottom(container);
       if (
         animationFrameRef.current !== null &&
         !isCurrentlyNearBottom &&
@@ -283,6 +312,18 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
     if (!container) {
       return cancelScheduledScroll;
     }
+    const pendingAnchorScroll = pendingAnchorScrollRef.current;
+    if (pendingAnchorScroll) {
+      pendingAnchorScrollRef.current = null;
+      const content = contentRef.current;
+      if (content && pendingAnchorScroll.row.parentElement === content) {
+        container.scrollTop += pendingAnchorScroll.row.getBoundingClientRect().top
+          - container.getBoundingClientRect().top
+          - pendingAnchorScroll.offset;
+        lastVisibleScrollTopRef.current = container.scrollTop;
+        return cancelScheduledScroll;
+      }
+    }
     const pendingPrependScroll = pendingPrependScrollRef.current;
     if (pendingPrependScroll) {
       pendingPrependScrollRef.current = null;
@@ -305,6 +346,7 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
     containerRef,
     contentRef,
     preserveScrollPosition,
+    preserveAnchorScrollPosition,
     cancelPreservedScrollPosition,
     releaseBottomPin,
   };

@@ -7,19 +7,13 @@ import { ChatReadingPositions } from "../../hooks/chat-state-context";
 import { useForegroundPresentation } from "../../hooks/useForegroundPresentation";
 import { apiRequest } from "../../lib/api-client";
 import { isAbortError } from "../../lib/request-lifecycle";
-import {
-  isCountedAssistantResponse,
-  shouldIncludeConversationTranscriptLog,
-} from "@/shared";
 import { ImageViewerModal } from "../ImageViewerModal";
-import type { ConversationViewerProps, EntryBase } from "./types";
+import type { ConversationViewerProps } from "./types";
 import {
-  annotateReasoningBoundaries,
-  annotateDisplayEntries,
+  buildIncrementalDisplayEntries,
   getEntrySpacingClass,
-  groupConsecutiveEntries,
   hasActiveWorkEntry,
-  isReasoningLogEntry,
+  type ConversationDisplayCache,
 } from "./utils";
 import { MessageEntry } from "./message-entry";
 import { ToolGroupEntry } from "./tool-group-entry";
@@ -37,7 +31,13 @@ import "./conversation.css";
 const EMPTY_TRANSLATION_LANGUAGES: VoiceTranslationLanguage[] = [];
 const INITIAL_RENDERED_ENTRIES = 24;
 const EXPAND_RENDERED_ENTRIES_STEP = 28;
+const MAX_RENDERED_ENTRIES = 120;
 const RENDER_ANCHOR_CONTEXT_ENTRIES = 6;
+const JUMP_RENDERED_AFTER_ANCHOR = 30;
+
+type RenderWindow =
+  | { mode: "tail"; count: number }
+  | { mode: "slice"; start: number; end: number };
 
 export const ConversationViewer = memo(function ConversationViewer(props: ConversationViewerProps) {
   const presentation = useForegroundPresentation(props);
@@ -107,99 +107,119 @@ const ConversationPresentation = memo(function ConversationPresentation({
   }, [fileLinkContext, imagePreview.openImagePreview]);
 
   const hasActiveWork = isWorking ?? isActive;
+  const displayCacheRef = useRef<ConversationDisplayCache | null>(null);
 
-  const groupedEntries = useMemo(() => {
-    // Preserve all source events for reasoning boundaries; empty response
-    // placeholders are filtered from the visible grouping below.
-    const sourceEntries: EntryBase[] = [];
-    messages.forEach((msg) => {
-      sourceEntries.push({ type: "message", data: msg, timestamp: msg.timestamp });
+  const visibleEntries = useMemo(() => {
+    const nextCache = buildIncrementalDisplayEntries(displayCacheRef.current, {
+      messages,
+      toolCalls,
+      logs,
+      hasActiveWork,
+      localDayKey,
     });
+    displayCacheRef.current = nextCache;
+    return nextCache.displayEntries;
+  }, [hasActiveWork, localDayKey, logs, messages, toolCalls]);
 
-    toolCalls.forEach((tool) => {
-      sourceEntries.push({
-        type: "tool",
-        data: tool,
-        timestamp: tool.timestamp,
-      });
-    });
-    logs.filter(shouldIncludeConversationTranscriptLog).forEach((logEntry) => {
-      sourceEntries.push({ type: "log", data: logEntry, timestamp: logEntry.timestamp });
-    });
-    sourceEntries.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
-    const result = annotateReasoningBoundaries(sourceEntries).filter((entry) => {
-      if (entry.type === "message" && entry.data.role === "assistant") {
-        return isCountedAssistantResponse(entry.data);
-      }
-      if (entry.type === "log" && isReasoningLogEntry(entry.data)) {
-        const content = entry.data.details?.["responseContent"];
-        return typeof content === "string" && content.length > 0;
-      }
-      return true;
-    });
-    return groupConsecutiveEntries(result, hasActiveWork);
-  }, [hasActiveWork, logs, messages, toolCalls]);
-
-  const visibleEntries = useMemo(
-    () => annotateDisplayEntries(groupedEntries, localDayKey),
-    [groupedEntries, localDayKey],
-  );
   const readingPositions = useContext(ChatReadingPositions);
   const scrollKey = readingWindow?.chatId ?? id ?? "";
-  const [renderedTailCount, setRenderedTailCount] = useState(INITIAL_RENDERED_ENTRIES);
-  const previousEntriesStateRef = useRef<{ scrollKey: string; length: number }>({
+  const [renderWindow, setRenderWindow] = useState<RenderWindow>({
+    mode: "tail",
+    count: INITIAL_RENDERED_ENTRIES,
+  });
+  const previousEntriesStateRef = useRef<{ scrollKey: string; length: number; appliedSavedAnchor: boolean }>({
     scrollKey,
     length: visibleEntries.length,
+    appliedSavedAnchor: false,
   });
 
   useEffect(() => {
     const previous = previousEntriesStateRef.current;
     if (previous.scrollKey !== scrollKey) {
-      previousEntriesStateRef.current = { scrollKey, length: visibleEntries.length };
-      setRenderedTailCount(INITIAL_RENDERED_ENTRIES);
+      previousEntriesStateRef.current = {
+        scrollKey,
+        length: visibleEntries.length,
+        appliedSavedAnchor: false,
+      };
+      setRenderWindow({ mode: "tail", count: INITIAL_RENDERED_ENTRIES });
       return;
     }
     const delta = visibleEntries.length - previous.length;
-    previousEntriesStateRef.current = { scrollKey, length: visibleEntries.length };
+    previousEntriesStateRef.current = {
+      ...previous,
+      length: visibleEntries.length,
+    };
     if (delta > 0 && previous.length > 0) {
-      setRenderedTailCount((count) => count + delta);
+      setRenderWindow((current) => (
+        current.mode === "tail"
+          ? { mode: "tail", count: Math.min(MAX_RENDERED_ENTRIES, current.count + delta) }
+          : current
+      ));
     }
   }, [scrollKey, visibleEntries.length]);
 
-  const savedAnchorTailCount = useMemo(() => {
+  const savedAnchorWindow = useMemo<{ start: number; end: number } | null>(() => {
     const chatId = readingWindow?.chatId;
     if (!chatId || !readingPositions) {
-      return 0;
+      return null;
     }
     const saved = readingPositions.get(chatId);
     if (!saved?.message) {
-      return 0;
+      return null;
     }
     const index = visibleEntries.findIndex(
       (entry) => entry.type === "message" && entry.data.id === saved.message,
     );
-    if (index < 0) {
-      return 0;
+    if (index < 0 || index >= visibleEntries.length - INITIAL_RENDERED_ENTRIES) {
+      return null;
     }
-    return visibleEntries.length - Math.max(0, index - RENDER_ANCHOR_CONTEXT_ENTRIES);
+    return {
+      start: Math.max(0, index - RENDER_ANCHOR_CONTEXT_ENTRIES),
+      end: Math.min(visibleEntries.length, index + JUMP_RENDERED_AFTER_ANCHOR),
+    };
   }, [readingPositions, readingWindow?.chatId, visibleEntries]);
 
-  const effectiveTailCount = Math.max(renderedTailCount, savedAnchorTailCount);
-  const renderStartIndex = Math.max(0, visibleEntries.length - effectiveTailCount);
+  let renderStartIndex: number;
+  let renderEndIndex: number;
+  if (renderWindow.mode === "slice") {
+    renderStartIndex = Math.max(0, Math.min(renderWindow.start, visibleEntries.length));
+    renderEndIndex = Math.max(renderStartIndex, Math.min(renderWindow.end, visibleEntries.length));
+  } else if (savedAnchorWindow && !previousEntriesStateRef.current.appliedSavedAnchor && renderWindow.count === INITIAL_RENDERED_ENTRIES) {
+    renderStartIndex = savedAnchorWindow.start;
+    renderEndIndex = savedAnchorWindow.end;
+  } else {
+    renderEndIndex = visibleEntries.length;
+    renderStartIndex = Math.max(0, visibleEntries.length - renderWindow.count);
+  }
+
+  useEffect(() => {
+    if (savedAnchorWindow && !previousEntriesStateRef.current.appliedSavedAnchor) {
+      previousEntriesStateRef.current.appliedSavedAnchor = true;
+      setRenderWindow({ mode: "slice", start: savedAnchorWindow.start, end: savedAnchorWindow.end });
+    }
+  }, [savedAnchorWindow]);
+
   const renderedEntries = useMemo(
-    () => (renderStartIndex > 0 ? visibleEntries.slice(renderStartIndex) : visibleEntries),
-    [renderStartIndex, visibleEntries],
+    () => (
+      renderStartIndex > 0 || renderEndIndex < visibleEntries.length
+        ? visibleEntries.slice(renderStartIndex, renderEndIndex)
+        : visibleEntries
+    ),
+    [renderEndIndex, renderStartIndex, visibleEntries],
   );
   const hasUnrenderedOlderEntries = renderStartIndex > 0;
+  const hasUnrenderedNewerEntries = renderEndIndex < visibleEntries.length;
   const topSentinelRef = useRef<HTMLDivElement>(null);
+  const bottomSentinelRef = useRef<HTMLDivElement>(null);
 
-  const isEmpty = groupedEntries.length === 0;
-  const hasActiveWorkRow = hasActiveWorkEntry(visibleEntries);
-  const shouldShowWorkingIndicator = hasActiveWork && !isEmpty && !hasActiveWorkRow;
+  const isEmpty = visibleEntries.length === 0;
+  const hasActiveWorkRow = hasActiveWork && hasActiveWorkEntry(visibleEntries);
+  const shouldShowWorkingIndicator = hasActiveWork && !isEmpty && !hasActiveWorkRow && !hasUnrenderedNewerEntries;
   const {
     containerRef,
     contentRef,
     preserveScrollPosition,
+    preserveAnchorScrollPosition,
     cancelPreservedScrollPosition,
     releaseBottomPin,
   } = useStickyBottomScroll([
@@ -209,7 +229,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
     isEmpty,
     shouldShowWorkingIndicator,
     markdownEnabled,
-  ], readingWindow);
+  ], readingWindow, !hasUnrenderedNewerEntries);
 
   useEffect(() => {
     if (!hasUnrenderedOlderEntries || typeof IntersectionObserver === "undefined") {
@@ -225,30 +245,88 @@ const ConversationPresentation = memo(function ConversationPresentation({
         if (!entries.some((entry) => entry.isIntersecting)) {
           return;
         }
-        preserveScrollPosition();
-        setRenderedTailCount((count) => Math.min(
-          visibleEntries.length,
-          Math.max(count, effectiveTailCount) + EXPAND_RENDERED_ENTRIES_STEP,
-        ));
+        preserveAnchorScrollPosition();
+        setRenderWindow((current) => {
+          const total = visibleEntries.length;
+          const curStart = current.mode === "slice"
+            ? Math.max(0, Math.min(current.start, total))
+            : Math.max(0, total - current.count);
+          const curEnd = current.mode === "slice"
+            ? Math.max(curStart, Math.min(current.end, total))
+            : total;
+          const nextStart = Math.max(0, curStart - EXPAND_RENDERED_ENTRIES_STEP);
+          const nextEnd = Math.min(curEnd, nextStart + MAX_RENDERED_ENTRIES);
+          if (nextEnd >= total) {
+            return { mode: "tail", count: total - nextStart };
+          }
+          return { mode: "slice", start: nextStart, end: nextEnd };
+        });
       },
       { root, rootMargin: "800px 0px 0px 0px" },
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [containerRef, effectiveTailCount, hasUnrenderedOlderEntries, preserveScrollPosition, visibleEntries.length]);
+  }, [containerRef, hasUnrenderedOlderEntries, preserveAnchorScrollPosition, renderStartIndex, visibleEntries.length]);
+
+  useEffect(() => {
+    if (!hasUnrenderedNewerEntries || typeof IntersectionObserver === "undefined") {
+      return;
+    }
+    const root = containerRef.current;
+    const sentinel = bottomSentinelRef.current;
+    if (!root || !sentinel) {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) {
+          return;
+        }
+        preserveAnchorScrollPosition();
+        setRenderWindow((current) => {
+          const total = visibleEntries.length;
+          const curStart = current.mode === "slice"
+            ? Math.max(0, Math.min(current.start, total))
+            : Math.max(0, total - current.count);
+          const curEnd = current.mode === "slice"
+            ? Math.max(curStart, Math.min(current.end, total))
+            : total;
+          const nextEnd = Math.min(total, curEnd + EXPAND_RENDERED_ENTRIES_STEP);
+          const nextStart = Math.max(curStart, nextEnd - MAX_RENDERED_ENTRIES);
+          if (nextEnd >= total) {
+            return { mode: "tail", count: total - nextStart };
+          }
+          return { mode: "slice", start: nextStart, end: nextEnd };
+        });
+      },
+      { root, rootMargin: "0px 0px 800px 0px" },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [containerRef, hasUnrenderedNewerEntries, preserveAnchorScrollPosition, renderEndIndex, visibleEntries.length]);
 
   const ensureMessageVisible = useCallback((messageId: string): boolean => {
     const index = visibleEntries.findIndex(
       (entry) => entry.type === "message" && entry.data.id === messageId,
     );
-    if (index < 0 || index >= renderStartIndex) {
+    if (index < 0 || (index >= renderStartIndex && index < renderEndIndex)) {
       return false;
     }
-    const neededTailCount = visibleEntries.length - Math.max(0, index - RENDER_ANCHOR_CONTEXT_ENTRIES);
     releaseBottomPin();
-    setRenderedTailCount((count) => Math.max(count, neededTailCount));
+    const total = visibleEntries.length;
+    if (index >= total - INITIAL_RENDERED_ENTRIES) {
+      const start = Math.max(0, index - RENDER_ANCHOR_CONTEXT_ENTRIES);
+      setRenderWindow({
+        mode: "tail",
+        count: Math.min(MAX_RENDERED_ENTRIES, Math.max(INITIAL_RENDERED_ENTRIES, total - start)),
+      });
+      return true;
+    }
+    const start = Math.max(0, index - RENDER_ANCHOR_CONTEXT_ENTRIES);
+    const end = Math.min(total, index + JUMP_RENDERED_AFTER_ANCHOR);
+    setRenderWindow({ mode: "slice", start, end });
     return true;
-  }, [releaseBottomPin, renderStartIndex, visibleEntries]);
+  }, [releaseBottomPin, renderEndIndex, renderStartIndex, visibleEntries]);
 
   const handleLoadTranscript = useCallback(
     async (load: (() => Promise<void>) | undefined): Promise<void> => {
@@ -400,12 +478,20 @@ const ConversationPresentation = memo(function ConversationPresentation({
               }
             },
           )}
+          {hasUnrenderedNewerEntries && (
+            <div
+              ref={bottomSentinelRef}
+              aria-hidden="true"
+              className="h-px w-full shrink-0"
+              data-testid="transcript-render-bottom-sentinel"
+            />
+          )}
           {shouldShowWorkingIndicator && (
             <ActivityIndicator className="mt-4 rounded-md py-0.5 text-left text-base text-gray-400 dark:text-white/28" data-testid="working-indicator">
               <span>Thinking…</span>
             </ActivityIndicator>
           )}
-          {scrollContentFooter?.(renderMessage)}
+          {!hasUnrenderedNewerEntries && scrollContentFooter?.(renderMessage)}
         </div>
         </div>
         <ConversationMinimap
@@ -415,7 +501,8 @@ const ConversationPresentation = memo(function ConversationPresentation({
           contentRef={contentRef}
           onBeforeJump={releaseBottomPin}
           onEnsureMessageVisible={ensureMessageVisible}
-          renderedCount={renderedEntries.length}
+          renderedWindowKey={`${renderStartIndex}:${renderEndIndex}`}
+          isAtConversationEnd={!hasUnrenderedNewerEntries}
         />
       </div>
       {fileLinkContext && (

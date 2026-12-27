@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import {
-  TRANSCRIPT_PAGE_SIZE,
   createToolCallSummary,
   isCountedAssistantResponse,
   mergeTranscriptIncomingRecords,
@@ -45,10 +44,7 @@ export function canServeLiveTranscriptWithoutStorageRead(
   if (live.truncated?.messages || live.truncated?.logs || live.truncated?.toolCalls) {
     return false;
   }
-  if (window.full) {
-    return true;
-  }
-  return live.messages.filter(isCountedAssistantResponse).length <= TRANSCRIPT_PAGE_SIZE;
+  return true;
 }
 
 export function createTranscriptFromLiveState(

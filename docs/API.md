@@ -346,15 +346,15 @@ or adapter and does not pass runner control authority to provider subprocesses.
 
 ## Transcript snapshots
 
-Chat and automation-run `GET .../:id/snapshot` responses default to the
-latest 100 non-empty assistant responses. Without `view=conversation`, they
-accept mutually exclusive transcript-window options:
+Chat and automation-run `GET .../:id/snapshot` responses return all retained
+transcript history by default. Without `view=conversation`, they accept
+mutually exclusive transcript-window options:
 
 | Parameter | Meaning |
 | --- | --- |
-| `before` | Read the next older page using `transcript.nextCursor`. This is history, not a new live baseline. |
-| `since` | Refresh the loaded window inclusively from its oldest response cursor, including newer content. |
-| `full=1` | Read all retained transcript history. |
+| `before` | Read the next older page of up to 100 responses using a cursor. This is history, not a new live baseline. |
+| `since` | Refresh a cursor window inclusively from its oldest response cursor, including newer content. |
+| `full=1` | Explicitly request all retained transcript history (same as default). |
 
 `transcript.position` contains the authoritative content `epoch` and
 `revision`, including active output ahead of its persistence checkpoint.

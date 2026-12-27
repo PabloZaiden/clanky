@@ -8,7 +8,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
-import type { TranscriptMessage } from "@/shared";
+import { compareTranscriptTimestamps, type TranscriptMessage } from "@/shared";
 import { formatTime, getLocalDateKey } from "./utils";
 
 const MIN_TURNS_FOR_MINIMAP = 3;
@@ -71,7 +71,8 @@ export const ConversationMinimap = memo(function ConversationMinimap({
   contentRef,
   onBeforeJump,
   onEnsureMessageVisible,
-  renderedCount,
+  renderedWindowKey,
+  isAtConversationEnd = true,
 }: {
   messages: TranscriptMessage[];
   localDayKey: number;
@@ -79,19 +80,58 @@ export const ConversationMinimap = memo(function ConversationMinimap({
   contentRef: RefObject<HTMLDivElement | null>;
   onBeforeJump: () => void;
   onEnsureMessageVisible?: (messageId: string) => boolean;
-  renderedCount?: number;
+  renderedWindowKey?: string;
+  isAtConversationEnd?: boolean;
 }) {
-  const turns = useMemo<MinimapTurn[]>(() => {
-    const userMessages = messages
-      .filter((message) => message.role === "user")
-      .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+  const userTurnsCacheRef = useRef<{
+    userMessages: TranscriptMessage[];
+    turns: MinimapTurn[];
+  }>({ userMessages: [], turns: [] });
 
-    return userMessages.map((message, index) => ({
+  const turns = useMemo<MinimapTurn[]>(() => {
+    const previous = userTurnsCacheRef.current;
+    let userCount = 0;
+    let unchanged = true;
+    for (let index = 0; index < messages.length; index += 1) {
+      const message = messages[index]!;
+      if (message.role !== "user") {
+        continue;
+      }
+      if (unchanged && previous.userMessages[userCount] !== message) {
+        unchanged = false;
+      }
+      userCount += 1;
+    }
+    if (unchanged && userCount === previous.userMessages.length) {
+      return previous.turns;
+    }
+
+    const userMessages: TranscriptMessage[] = [];
+    let isSorted = true;
+    let previousTimestamp: string | undefined;
+    for (let index = 0; index < messages.length; index += 1) {
+      const message = messages[index]!;
+      if (message.role !== "user") {
+        continue;
+      }
+      if (previousTimestamp !== undefined && compareTranscriptTimestamps(previousTimestamp, message.timestamp) > 0) {
+        isSorted = false;
+      }
+      previousTimestamp = message.timestamp;
+      userMessages.push(message);
+    }
+    if (!isSorted) {
+      userMessages.sort((left, right) => compareTranscriptTimestamps(left.timestamp, right.timestamp));
+    }
+
+    const nextTurns = userMessages.map((message, index) => ({
       id: message.id,
       index: index + 1,
       preview: summarizeTurnPreview(message),
       timestamp: message.timestamp,
     }));
+    userTurnsCacheRef.current = { userMessages, turns: nextTurns };
+    return nextTurns;
   }, [messages]);
 
   const turnsById = useMemo(() => {
@@ -123,30 +163,44 @@ export const ConversationMinimap = memo(function ConversationMinimap({
     }
 
     const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight <= 24;
-    if (nearBottom) {
+    if (isAtConversationEnd && nearBottom) {
       setActiveTurnId(turns[turns.length - 1]?.id ?? null);
       return;
     }
 
     const containerRect = container.getBoundingClientRect();
     const referenceY = containerRect.top + Math.min(120, containerRect.height * 0.25);
+    const anchors = container.querySelectorAll<HTMLElement>('[data-message-role="user"][data-message-anchor]');
+    if (anchors.length === 0) {
+      setActiveTurnId(turns[0]!.id);
+      return;
+    }
 
-    let nextActiveId = turns[0]!.id;
-    for (const turn of turns) {
-      const anchor = container.querySelector<HTMLElement>(
-        `[data-message-anchor="${CSS.escape(turn.id)}"]`,
-      );
-      if (!anchor) {
-        continue;
-      }
-      if (anchor.getBoundingClientRect().top <= referenceY) {
-        nextActiveId = turn.id;
+    const firstAnchor = anchors[0]!;
+    if (firstAnchor.getBoundingClientRect().top > referenceY) {
+      const firstId = firstAnchor.dataset["messageAnchor"];
+      const firstTurn = firstId ? turnsById.get(firstId) : undefined;
+      const precedingTurn = firstTurn && firstTurn.index > 1 ? turns[firstTurn.index - 2] : turns[0];
+      setActiveTurnId(precedingTurn?.id ?? turns[0]!.id);
+      return;
+    }
+
+    // Binary search rendered user anchors in DOM order to avoid O(N) layout reads per frame.
+    let low = 0;
+    let high = anchors.length - 1;
+    let best = 0;
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      if (anchors[mid]!.getBoundingClientRect().top <= referenceY) {
+        best = mid;
+        low = mid + 1;
       } else {
-        break;
+        high = mid - 1;
       }
     }
-    setActiveTurnId(nextActiveId);
-  }, [containerRef, turns]);
+    const activeId = anchors[best]!.dataset["messageAnchor"];
+    setActiveTurnId(activeId && turnsById.has(activeId) ? activeId : turns[0]!.id);
+  }, [containerRef, isAtConversationEnd, turns, turnsById]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -282,7 +336,7 @@ export const ConversationMinimap = memo(function ConversationMinimap({
     }
     pendingJumpRef.current = null;
     scrollToTurn(pending.turnId, pending.behavior);
-  }, [containerRef, renderedCount, scrollToTurn]);
+  }, [containerRef, renderedWindowKey, scrollToTurn]);
 
   const showTooltipForTick = useCallback((turn: MinimapTurn, element: HTMLButtonElement) => {
     const rail = railRef.current;

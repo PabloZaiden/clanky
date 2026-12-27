@@ -213,6 +213,18 @@ function buildSnapshotUrl(baseUrl: string, options: TranscriptSnapshotOptions = 
   return `${baseUrl}/snapshot${params.size ? `?${params}` : ""}`;
 }
 
+function findLastMessageById<T extends { id: string }>(
+  messages: readonly T[],
+  id: string,
+): T | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]!.id === id) {
+      return messages[index];
+    }
+  }
+  return undefined;
+}
+
 function reduceContent<T>(
   snapshot: TranscriptSyncSnapshot<T> | null,
   event: ContentEvent,
@@ -223,15 +235,12 @@ function reduceContent<T>(
   if (update?.gapDetected) throw new RealtimeResyncRequiredError("Transcript content does not match its versioned predecessor");
   const transcript = update?.transcript ?? snapshot.transcript;
   if (adapted?.type === "transcript.message.delta") {
-    const message = transcript.messages.find((entry) => entry.id === adapted.messageId);
+    const message = findLastMessageById(transcript.messages, adapted.messageId);
     if (message) markStreamingText(
       message,
-      snapshot.transcript.messages.find((entry) => entry.id === adapted.messageId),
+      findLastMessageById(snapshot.transcript.messages, adapted.messageId),
       adapted.baseLength,
     );
-  }
-  if (!snapshot.expandedWindow && (transcript.messages.length > 2000 || transcript.logs.length > 5000 || transcript.toolCalls.length > 5000)) {
-    throw new RealtimeResyncRequiredError("Transcript window reached its retained collection limit");
   }
   return {
     ...snapshot,

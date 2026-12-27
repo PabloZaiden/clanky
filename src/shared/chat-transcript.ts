@@ -99,11 +99,15 @@ export function isCountedAssistantResponse(
     && (message.content.length > 0 || (message.attachments?.length ?? 0) > 0);
 }
 
+export function compareTranscriptTimestamps(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 export function compareTranscriptRecords(
   left: { id: string; timestamp: string },
   right: { id: string; timestamp: string },
 ): number {
-  return left.timestamp.localeCompare(right.timestamp);
+  return compareTranscriptTimestamps(left.timestamp, right.timestamp);
 }
 
 export function mergeTranscriptSnapshot(
