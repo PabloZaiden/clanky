@@ -7,54 +7,92 @@ import { CloseIcon } from "../common";
 import { Counters, Replay, Rhythm, Trends } from "./charts";
 import { ChatTotals, Explore } from "./explore";
 import {
-  colors, dayNumber, dimensionId, label, lengthOf, localDate, maxDays, metrics, prepareTurn, trackDays,
-  type Dimension, type Metric, type Period, type Selection, type Turn,
+  clamp, colors, dayNumber, dimensionId, label, lengthOf, localDate, metrics, prepareTurn,
+  type Dimension, type Metric, type Period, type RangePreset, type Selection, type Turn,
 } from "./metrics";
 import { Timeline } from "./timeline";
 import "./stats.css";
 
 const tabs = ["Trends", "Explore", "Rhythm", "Replay"] as const;
 
-async function loadTurns(anchor: number, showPrivate: boolean, signal: AbortSignal) {
+type LoadedTurns = {
+  turns: Turn[];
+  earliestDay?: number;
+};
+
+async function loadTurns(range: RangePreset, anchor: number, showPrivate: boolean, signal: AbortSignal): Promise<LoadedTurns> {
   const params = new URLSearchParams({
-    from: localDate(anchor - trackDays - maxDays + 1).toISOString(),
     until: localDate(anchor + 1).toISOString(),
     includePrivate: String(showPrivate),
   });
+  if (range !== "all") {
+    params.set("from", localDate(anchor - range * 2 + 1).toISOString());
+  }
   const turns: Turn[] = [];
   while (true) {
     const page = await apiRequest<StatsPage>(`/api/stats/turns?${params}`, { signal, action: "Load stats" });
     for (const item of page.items) turns.push(prepareTurn(item));
-    if (!page.nextCursor) return turns;
+    if (!page.nextCursor) {
+      let earliestDay: number | undefined;
+      for (const turn of turns) {
+        if (earliestDay === undefined || turn.day < earliestDay) earliestDay = turn.day;
+      }
+      return { turns, earliestDay };
+    }
     params.set("cursor", page.nextCursor);
   }
 }
 
+type TimelineSelection = {
+  range: RangePreset;
+  anchor?: number;
+  period?: Period;
+};
+
 function Dashboard({ showPrivate, openTotals }: { showPrivate: boolean; openTotals: () => void }) {
   useLocalDayKey();
   const today = dayNumber(new Date());
-  const [selection, setSelection] = useState<{ period: Period; anchor: number }>();
-  const anchor = selection?.anchor ?? today;
-  const period = selection?.period ?? { start: today - 29, end: today };
+  const [selection, setSelection] = useState<TimelineSelection>({ range: 30 });
+  const range = selection.range;
+  const anchor = range === "all" ? today : (selection.anchor ?? today);
   const [restore, setRestore] = useState<Period>();
   const [tab, setTab] = useState<typeof tabs[number]>("Trends");
   const [metric, setMetric] = useState<Metric>("Turns");
   const [dimension, setDimension] = useState<Dimension>("Projects");
   const [filters, setFilters] = useState<Selection[]>([]);
   const query = useLiveQuery({
-    load: (signal) => loadTurns(anchor, showPrivate, signal),
-    deps: [anchor, showPrivate],
+    load: (signal) => loadTurns(range, anchor, showPrivate, signal),
+    deps: [range, anchor, showPrivate],
     realtime: { resources: ["stats", "trash", "workspaces", "automations"] },
   });
-  const filtered = useMemo(() => query.data?.filter((row) => filters.every((f) =>
+  const earliestDay = query.data?.earliestDay !== undefined ? Math.min(query.data.earliestDay, today) : today;
+  const track: Period = range === "all"
+    ? { start: earliestDay, end: today }
+    : { start: anchor - range + 1, end: anchor };
+  const period: Period = selection.period
+    ? {
+        start: clamp(selection.period.start, track.start, track.end),
+        end: clamp(selection.period.end, clamp(selection.period.start, track.start, track.end), track.end),
+      }
+    : track;
+  const filtered = useMemo(() => query.data?.turns.filter((row) => filters.every((f) =>
     dimensionId(row, f.dimension) === f.id)) ?? [], [query.data, filters]);
   const days = lengthOf(period);
   const rows = filtered.filter((t) => t.day >= period.start && t.day <= period.end);
   const previous = filtered.filter((t) => t.day >= period.start - days && t.day < period.start);
   const move = useCallback((next: Period, end = anchor) => {
-    setSelection({ period: next, anchor: end });
+    const nextAnchor = range === "all" ? today : end;
+    const nextTrackStart = range === "all" ? earliestDay : nextAnchor - range + 1;
+    const full = next.start === nextTrackStart && next.end === nextAnchor;
+    setSelection({ range, anchor: nextAnchor, period: full ? undefined : next });
     setRestore(undefined);
-  }, [anchor]);
+  }, [anchor, earliestDay, range, today]);
+
+  const selectRange = useCallback((nextRange: RangePreset) => {
+    const nextAnchor = nextRange === "all" ? today : period.end;
+    setSelection({ range: nextRange, anchor: nextAnchor, period: undefined });
+    setRestore(undefined);
+  }, [period.end, today]);
 
   function select({ dimension, id }: Selection) {
     const rest = filters.filter((f) => f.dimension !== dimension);
@@ -66,9 +104,9 @@ function Dashboard({ showPrivate, openTotals }: { showPrivate: boolean; openTota
     }
   }
 
-  function zoom(day: number) {
-    if (days > 1) setRestore(period);
-    setSelection({ period: { start: day, end: day }, anchor });
+  function zoom(target: Period) {
+    if (lengthOf(target) < days) setRestore(period);
+    setSelection({ range, anchor, period: target });
     setTab("Trends");
   }
 
@@ -84,11 +122,12 @@ function Dashboard({ showPrivate, openTotals }: { showPrivate: boolean; openTota
       <Button variant="ghost" size="sm" onClick={openTotals}>Lifetime chat totals</Button>
     </div>
     <div className="st-dashboard" style={{ "--st-accent": colors[metrics.indexOf(metric)] } as React.CSSProperties}>
-      <Timeline period={period} anchor={anchor} today={today} rows={filtered} metric={metric} onChange={move} />
+      <Timeline range={range} track={track} period={period} today={today} rows={filtered} metric={metric}
+        onChange={move} onSelectRange={selectRange} />
       {(restore || filters.length > 0) && <div className="st-row st-filters">
         {restore && <button onClick={() => move(restore)}>Back to {lengthOf(restore)} days</button>}
         {filters.map((f) => {
-          const source = query.data?.find((row) => dimensionId(row, f.dimension) === f.id);
+          const source = query.data?.turns.find((row) => dimensionId(row, f.dimension) === f.id);
           const name = source ? label(source, f.dimension) : f.dimension;
           return <button key={f.dimension} aria-label={`Remove ${name}`} onClick={() => select(f)}>
             <span>{name}</span><CloseIcon /></button>;

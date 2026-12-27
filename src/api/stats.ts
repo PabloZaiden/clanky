@@ -19,13 +19,13 @@ function statsError(error: unknown): Response {
 export const statsRoutes = defineRoutes({
   "/api/stats/turns": {
     auth: "user", sameOrigin: "mutations", tags: ["stats"], cliPath: "stats/turns",
-    description: "Finalized turns owned by the current account, by start time from inclusive to until exclusive.",
+    description: "Finalized turns owned by the current account, by start time from inclusive (optional; omitted starts at the earliest record) to until exclusive.",
     operations: { GET: { querySchema: StatsQuerySchema, responseSchema: StatsPageSchema, automation: { policy: "read" } } },
     async GET(req) {
       const parsed = StatsQuerySchema.safeParse(Object.fromEntries(new URL(req.url).searchParams));
       if (!parsed.success) {
         log.warn("Invalid stats range");
-        return errorResponse("invalid_stats_query", "Use UTC timestamps with milliseconds up to 211 days apart.", 400);
+        return errorResponse("invalid_stats_query", "Use UTC timestamps with milliseconds where until is after from.", 400);
       }
       try {
         return Response.json(await chatManager.listUsageStats(parsed.data));

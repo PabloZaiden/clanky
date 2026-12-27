@@ -57,12 +57,14 @@
   position: relative; display: flex; align-items: end; gap: 2px; height: 58px; margin: 13px 10px;
   touch-action: pan-y; user-select: none; cursor: crosshair;
 }
+.st-track[data-fixed=true] { cursor: default; }
 .st-track > i { flex: 1; background: var(--wapp-border); border-radius: 2px; }
 .st-track > i[data-active=true] { background: var(--st-accent); }
 .st-window {
   position: absolute; top: 0; bottom: 0; border-block: 1px solid var(--st-accent); cursor: grab;
   background: color-mix(in srgb, var(--st-accent) 12%, transparent);
 }
+.st-window[data-fixed=true] { cursor: default; }
 .st-window:active { cursor: grabbing; }
 .st-window button { position: absolute; top: -1px; bottom: -1px; width: 24px; cursor: ew-resize; }
 .st-window button[data-edge=start] { right: 100%; margin-right: -2px; }
@@ -130,6 +132,7 @@
 .st-line span { color: var(--wapp-muted); overflow-wrap: anywhere; }
 .st-line b, .st-ranks b { font-weight: 600; }
 .st-bars { display: flex; gap: 3px; height: 104px; align-items: stretch; }
+.st-bars[data-dense=true] { gap: 1px; }
 .st-bars button { flex: 1; display: flex; align-items: end; border-radius: 5px; background: var(--wapp-surface-muted); }
 .st-bars i { width: 100%; border-radius: inherit; background: var(--st-accent); }
 .st-bars button[aria-pressed=false] { opacity: .45; }
