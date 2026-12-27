@@ -694,7 +694,7 @@ async function readTranscriptEntriesPage(
       ...(hasOlder ? { nextCursor: options.since } : {}),
     };
   }
-  if (options.full || (!options.before && totalResponses <= TRANSCRIPT_PAGE_SIZE)) {
+  if (options.full || !options.before) {
     return {
       entries: await listTranscriptEntriesForUser(resource, resourceId, userId, false, db),
       totalResponses,

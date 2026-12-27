@@ -26,10 +26,10 @@ export const chatsTranscriptRoutes = defineRoutes({
     delegation: workspaceOperation("chat"),
     auth: "user",
     sameOrigin: "mutations",
-    description: "Read the latest 100 chat responses; use before for older history, since to refresh a loaded window, or full=1 for the complete transcript.",
+    description: "Read the full chat transcript by default; use before for an older response page, since to refresh a cursor window, or full=1 explicitly.",
     operations: {
       GET: {
-        description: "Read one bounded page of chat history; use before to load older history.",
+        description: "Read the chat transcript; use before to load an older response page.",
         requestSchema: undefined,
         querySchema: TranscriptSnapshotQuerySchema.extend(ConversationReadOptionsSchema.shape),
         automation: { policy: "read", hiddenQuery: ["full", "since"] },

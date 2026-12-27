@@ -47,18 +47,57 @@ export interface TranscriptStreamUpdate {
   gapDetected: boolean;
 }
 
+function findLastRecordIndex<T extends { id: string }>(
+  records: readonly T[],
+  id: string,
+): number {
+  for (let index = records.length - 1; index >= 0; index -= 1) {
+    if (records[index]!.id === id) {
+      return index;
+    }
+  }
+  return -1;
+}
+
 function upsertRecord<T extends { id: string; timestamp: string }>(
   records: T[],
   incoming: T,
+  knownIndex?: number,
 ): { records: T[]; added: boolean; previous: T | undefined } {
-  const existingIndex = records.findIndex((record) => record.id === incoming.id);
-  const nextRecords = existingIndex < 0
-    ? [...records, incoming]
-    : records.map((record, index) => index === existingIndex ? incoming : record);
+  const existingIndex = knownIndex ?? findLastRecordIndex(records, incoming.id);
+  if (existingIndex < 0) {
+    const last = records[records.length - 1];
+    if (!last || compareRecords(last, incoming) <= 0) {
+      return {
+        records: [...records, incoming],
+        added: true,
+        previous: undefined,
+      };
+    }
+    const nextRecords = [...records, incoming];
+    nextRecords.sort(compareRecords);
+    return {
+      records: nextRecords,
+      added: true,
+      previous: undefined,
+    };
+  }
+
+  const previous = records[existingIndex];
+  const nextRecords = records.slice();
+  nextRecords[existingIndex] = incoming;
+  const inOrder = (
+    existingIndex === 0 || compareRecords(nextRecords[existingIndex - 1]!, incoming) <= 0
+  ) && (
+    existingIndex === nextRecords.length - 1 || compareRecords(incoming, nextRecords[existingIndex + 1]!) <= 0
+  );
+  if (!inOrder) {
+    nextRecords.sort(compareRecords);
+  }
   return {
-    records: nextRecords.sort(compareRecords),
-    added: existingIndex < 0,
-    previous: existingIndex < 0 ? undefined : records[existingIndex],
+    records: nextRecords,
+    added: false,
+    previous,
   };
 }
 
@@ -68,11 +107,9 @@ function withCollections(
   addedEntries = 0,
   responseCountDelta = 0,
 ): ChatTranscript {
-  const messages = collections.messages ?? current.messages;
-  const loadedResponses = messages.reduce(
-    (count, message) => count + (isCountedAssistantResponse(message) ? 1 : 0),
-    0,
-  );
+  const loadedResponses = responseCountDelta === 0
+    ? current.loadedResponses
+    : Math.max(0, current.loadedResponses + responseCountDelta);
   return {
     ...current,
     ...collections,
@@ -85,28 +122,50 @@ function withCollections(
   };
 }
 
+function applyMessageUpsert(
+  current: ChatTranscript,
+  message: TranscriptMessage,
+  knownIndex?: number,
+): TranscriptStreamUpdate {
+  const result = upsertRecord(current.messages, message, knownIndex);
+  return {
+    transcript: withCollections(
+      current,
+      { messages: result.records },
+      result.added ? 1 : 0,
+      Number(isCountedAssistantResponse(message))
+        - Number(result.previous !== undefined && isCountedAssistantResponse(result.previous)),
+    ),
+    gapDetected: false,
+  };
+}
+
+function applyLogUpsert(
+  current: ChatTranscript,
+  log: ConversationLogEntry,
+  knownIndex?: number,
+): TranscriptStreamUpdate {
+  const result = upsertRecord(current.logs, log, knownIndex);
+  return {
+    transcript: withCollections(
+      current,
+      { logs: result.records },
+      result.added ? 1 : 0,
+    ),
+    gapDetected: false,
+  };
+}
+
 export function applyTranscriptStreamEvent(
   current: ChatTranscript,
   event: TranscriptStreamEvent,
 ): TranscriptStreamUpdate {
   switch (event.type) {
     case "transcript.message": {
-      const result = upsertRecord(current.messages, event.message);
-      return {
-        transcript: withCollections(
-          current,
-          { messages: result.records },
-          result.added ? 1 : 0,
-          Number(isCountedAssistantResponse(event.message))
-            - Number(result.previous !== undefined && isCountedAssistantResponse(result.previous)),
-        ),
-        gapDetected: false,
-      };
+      return applyMessageUpsert(current, event.message);
     }
     case "transcript.message.delta": {
-      const existingIndex = current.messages.findIndex(
-        (message) => message.id === event.messageId,
-      );
+      const existingIndex = findLastRecordIndex(current.messages, event.messageId);
       const existingContent = existingIndex < 0
         ? ""
         : current.messages[existingIndex]!.content;
@@ -122,12 +181,13 @@ export function applyTranscriptStreamEvent(
           ? event.messageTimestamp
           : current.messages[existingIndex]!.timestamp,
       };
-      return applyTranscriptStreamEvent(current, { type: "transcript.message", message });
+      return applyMessageUpsert(current, message, existingIndex);
     }
     case "transcript.tool": {
-      const existing = current.toolCalls.find((tool) => tool.id === event.tool.id);
+      const existingIndex = findLastRecordIndex(current.toolCalls, event.tool.id);
+      const existing = existingIndex < 0 ? undefined : current.toolCalls[existingIndex];
       const tool = mergeToolCallDisplayData(existing, event.tool);
-      const result = upsertRecord(current.toolCalls, tool);
+      const result = upsertRecord(current.toolCalls, tool, existingIndex);
       return {
         transcript: withCollections(
           current,
@@ -138,20 +198,10 @@ export function applyTranscriptStreamEvent(
       };
     }
     case "transcript.log": {
-      const result = upsertRecord(current.logs, event.log);
-      return {
-        transcript: withCollections(
-          current,
-          { logs: result.records },
-          result.added ? 1 : 0,
-        ),
-        gapDetected: false,
-      };
+      return applyLogUpsert(current, event.log);
     }
     case "transcript.log.delta": {
-      const existingIndex = current.logs.findIndex(
-        (logEntry) => logEntry.id === event.logId,
-      );
+      const existingIndex = findLastRecordIndex(current.logs, event.logId);
       const existingContent = existingIndex < 0
         ? ""
         : current.logs[existingIndex]!.details?.["responseContent"];
@@ -172,7 +222,7 @@ export function applyTranscriptStreamEvent(
           ? event.logTimestamp
           : current.logs[existingIndex]!.timestamp,
       };
-      return applyTranscriptStreamEvent(current, { type: "transcript.log", log });
+      return applyLogUpsert(current, log, existingIndex);
     }
   }
 }
