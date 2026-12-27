@@ -75,15 +75,18 @@ and SF Symbols so actions remain recognizable in the menu. On macOS, the shell a
 AppKit `NSMenu` with SF Symbols, `NSMenuItem.sectionHeader(title:)` group
 headers, section separators, and red destructive items for sidebar and file-tree
 right-click menus.
-Scope each entry's identity to its route; do not hide changing toolbar
-structure inside an ordinary nested view or a route-level collection.
+Keep global and page-actions toolbar item identities stable across routes so
+route changes do not recreate or flash visible system toolbar controls; do not
+hide changing toolbar structure inside an ordinary nested view or a route-level
+collection.
 Actions invoke the same web callbacks; Swift does not implement their
 business logic. Native actions use the current published state, so changing a
 label or active state does not invalidate a visible control. Native button and
 menu views observe the published state directly, so loading indicators and
-enabled states do not retain their initial values. Route changes recreate the
-controls without reloading the WebView. Callbacks from previous routes and
-actions that are removed, disabled or busy remain rejected.
+enabled states do not retain their initial values. Route changes update the
+controls and page-actions menu in place without reloading the WebView. Callbacks
+from previous routes and actions that are removed, disabled or busy remain
+rejected.
 Busy actions show a disabled hourglass in their existing slot, not a native
 progress view that can introduce a second toolbar across the bottom.
 Indicators remain visible. Other layouts keep the web controls.
