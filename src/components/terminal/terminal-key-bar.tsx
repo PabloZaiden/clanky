@@ -11,7 +11,7 @@ import { ActionIcon, ArrowDownIcon, ArrowUpIcon, CloseIcon } from "../common/Ico
 const btnClass = "min-h-10 shrink-0 whitespace-nowrap rounded-md !px-2 !font-mono !text-sm !text-[#a2adba] hover:!bg-white/10 aria-pressed:!bg-white/20";
 const keyBarStyle = { WebkitOverflowScrolling: "touch", "--wapp-primary": TERMINAL_THEME.brightCyan } as const;
 
-export interface FocusModeBarProps {
+export interface TerminalKeyBarProps {
   terminalModifiers: TerminalModifierState;
   hasSelectedTerminalText: boolean;
   toggleTerminalModifier: (modifier: keyof TerminalModifierState) => void;
@@ -19,11 +19,9 @@ export interface FocusModeBarProps {
   copySelectedTerminalText: () => void;
   sendEncodedTerminalKey: (key: TerminalSpecialKey | string) => void;
   sendCtrlC: () => void;
-  reserveBottomInset: boolean;
-  onExitFocusMode?: () => void;
 }
 
-export function FocusModeBar({
+export function TerminalKeyBar({
   terminalModifiers,
   hasSelectedTerminalText,
   toggleTerminalModifier,
@@ -31,33 +29,18 @@ export function FocusModeBar({
   copySelectedTerminalText,
   sendEncodedTerminalKey,
   sendCtrlC,
-  reserveBottomInset,
-  onExitFocusMode,
-}: FocusModeBarProps) {
+}: TerminalKeyBarProps) {
   const hasModifiers = useMemo(
     () => hasActiveTerminalModifiers(terminalModifiers),
     [terminalModifiers],
   );
 
   return (
-    <div
-      className={`shrink-0${reserveBottomInset ? " safe-area-bottom" : ""}`}
-    >
+    <div className="shrink-0">
       <div
         className="hide-scrollbar flex items-center gap-1 overflow-x-auto px-1.5 py-1.5 sm:px-3.5"
         style={keyBarStyle}
       >
-        {onExitFocusMode && <Button preserveFocus
-          variant="ghost"
-          size="xs"
-          className={`${btnClass} text-gray-300`}
-          onClick={onExitFocusMode}
-          aria-label="Exit focus mode"
-          title="Exit focus mode"
-        >
-          <CloseIcon className="text-(--wapp-primary)" />
-        </Button>}
-
         {(["ctrl", "alt", "shift"] as const).map((modifier) => (
           <Button preserveFocus
             key={modifier}

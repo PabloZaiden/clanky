@@ -932,7 +932,7 @@ export function FileExplorerView({
                 {selectedSession ? (
                   <TerminalSessionDetails
                     terminalSessionId={selectedSessionId}
-                    forcedFocusMode={true}
+                    embedded
                   />
                 ) : (
                   <div className="flex h-full items-center justify-center px-4 text-sm text-gray-500 dark:text-gray-400">
