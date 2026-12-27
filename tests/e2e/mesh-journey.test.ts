@@ -480,6 +480,42 @@ test.concurrent("users enroll a worker, iterate on a plan and implement it in on
       (alive) => !alive,
       { timeoutMs: MESH_OPERATION_TIMEOUT_MS, description: "cancelled Mesh workspace exec process termination" },
     );
+
+    // Unauthenticated callers cannot force unbounded allocations on /api/mesh/internal/harness/rpc.
+    const { request: httpRequest } = await import("node:http");
+    const unauthOversizedStatus = await new Promise<number>((resolve, reject) => {
+      const target = new URL(`${worker.baseUrl}/api/mesh/internal/harness/rpc`);
+      const req = httpRequest(
+        {
+          hostname: target.hostname,
+          port: Number(target.port),
+          path: target.pathname,
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "content-length": String(90 * 1024 * 1024),
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on("error", reject);
+      req.write("{}");
+      req.end();
+    });
+    expect(unauthOversizedStatus).toBe(413);
+    const forgedLease = await fetch(`${worker.baseUrl}/api/mesh/internal/harness/rpc`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-clanky-mesh-session-id": "non-existent-lease",
+        "x-clanky-mesh-session-token": "forged-token",
+      },
+      body: JSON.stringify({ pad: "x".repeat(1_024) }),
+    });
+    expect(forgedLease.status).toBe(401);
   } catch (error) {
     failure = error;
     for (const node of nodes) console.error(meshNodeDiagnostics(node));

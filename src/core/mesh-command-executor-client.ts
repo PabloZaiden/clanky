@@ -1383,106 +1383,124 @@ export class MeshCommandExecutorClient {
     stream: ReadableStream<Uint8Array>,
     options?: FileWriteStreamOptions,
   ): Promise<FileWriteStreamResult> {
-    const releaseSlot = await this.acquireRequestSlot(options?.signal);
-    try {
-      if (options?.signal?.aborted) throw this.requestAbortedError(options.signal);
-      await this.ensureSession(options?.signal);
-      const session = this.session;
-      const route = this.route;
-      if (!session || !route) {
-        throw new DomainError("mesh_execution_session_invalid", "The mesh execution session is unavailable.");
+    let activeStream = stream;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (options?.signal?.aborted) {
+        throw this.requestAbortedError(options.signal);
       }
-
-      const controller = new AbortController();
-      const abortHandler = () => controller.abort();
-      options?.signal?.addEventListener("abort", abortHandler, { once: true });
-      if (options?.signal?.aborted) controller.abort();
-      this.activeOperationControllers.add(controller);
-      this.updateOperationSessionRenewal();
+      const releaseSlot = await this.acquireRequestSlot(options?.signal);
       try {
-        const query = new URLSearchParams({
-          path,
-          append: options?.append ? "1" : "0",
-        });
-        if (options?.expectedOffset !== undefined) {
-          query.set("expectedOffset", String(options.expectedOffset));
-        }
-        if (options?.maxBytes !== undefined) {
-          query.set("maxBytes", String(options.maxBytes));
+        if (options?.signal?.aborted) throw this.requestAbortedError(options.signal);
+        await this.ensureSession(options?.signal);
+        const session = this.session;
+        const route = this.route;
+        if (!session || !route) {
+          throw new DomainError("mesh_execution_session_invalid", "The mesh execution session is unavailable.");
         }
 
-        const response = await requestMeshPeer(
-          route,
-          `api/mesh/internal/execution/file?${query.toString()}`,
-          {
-            method: "POST",
-            headers: {
-              accept: "application/json",
-              "content-type": "application/octet-stream",
-              "x-clanky-mesh-protocol-version": String(session.protocolVersion),
-              "x-clanky-mesh-session-id": session.sessionId,
-              "x-clanky-mesh-session-token": session.sessionToken,
-            },
-            body: stream,
-            signal: controller.signal,
-            fetch: this.fetchImpl,
-          },
-        );
-        if (!response.ok) {
-          throw await this.readErrorResponse(response);
-        }
-        const body = parseResponseShape<{
-          success: unknown;
-          bytesWritten: unknown;
-          error?: unknown;
-          errorCode?: unknown;
-        }>(
-          await response.json(),
-          ["success", "bytesWritten"],
-          "The mesh file write response is invalid.",
-        );
-        const success = body.success;
-        const bytesWritten = body.bytesWritten;
-        if (
-          typeof success !== "boolean"
-          || typeof bytesWritten !== "number"
-          || !Number.isSafeInteger(bytesWritten)
-          || bytesWritten < 0
-          || (body.error !== undefined && typeof body.error !== "string")
-          || (body.errorCode !== undefined && body.errorCode !== "size_limit")
-        ) {
-          throw new DomainError("mesh_execution_response_invalid", "The mesh file write response is invalid.");
-        }
-        return {
-          success,
-          bytesWritten,
-          ...(typeof body.error === "string" ? { error: body.error } : {}),
-          ...(body.errorCode === "size_limit" ? { errorCode: body.errorCode } : {}),
-        };
-      } catch (error) {
-        const effectiveError = controller.signal.aborted && controller.signal.reason instanceof DomainError
-          ? controller.signal.reason
-          : error;
-        if (effectiveError instanceof DomainError) {
-          if (isInvalidSessionError(effectiveError) && this.session === session) {
-            this.session = null;
-          }
-          throw effectiveError;
-        }
-        if (options?.signal?.aborted) {
-          throw new DomainError("mesh_execution_aborted", "The mesh execution request was aborted.", { cause: error });
-        }
-        throw new DomainError("mesh_execution_unreachable", "The selected mesh execution peer could not be reached.", {
-          cause: error,
-        });
-      } finally {
-        options?.signal?.removeEventListener("abort", abortHandler);
-        this.activeOperationControllers.delete(controller);
+        const controller = new AbortController();
+        const abortHandler = () => controller.abort(options?.signal?.reason);
+        options?.signal?.addEventListener("abort", abortHandler, { once: true });
+        if (options?.signal?.aborted) controller.abort(options.signal.reason);
+        this.activeOperationControllers.add(controller);
         this.updateOperationSessionRenewal();
+        try {
+          const query = new URLSearchParams({
+            path,
+            append: options?.append ? "1" : "0",
+          });
+          if (options?.expectedOffset !== undefined) {
+            query.set("expectedOffset", String(options.expectedOffset));
+          }
+          if (options?.maxBytes !== undefined) {
+            query.set("maxBytes", String(options.maxBytes));
+          }
+
+          const response = await requestMeshPeer(
+            route,
+            `api/mesh/internal/execution/file?${query.toString()}`,
+            {
+              method: "POST",
+              headers: {
+                accept: "application/json",
+                "content-type": "application/octet-stream",
+                "x-clanky-mesh-protocol-version": String(session.protocolVersion),
+                "x-clanky-mesh-session-id": session.sessionId,
+                "x-clanky-mesh-session-token": session.sessionToken,
+              },
+              body: activeStream,
+              signal: controller.signal,
+              fetch: this.fetchImpl,
+            },
+          );
+          if (!response.ok) {
+            const responseError = await this.readErrorResponse(response);
+            if (!controller.signal.aborted && !options?.signal?.aborted && isInvalidSessionError(responseError)) {
+              if (this.session === session) {
+                this.session = null;
+              }
+              if (attempt === 0 && options?.createRetryStream) {
+                activeStream = options.createRetryStream();
+                continue;
+              }
+            }
+            throw responseError;
+          }
+          const body = parseResponseShape<{
+            success: unknown;
+            bytesWritten: unknown;
+            error?: unknown;
+            errorCode?: unknown;
+          }>(
+            await response.json(),
+            ["success", "bytesWritten"],
+            "The mesh file write response is invalid.",
+          );
+          const success = body.success;
+          const bytesWritten = body.bytesWritten;
+          if (
+            typeof success !== "boolean"
+            || typeof bytesWritten !== "number"
+            || !Number.isSafeInteger(bytesWritten)
+            || bytesWritten < 0
+            || (body.error !== undefined && typeof body.error !== "string")
+            || (body.errorCode !== undefined && body.errorCode !== "size_limit")
+          ) {
+            throw new DomainError("mesh_execution_response_invalid", "The mesh file write response is invalid.");
+          }
+          return {
+            success,
+            bytesWritten,
+            ...(typeof body.error === "string" ? { error: body.error } : {}),
+            ...(body.errorCode === "size_limit" ? { errorCode: body.errorCode } : {}),
+          };
+        } catch (error) {
+          if (controller.signal.aborted && controller.signal.reason instanceof DomainError) {
+            throw controller.signal.reason;
+          }
+          if (error instanceof DomainError) {
+            if (isInvalidSessionError(error) && this.session === session) {
+              this.session = null;
+            }
+            throw error;
+          }
+          if (options?.signal?.aborted) {
+            throw new DomainError("mesh_execution_aborted", "The mesh execution request was aborted.", { cause: error });
+          }
+          throw new DomainError("mesh_execution_unreachable", "The selected mesh execution peer could not be reached.", {
+            cause: error,
+          });
+        } finally {
+          options?.signal?.removeEventListener("abort", abortHandler);
+          this.activeOperationControllers.delete(controller);
+          this.updateOperationSessionRenewal();
+        }
+      } finally {
+        releaseSlot();
       }
-    } finally {
-      releaseSlot();
     }
+
+    throw new DomainError("mesh_execution_session_invalid", "The mesh execution session is unavailable.");
   }
 
   async streamFile(path: string, signal?: AbortSignal): Promise<ReadableStream<Uint8Array> | null> {
@@ -1528,8 +1546,10 @@ export class MeshCommandExecutorClient {
 
           if (!response.ok) {
             const error = await this.readErrorResponse(response);
-            if (attempt === 0 && isInvalidSessionError(error)) {
-              this.session = null;
+            if (attempt === 0 && !controller.signal.aborted && !signal?.aborted && isInvalidSessionError(error)) {
+              if (this.session === session) {
+                this.session = null;
+              }
               continue;
             }
             throw error;
@@ -1542,17 +1562,17 @@ export class MeshCommandExecutorClient {
           slotTransferred = true;
           return stream;
         } catch (error) {
-          const effectiveError = controller.signal.aborted && controller.signal.reason instanceof DomainError
-            ? controller.signal.reason
-            : error;
-          if (attempt === 0 && !signal?.aborted && isInvalidSessionError(effectiveError)) {
+          if (controller.signal.aborted && controller.signal.reason instanceof DomainError) {
+            throw controller.signal.reason;
+          }
+          if (attempt === 0 && !controller.signal.aborted && !signal?.aborted && isInvalidSessionError(error)) {
             if (this.session === session) {
               this.session = null;
             }
             continue;
           }
-          if (effectiveError instanceof DomainError) {
-            throw effectiveError;
+          if (error instanceof DomainError) {
+            throw error;
           }
           if (signal?.aborted) {
             throw new DomainError("mesh_execution_aborted", "The mesh execution request was aborted.", { cause: error });
@@ -1736,17 +1756,14 @@ export class MeshCommandExecutorClient {
         } catch (error) {
           commandDispatched ||= error instanceof DomainError
             && error.details["requestDispatched"] === true;
-          const effectiveError = controller.signal.aborted && controller.signal.reason instanceof DomainError
-            ? controller.signal.reason
-            : error;
-          if (attempt === 0 && !signal?.aborted && isInvalidSessionError(effectiveError)) {
+          if (controller.signal.aborted && controller.signal.reason instanceof DomainError) {
+            throw controller.signal.reason;
+          }
+          if (attempt === 0 && !controller.signal.aborted && !signal?.aborted && isInvalidSessionError(error)) {
             if (this.session === session) {
               this.session = null;
             }
             continue;
-          }
-          if (controller.signal.aborted && controller.signal.reason instanceof DomainError) {
-            throw controller.signal.reason;
           }
           throw error;
         } finally {

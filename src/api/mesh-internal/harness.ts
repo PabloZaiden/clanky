@@ -9,6 +9,7 @@ import { meshExecutionGateway } from "../../core/mesh-execution-gateway";
 import {
   MESH_HARNESS_CHANNEL,
   MESH_HARNESS_MAX_OPERATION_BYTES,
+  MESH_HARNESS_MAX_REQUEST_BYTES,
 } from "@/shared/mesh-execution";
 import { DomainError } from "../../domain/domain-error";
 import { parseAndValidate } from "../validation";
@@ -28,11 +29,33 @@ export const meshHarnessRoutes = defineRoutes({
     tags: ["mesh", "internal", "harness"],
     async POST(req, ctx): Promise<Response> {
       ctx.server?.timeout(req, 0);
-      const parsed = await parseAndValidate(MeshHarnessEnvelopeSchema, req);
+      const headerSessionId = req.headers.get("x-clanky-mesh-session-id");
+      const headerSessionToken = req.headers.get("x-clanky-mesh-session-token");
+      let headerLeaseAuthenticated = false;
+      if (headerSessionToken !== null) {
+        if (!headerSessionId) {
+          return errorResponse("mesh_peer_headers_invalid", "Native Mesh headers do not match the lease.", 400);
+        }
+        try {
+          assertMeshExecutionTransport(req, { sessionId: headerSessionId, sessionToken: headerSessionToken });
+          await meshExecutionGateway.requireHarnessSession(headerSessionId, headerSessionToken);
+          headerLeaseAuthenticated = true;
+        } catch (error) {
+          return internalMeshErrorResponse(error);
+        }
+      }
+      const parsed = await parseAndValidate(
+        MeshHarnessEnvelopeSchema,
+        req,
+        headerLeaseAuthenticated ? undefined : { maxBodyBytes: MESH_HARNESS_MAX_REQUEST_BYTES },
+      );
       if (!parsed.success) return parsed.response;
       const envelope = parsed.data;
       const headerError = validateMeshSessionHeaders(req, envelope.sessionId, envelope.requestId, "Native Mesh headers do not match the lease.");
       if (headerError) return headerError;
+      if (headerLeaseAuthenticated && headerSessionToken !== envelope.sessionToken) {
+        return errorResponse("mesh_peer_headers_invalid", "Native Mesh headers do not match the lease.", 400);
+      }
       let release: (() => void) | undefined;
       try {
         assertMeshExecutionTransport(req, envelope);

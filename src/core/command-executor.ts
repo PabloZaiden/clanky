@@ -147,6 +147,8 @@ export interface FileWriteStreamOptions {
   expectedOffset?: number;
   /** Maximum number of bytes accepted from this stream */
   maxBytes?: number;
+  /** Optional factory to reopen the upload stream if a pre-write session rejection requires one retry */
+  createRetryStream?: () => ReadableStream<Uint8Array>;
 }
 
 export interface FileWriteStreamResult {

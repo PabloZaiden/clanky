@@ -64,6 +64,25 @@ export interface ReadToolResultResponse {
   readonly returnedLines?: number;
   readonly nextLine?: number | null;
   readonly lineTruncated?: boolean;
+  readonly hint?: string;
+}
+
+function utf8CharacterLength(lead: number): number {
+  if ((lead & 0x80) === 0) return 1;
+  if ((lead & 0xe0) === 0xc0) return 2;
+  if ((lead & 0xf0) === 0xe0) return 3;
+  if ((lead & 0xf8) === 0xf0) return 4;
+  return 1;
+}
+
+function alignUtf16SliceEnd(text: string, end: number, preferExtend: boolean): number {
+  if (end <= 0 || end >= text.length) return end;
+  const prev = text.charCodeAt(end - 1);
+  const next = text.charCodeAt(end);
+  if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+    return preferExtend ? end + 1 : end - 1;
+  }
+  return end;
 }
 
 /**
@@ -79,19 +98,17 @@ function alignUtf8SliceEnd(buffer: Uint8Array, length: number, hasMoreBytes: boo
   }
   if (end === 0) return length;
   const lead = buffer[end - 1]!;
-  let expectedLength: number;
-  if ((lead & 0x80) === 0) expectedLength = 1;
-  else if ((lead & 0xe0) === 0xc0) expectedLength = 2;
-  else if ((lead & 0xf0) === 0xe0) expectedLength = 3;
-  else if ((lead & 0xf8) === 0xf0) expectedLength = 4;
-  else return length;
+  if ((lead & 0xc0) === 0x80) return length;
+  const expectedLength = utf8CharacterLength(lead);
   const available = length - (end - 1);
   return available < expectedLength ? end - 1 : length;
 }
 
 function utf8Prefix(text: string, maxBytes: number): string {
-  const bytes = Buffer.from(text.slice(0, maxBytes), "utf8");
-  if (bytes.byteLength <= maxBytes) return text.slice(0, maxBytes);
+  const sliceEnd = alignUtf16SliceEnd(text, Math.min(maxBytes, text.length), false);
+  const slice = text.slice(0, sliceEnd);
+  const bytes = Buffer.from(slice, "utf8");
+  if (bytes.byteLength <= maxBytes) return slice;
   const aligned = alignUtf8SliceEnd(bytes, maxBytes, true);
   return bytes.subarray(0, aligned).toString("utf8");
 }
@@ -139,14 +156,21 @@ export class ControlToolResultStore {
     const handle = await open(path, "w", 0o600);
     let writtenBytes = 0;
     try {
-      for (let offset = 0; offset < serialized.length; offset += WRITE_CHUNK_CHARS) {
-        const chunk = Buffer.from(serialized.slice(offset, offset + WRITE_CHUNK_CHARS), "utf8");
+      let offset = 0;
+      while (offset < serialized.length) {
+        const end = alignUtf16SliceEnd(
+          serialized,
+          Math.min(offset + WRITE_CHUNK_CHARS, serialized.length),
+          true,
+        );
+        const chunk = Buffer.from(serialized.slice(offset, end), "utf8");
         let chunkOffset = 0;
         while (chunkOffset < chunk.byteLength) {
           const { bytesWritten } = await handle.write(chunk, chunkOffset, chunk.byteLength - chunkOffset);
           chunkOffset += bytesWritten;
           writtenBytes += bytesWritten;
         }
+        offset = end;
       }
     } finally {
       await handle.close();
@@ -248,8 +272,21 @@ export class ControlToolResultStore {
     } finally {
       await handle.close();
     }
+    if (totalRead > 0 && (buffer[0]! & 0xc0) === 0x80) {
+      throw new DomainError(
+        "invalid_arguments",
+        "byteOffset must fall on a UTF-8 character boundary.",
+      );
+    }
     const hasMore = byteOffset + totalRead < artifact.totalBytes;
     const aligned = alignUtf8SliceEnd(buffer, totalRead, hasMore);
+    if (totalRead > 0 && aligned === 0) {
+      const requiredBytes = utf8CharacterLength(buffer[0]!);
+      throw new DomainError(
+        "invalid_arguments",
+        `maxBytes (${maxBytes}) is too small to read the next UTF-8 character (${requiredBytes} bytes).`,
+      );
+    }
     const nextByteOffset = byteOffset + aligned < artifact.totalBytes ? byteOffset + aligned : null;
     return {
       ok: true,
@@ -300,8 +337,10 @@ export class ControlToolResultStore {
     let filePos = 0;
     let currentLine = 1;
     let startByteOffset = -1;
-    const collected: Buffer[] = [];
-    let collectedBytes = 0;
+    const completedBuffers: Buffer[] = [];
+    let completedBytes = 0;
+    let currentLineBuffers: Buffer[] = [];
+    let currentLineBytes = 0;
     let returnedLines = 0;
     let lineTruncated = false;
 
@@ -328,28 +367,43 @@ export class ControlToolResultStore {
           const hasNewline = nl !== -1 && nl < bytesRead;
           const segEnd = hasNewline ? nl + 1 : bytesRead;
           const segLen = segEnd - idx;
+          const totalWithSegment = completedBytes + currentLineBytes + segLen;
 
-          if (collectedBytes + segLen <= maxBytes) {
-            collected.push(Buffer.from(scratch.subarray(idx, segEnd)));
-            collectedBytes += segLen;
+          if (totalWithSegment <= maxBytes) {
+            const segment = Buffer.from(scratch.subarray(idx, segEnd));
             idx = segEnd;
             if (hasNewline) {
+              if (currentLineBuffers.length > 0) {
+                completedBuffers.push(...currentLineBuffers);
+                completedBytes += currentLineBytes;
+                currentLineBuffers = [];
+                currentLineBytes = 0;
+              }
+              completedBuffers.push(segment);
+              completedBytes += segLen;
               returnedLines += 1;
               currentLine += 1;
               if (returnedLines >= maxLines) {
                 filePos = artifact.totalBytes;
                 break;
               }
+            } else {
+              currentLineBuffers.push(segment);
+              currentLineBytes += segLen;
             }
             continue;
           }
 
-          if (collectedBytes === 0) {
-            const slice = Buffer.from(scratch.subarray(idx, idx + maxBytes));
-            const aligned = alignUtf8SliceEnd(slice, slice.byteLength, true);
-            collected.push(slice.subarray(0, aligned));
-            collectedBytes = aligned;
+          if (returnedLines === 0) {
+            const remainingBudget = maxBytes - currentLineBytes;
+            if (remainingBudget > 0) {
+              currentLineBuffers.push(Buffer.from(scratch.subarray(idx, idx + remainingBudget)));
+              currentLineBytes += remainingBudget;
+            }
             lineTruncated = true;
+          } else {
+            currentLineBuffers = [];
+            currentLineBytes = 0;
           }
           filePos = artifact.totalBytes;
           break;
@@ -363,12 +417,32 @@ export class ControlToolResultStore {
     }
 
     if (startByteOffset === -1) startByteOffset = artifact.totalBytes;
-    const contentBuffer = Buffer.concat(collected, collectedBytes);
-    const nextByte = startByteOffset + collectedBytes;
-    const eof = nextByte >= artifact.totalBytes;
-    if (!lineTruncated && eof && collectedBytes > 0 && contentBuffer[collectedBytes - 1] !== 10) {
-      returnedLines += 1;
+    let contentBuffer: Buffer;
+    let finalBytes: number;
+    if (lineTruncated) {
+      const combined = Buffer.concat(currentLineBuffers, currentLineBytes);
+      const hasMore = startByteOffset + combined.byteLength < artifact.totalBytes;
+      const aligned = alignUtf8SliceEnd(combined, combined.byteLength, hasMore);
+      if (combined.byteLength > 0 && aligned === 0) {
+        const requiredBytes = utf8CharacterLength(combined[0]!);
+        throw new DomainError(
+          "invalid_arguments",
+          `maxBytes (${maxBytes}) is too small to read the next UTF-8 character (${requiredBytes} bytes).`,
+        );
+      }
+      contentBuffer = combined.subarray(0, aligned);
+      finalBytes = aligned;
+    } else {
+      if (currentLineBytes > 0) {
+        completedBuffers.push(...currentLineBuffers);
+        completedBytes += currentLineBytes;
+        returnedLines += 1;
+      }
+      contentBuffer = Buffer.concat(completedBuffers, completedBytes);
+      finalBytes = completedBytes;
     }
+    const nextByte = startByteOffset + finalBytes;
+    const eof = nextByte >= artifact.totalBytes;
     return {
       ok: true,
       artifactId: artifact.artifactId,
@@ -378,12 +452,15 @@ export class ControlToolResultStore {
       totalLines: artifact.totalLines,
       lineStart,
       returnedLines,
-      nextLine: eof ? null : lineTruncated ? lineStart : lineStart + returnedLines,
+      nextLine: eof || lineTruncated ? null : lineStart + returnedLines,
       byteOffset: startByteOffset,
-      returnedBytes: collectedBytes,
+      returnedBytes: finalBytes,
       nextByteOffset: eof ? null : nextByte,
       eof,
       lineTruncated,
+      ...(lineTruncated
+        ? { hint: "Line exceeded maxBytes; continue reading from nextByteOffset using byteOffset." }
+        : {}),
       content: contentBuffer.toString("utf8"),
     };
   }

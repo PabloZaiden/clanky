@@ -596,7 +596,10 @@ export async function launchDeterministicAutomationOnHost(
       throw new Error("Failed to write runner script to workspace host");
     }
     const written = executor.writeFileStream
-      ? (await executor.writeFileStream(stepPath, new Blob([payload]).stream(), { signal })).success
+      ? (await executor.writeFileStream(stepPath, new Blob([payload]).stream(), {
+        signal,
+        createRetryStream: () => new Blob([payload]).stream(),
+      })).success
       : await executor.writeFile(stepPath, payload);
     signal.throwIfAborted();
     if (!written) throw new Error("Failed to send the frozen automation step to the workspace host");
@@ -644,7 +647,10 @@ export async function launchDeterministicAutomationOnHost(
               const stagingPath = `${responsePath}.pending`;
               const serializedResponse = JSON.stringify({ ok: true, value });
               const responseWritten = executor.writeFileStream
-                ? (await executor.writeFileStream(stagingPath, new Blob([serializedResponse]).stream(), { signal: requestSignal })).success
+                ? (await executor.writeFileStream(stagingPath, new Blob([serializedResponse]).stream(), {
+                  signal: requestSignal,
+                  createRetryStream: () => new Blob([serializedResponse]).stream(),
+                })).success
                 : await executor.writeFile(stagingPath, serializedResponse);
               if (!responseWritten) {
                 throw new Error("Failed to write the runner control result on its execution host.");

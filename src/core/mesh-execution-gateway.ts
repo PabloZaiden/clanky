@@ -724,6 +724,13 @@ export class MeshExecutionGateway {
     };
   }
 
+  async requireHarnessSession(sessionId: string, sessionToken: string): Promise<void> {
+    await this.requireValidatedSession(sessionId, sessionToken, {
+      expectedChannel: MESH_HARNESS_CHANNEL,
+      memberErrorCode: "mesh_execution_context_changed",
+    });
+  }
+
   async claimHarnessRequest(
     sessionId: string, sessionToken: string, requestId: string, controlReply = false,
   ): Promise<() => void> {

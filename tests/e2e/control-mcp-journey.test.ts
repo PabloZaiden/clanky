@@ -134,9 +134,10 @@ test("an MCP client reads its project and a user approves a requested change", a
     );
     await rm(cancelPidFile, { force: true });
 
-    // Large tool results spill to a session artifact and reconstruct losslessly via clanky_read_tool_result.
+    // Large tool results spill to a session artifact and reconstruct losslessly via clanky_read_tool_result,
+    // including 4-byte emoji surrogate pairs straddling the 256 Ki-char write boundary.
     const utf8Line = "línea-ñ-á-🚀-" + "x".repeat(160) + "\n";
-    const expectedLargeStdout = utf8Line.repeat(1_800);
+    const expectedLargeStdout = "a".repeat(261_700) + "🚀x".repeat(400) + utf8Line.repeat(300);
     const spilled = await call<{
       ok: boolean;
       storedAsArtifact: boolean;
@@ -149,7 +150,7 @@ test("an MCP client reads its project and a user approves a requested change", a
     }>("clanky_exec_workspace", {
       workspace: workspace.id,
       command: process.execPath,
-      args: ["-e", `process.stdout.write(${JSON.stringify(utf8Line)}.repeat(1800));`],
+      args: ["-e", `process.stdout.write("a".repeat(261700) + "🚀x".repeat(400) + ${JSON.stringify(utf8Line)}.repeat(300));`],
     });
     expect(spilled).toMatchObject({
       ok: true,
@@ -185,24 +186,60 @@ test("an MCP client reads its project and a user approves a requested change", a
     expect(parsedReconstructed.ok).toBe(true);
     expect(parsedReconstructed.data.exitCode).toBe(0);
     expect(parsedReconstructed.data.stdout).toBe(expectedLargeStdout);
-    const linePart = await call<{ ok: boolean; lineStart: number; returnedLines: number; content: string }>("clanky_read_tool_result", {
+
+    // Reject mid-UTF-8 byteOffset and undersized maxBytes that cannot advance past a multibyte character.
+    const rocketByteOffset = Buffer.from(reconstructed, "utf8").indexOf(Buffer.from("🚀", "utf8"));
+    expect(rocketByteOffset).toBeGreaterThan(0);
+    const callError = async (args: Record<string, unknown>) => {
+      const result = await client.callTool(
+        { name: "clanky_read_tool_result", arguments: args },
+        undefined,
+        { timeout: OPERATION_TIMEOUT_MS },
+      );
+      expect(result.isError).toBe(true);
+      const text = (result.content as Array<{ type: string; text?: string }>).find((entry) => entry.type === "text")?.text;
+      return JSON.parse(text ?? "{}") as { ok: boolean; code: string };
+    };
+    expect(await callError({ artifactId: spilled.artifactId, byteOffset: rocketByteOffset + 1, maxBytes: 16 }))
+      .toMatchObject({ ok: false, code: "invalid_arguments" });
+    expect(await callError({ artifactId: spilled.artifactId, byteOffset: rocketByteOffset, maxBytes: 1 }))
+      .toMatchObject({ ok: false, code: "invalid_arguments" });
+
+    // Long single-line JSON accumulates across 64 KiB read buffers, aligns UTF-8, and directs continuation to nextByteOffset.
+    const linePart = await call<{
+      ok: boolean;
+      lineStart: number;
+      returnedLines: number;
+      returnedBytes: number;
+      nextLine: number | null;
+      nextByteOffset: number | null;
+      lineTruncated: boolean;
+      hint?: string;
+      content: string;
+    }>("clanky_read_tool_result", {
       artifactId: spilled.artifactId,
       lineStart: 1,
       maxLines: 5,
-      maxBytes: 1_024,
+      maxBytes: 120_000,
     });
     expect(linePart.ok).toBe(true);
     expect(linePart.lineStart).toBe(1);
-    expect(linePart.content.length).toBeGreaterThan(0);
-    const missingResult = await client.callTool(
-      { name: "clanky_read_tool_result", arguments: { artifactId: "non-existent-artifact-id" } },
-      undefined,
-      { timeout: OPERATION_TIMEOUT_MS },
-    );
-    expect(missingResult.isError).toBe(true);
-    const missingText = (missingResult.content as Array<{ type: string; text?: string }>)
-      .find((entry) => entry.type === "text")?.text;
-    expect(JSON.parse(missingText ?? "{}")).toMatchObject({ ok: false, code: "control_artifact_unavailable" });
+    expect(linePart.lineTruncated).toBe(true);
+    expect(linePart.nextLine).toBeNull();
+    expect(linePart.returnedBytes).toBeGreaterThan(65_536);
+    expect(linePart.returnedBytes).toBeLessThanOrEqual(120_000);
+    expect(linePart.nextByteOffset).toBe(linePart.returnedBytes);
+    expect(linePart.hint).toContain("nextByteOffset");
+    expect(linePart.content).not.toContain("\uFFFD");
+    const lineTail = await call<{ ok: boolean; content: string }>("clanky_read_tool_result", {
+      artifactId: spilled.artifactId,
+      byteOffset: linePart.nextByteOffset,
+      maxBytes: 180_000,
+    });
+    expect(reconstructed.startsWith(linePart.content + lineTail.content)).toBe(true);
+
+    expect(await callError({ artifactId: "non-existent-artifact-id" }))
+      .toMatchObject({ ok: false, code: "control_artifact_unavailable" });
     expect(await human<{ requireApproval: boolean }>("/api/control/approval-policy")).toEqual({ requireApproval: false });
     expect(await human<{ requireApproval: boolean }>("/api/control/approval-policy", "PUT", { requireApproval: true }))
       .toEqual({ requireApproval: true });
