@@ -102,7 +102,9 @@ async function upsertEntry(
 ): Promise<void> {
   const config = getTableConfig(resource);
   const tool = getToolPayload(entry);
-  const payload = tool ? {} : entry.payload;
+  const payload = tool
+    ? (tool.completedAt ? { completedAt: tool.completedAt } : {})
+    : entry.payload;
   const input = tool?.input === undefined ? null : serializeJson(tool.input);
   const output = tool?.output === undefined ? null : serializeJson(tool.output);
   const extras = tool?.extras === undefined ? null : serializeJson(tool.extras);

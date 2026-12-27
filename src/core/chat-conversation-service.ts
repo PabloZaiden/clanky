@@ -2936,8 +2936,8 @@ export class ChatConversationService implements ChatConversationPort {
   ): Promise<Chat> {
     const now = createTimestamp();
     const cancelledToolCalls: PersistedToolCall[] = [];
-    interpreter?.cancelRunningTools();
-    const toolCalls = this.cancelInFlightToolCalls(chat.state.toolCalls, cancelledToolCalls, memory);
+    interpreter?.cancelRunningTools(now);
+    const toolCalls = this.cancelInFlightToolCalls(chat.state.toolCalls, now, cancelledToolCalls, memory);
     const hasLiveObservation = harnessActivityService.hasActiveObservation(
       { kind: "chat", id: chat.config.id },
       requireExecutionOwnerUser().id,
@@ -2996,6 +2996,7 @@ export class ChatConversationService implements ChatConversationPort {
 
   private cancelInFlightToolCalls(
     toolCalls: PersistedToolCall[],
+    completedAt: string,
     cancelledToolCalls: PersistedToolCall[],
     memory?: ChatTranscriptMemory,
   ): PersistedToolCall[] {
@@ -3008,6 +3009,7 @@ export class ChatConversationService implements ChatConversationPort {
         ...toolCall,
         status: "failed",
         output: toolCall.output ?? "Cancelled by user.",
+        completedAt,
       };
       memory?.toolCalls.upsert(updatedTool);
       cancelledToolCalls.push(updatedTool);

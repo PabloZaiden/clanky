@@ -144,5 +144,7 @@ async function* readCopilotHistory<TEvent extends HarnessEvent>(
     cursor = result.cursor;
   }
   if (!started) throw new HarnessError("harness_event_gap", "The beginning of native history is unavailable.");
+  const remaining = history.flush();
+  if (remaining.length) yield remaining;
   return lastEventId;
 }

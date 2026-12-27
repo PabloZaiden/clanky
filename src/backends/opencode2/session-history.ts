@@ -71,6 +71,8 @@ async function* readOpenCodeHistory<TEvent extends HarnessEvent>(
         if (event.seq !== translator.sequence) {
           throw new HarnessError("harness_event_gap", "The native history synchronization boundary is incomplete.");
         }
+        const remaining = history.flush();
+        if (remaining.length) yield remaining;
         return String(event.seq);
       }
       if (event.durable.aggregateID !== sessionId || event.data.sessionID !== sessionId) {
@@ -133,6 +135,8 @@ async function* readOpenCodeMessageHistory<TEvent extends HarnessEvent>(
     seenCursors.add(nextCursor);
     cursor = nextCursor;
   }
+  const remaining = history.flush();
+  if (remaining.length) yield remaining;
 }
 
 function translatePersistedMessage(message: SessionMessageInfo, scope: HarnessEventScope): HarnessEvent[] {

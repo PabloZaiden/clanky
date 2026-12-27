@@ -4,9 +4,14 @@
 import type { HarnessEvent } from "@/shared/harness-events";
 import type { HarnessHistoryEvent } from "@/shared/harness-history";
 import { HarnessError } from "./harness-errors";
+import {
+  OrderedHistoryBuffer,
+  pickEarlierHistoryTimestamp,
+  type NativeHistoryCollector,
+} from "./native-subagent-history";
 
-export class NativeSessionHistory {
-  private readonly events: HarnessHistoryEvent[] = [];
+export class NativeSessionHistory implements NativeHistoryCollector<HarnessHistoryEvent> {
+  private readonly buffer = new OrderedHistoryBuffer<HarnessHistoryEvent>();
   private readonly tools = new Map<string, Extract<HarnessEvent, { type: "tool.start" }>>();
 
   append(event: HarnessEvent): void {
@@ -22,10 +27,10 @@ export class NativeSessionHistory {
         throw new HarnessError("harness_event_gap", "Native history tool identity is unavailable.");
       }
       const previous = this.tools.get(event.toolCallId);
-      this.tools.set(
-        event.toolCallId,
-        previous?.timestamp ? { ...event, timestamp: previous.timestamp } : event,
-      );
+      const startTimestamp = pickEarlierHistoryTimestamp(previous?.timestamp, event.timestamp);
+      const stored = startTimestamp !== undefined ? { ...event, timestamp: startTimestamp } : event;
+      this.tools.set(event.toolCallId, stored);
+      this.buffer.reserveTool(event.toolCallId, stored.timestamp);
       return;
     }
     if (event.type !== "message.complete" && event.type !== "tool.complete") return;
@@ -47,21 +52,30 @@ export class NativeSessionHistory {
       sourceEventId: completed.sourceEventId,
       sourceSequence: completed.sourceSequence,
     };
-    const start: HarnessHistoryEvent = completed.type === "message.complete"
-      ? { ...envelope, type: "message.start", messageId: completed.messageId! }
-      : {
-          ...envelope,
-          timestamp: startTimestamp ?? completed.timestamp,
-          type: "tool.start",
-          toolCallId: completed.toolCallId,
-          toolName: completed.toolName,
-          input: completed.input,
-        };
-    this.events.push(start, completed);
+    if (completed.type === "message.complete") {
+      const start: HarnessHistoryEvent = { ...envelope, type: "message.start", messageId: completed.messageId! };
+      this.buffer.pushReady([start, completed], completed.timestamp);
+      return;
+    }
+    const effectiveStartTimestamp = startTimestamp ?? completed.timestamp;
+    const start: HarnessHistoryEvent = {
+      ...envelope,
+      timestamp: effectiveStartTimestamp,
+      type: "tool.start",
+      toolCallId: completed.toolCallId,
+      toolName: completed.toolName,
+      input: completed.input,
+    };
+    this.buffer.completeTool(completed.toolCallId!, [start, completed], effectiveStartTimestamp);
   }
 
   takeEvents(): HarnessHistoryEvent[] {
-    return this.events.splice(0);
+    return this.buffer.takeEvents();
+  }
+
+  flush(): HarnessHistoryEvent[] {
+    this.tools.clear();
+    return this.buffer.flush();
   }
 }
 

@@ -963,6 +963,8 @@ export class ClaudeBackend implements Backend {
     if (activityId !== undefined && !hasPrompt && !isActiveTask(conversation.translator.activities.get(activityId))) {
       throw new HarnessError("harness_event_gap", "The native Claude child transcript is not available yet.");
     }
+    const remaining = collector.flush();
+    if (remaining.length) yield remaining;
     return checkpoint;
   }
 

@@ -95,6 +95,8 @@ async function* readCodexHistory<TEvent extends HarnessEvent>(
   } else {
     throw new HarnessError("harness_event_gap", "The native runtime does not expose a complete history contract.");
   }
+  const remaining = history.flush();
+  if (remaining.length) yield remaining;
   return lastCompletedTurn;
 }
 

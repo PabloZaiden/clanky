@@ -126,13 +126,19 @@ function createToolGroupEntry(
   tools: ToolGroupEntryBase["tools"],
 ): ToolGroupEntryBase {
   const firstTool = tools[0]!;
-  const lastTool = tools[tools.length - 1]!;
+  let lastTimestamp = firstTool.completedAt ?? firstTool.timestamp;
+  for (const tool of tools) {
+    const candidate = tool.completedAt ?? tool.timestamp;
+    if (candidate.localeCompare(lastTimestamp) > 0) {
+      lastTimestamp = candidate;
+    }
+  }
   return {
     type: "tool-group",
     id: firstTool.id,
     tools,
     timestamp: firstTool.timestamp,
-    lastTimestamp: lastTool.timestamp,
+    lastTimestamp,
   };
 }
 
@@ -176,14 +182,19 @@ function createWorkingGroupEntry(
   isActive: boolean,
 ): WorkingGroupEntryBase {
   const firstEntry = entries[0]!;
-  const lastEntry = entries[entries.length - 1]!;
+  let lastTimestamp = firstEntry.lastTimestamp;
+  for (const entry of entries) {
+    if (entry.lastTimestamp.localeCompare(lastTimestamp) > 0) {
+      lastTimestamp = entry.lastTimestamp;
+    }
+  }
 
   return {
     type: "working-group",
     id: firstEntry.id,
     entries,
     timestamp: firstEntry.timestamp,
-    lastTimestamp: lastEntry.lastTimestamp,
+    lastTimestamp,
     endedAt: nextEntry?.timestamp,
     isActive,
   };
