@@ -57,7 +57,7 @@ export interface UseChatsResult {
   importCliSession: (request: ImportCliSessionRequest) => Promise<Chat>;
   updateChat: (id: string, request: UpdateChatRequest) => Promise<Chat | null>;
   markChatDone: (id: string) => Promise<Chat | null>;
-  deleteChat: (id: string) => Promise<boolean>;
+  deleteChat: (id: string, options?: { onDeleted?: () => void | Promise<void> }) => Promise<boolean>;
 }
 
 export function useChats(includePrivatePullRequests: boolean): UseChatsResult {
@@ -197,7 +197,10 @@ export function useChats(includePrivatePullRequests: boolean): UseChatsResult {
     }
   }, [mutate]);
 
-  const deleteChat = useCallback(async (id: string): Promise<boolean> => {
+  const deleteChat = useCallback(async (
+    id: string,
+    options?: { onDeleted?: () => void | Promise<void> },
+  ): Promise<boolean> => {
     try {
       setError(null);
       await mutate(async (signal) => {
@@ -207,6 +210,7 @@ export function useChats(includePrivatePullRequests: boolean): UseChatsResult {
           action: "Delete chat",
           fallbackMessage: "Failed to delete chat",
         });
+        await options?.onDeleted?.();
       }, (previous) => previous?.filter((chat) => chat.config.id !== id));
       return true;
     } catch (deleteError) {
@@ -214,7 +218,7 @@ export function useChats(includePrivatePullRequests: boolean): UseChatsResult {
       setError(String(deleteError));
       return false;
     }
-  }, [chats, mutate]);
+  }, [mutate]);
 
   useRealtime<ResourceRealtimeEvent<ChatActivityUpdate>>({
     resources: ["chat-activity"],

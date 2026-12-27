@@ -23,7 +23,7 @@ interface UseChatActionsOptions {
   onCreateChatInCurrentDirectory: (chat: Chat, directory: string) => Promise<void>;
   onChatRenamed?: (chat: Chat) => void | Promise<void>;
   onChatDone?: (chat: Chat) => Chat | null | Promise<Chat | null>;
-  onDeleteChat: (chatId: string) => Promise<boolean>;
+  onDeleteChat: (chatId: string, options?: { onDeleted?: () => void | Promise<void> }) => Promise<boolean>;
   onChatDeleted?: (chat: Chat) => void | Promise<void>;
   onActionError: (message: string) => void;
 }
@@ -105,14 +105,21 @@ export function useChatActions({
     const target = deleteTarget;
     deletePendingRef.current = true;
     setIsDeletePending(true);
-    try {
-      const deleted = await onDeleteChat(target.config.id);
-      if (!deleted) {
-        onActionError("Failed to delete chat");
-        return;
-      }
+    let handledDelete = false;
+    const handleDeleted = async () => {
+      handledDelete = true;
       setDeleteTarget(null);
       await onChatDeleted?.(target);
+    };
+    try {
+      const deleted = await onDeleteChat(target.config.id, { onDeleted: handleDeleted });
+      if (!deleted) {
+        if (!handledDelete) onActionError("Failed to delete chat");
+        return;
+      }
+      if (!handledDelete) {
+        await handleDeleted();
+      }
     } catch (error) {
       onActionError(getErrorMessage(error));
     } finally {
@@ -311,5 +318,7 @@ export function useChatActions({
     setTranscriptTarget(null);
   }, []);
 
-  return { getItems, modals, dismissModals };
+  const deletingChatId = isDeletePending && deleteTarget ? deleteTarget.config.id : null;
+
+  return { getItems, modals, dismissModals, deletingChatId };
 }

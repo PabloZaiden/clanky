@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import {
-  replaceWebAppRoute as navigateWithinShell,
+  replaceWebAppRoute,
   routeToHash,
   type WebAppRootController,
   type WebAppRoute,
@@ -46,8 +46,13 @@ export function useShellNavigation({
       notePerformanceChatNavigation(chatId, matches ? opening : undefined);
       currentChatId.current = chatId;
     }
-    setRoute(nextRoute);
+    setRoute((current) => routeToHash(current) === routeToHash(nextRoute) ? current : nextRoute);
   }, [setRoute]);
+  const navigateWithinShell = useCallback((nextRoute: WebAppRoute) => {
+    if (replaceWebAppRoute(nextRoute)) {
+      handleWebRouteChange(nextRoute);
+    }
+  }, [handleWebRouteChange]);
   const focusSidebarSearch = useCallback(() => {
     webAppRootRef.current?.sidebar.focusSearch();
   }, []);
@@ -82,7 +87,7 @@ export function useShellNavigation({
     return () => {
       if (window.clankyOpenSettings === openSettings) delete window.clankyOpenSettings;
     };
-  }, []);
+  }, [navigateWithinShell]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -107,7 +112,7 @@ export function useShellNavigation({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [focusSidebarSearch]);
+  }, [focusSidebarSearch, navigateWithinShell]);
 
   return {
     webAppRootRef,

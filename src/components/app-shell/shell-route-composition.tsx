@@ -80,8 +80,10 @@ function ApprovalSettingsRedirect({ onNavigate }: { onNavigate: (route: WebAppRo
 
 export type ShellRouteCompositionContext = Omit<
   ShellMainContentProps,
-  "route" | keyof ShellRouteContentSelection
->;
+  "route" | "missingRouteTarget" | keyof ShellRouteContentSelection
+> & {
+  shellRouteResources: ShellRouteEntityResources;
+};
 
 interface ShellRouteSelectionData {
   chats: Chat[];
@@ -96,7 +98,7 @@ interface ShellRouteEntityCollection<T> {
   error: string | null;
 }
 
-interface ShellRouteEntityResources {
+export interface ShellRouteEntityResources {
   chats: ShellRouteEntityCollection<Chat>;
   workspaces: ShellRouteEntityCollection<Workspace>;
   executionHosts: ShellRouteEntityCollection<ExecutionHostDescriptor>;
@@ -240,6 +242,7 @@ function renderShellRouteContent(
   route: WebAppRoute,
   context: ShellRouteCompositionContext,
 ): ReactNode {
+  const { shellRouteResources, ...mainContentContext } = context;
   const unavailable = getClankyRouteUnavailableReason(route);
   if (unavailable) {
     return <Page><ErrorState title="Operation unavailable" description={unavailable} /></Page>;
@@ -253,18 +256,23 @@ function renderShellRouteContent(
   if (route.view === "control-consent") {
     return <ControlConsentPage />;
   }
+  const missingRouteTarget = isMissingShellRouteTarget(route, shellRouteResources);
   if (route.view === "chat-transcript") {
     const transcriptChatId = getRouteString(route, "chatId");
     return (
       <Page layout="full" className="standalone-transcript-page">
-        {context.missingRouteTarget
+        {missingRouteTarget
           ? <LoadingState title="Returning home" />
           : transcriptChatId
             ? (
               <StandaloneChatTranscriptViewer
                 key={transcriptChatId}
                 chatId={transcriptChatId}
-                onMissingEntity={() => context.navigateWithinShell({ view: "home" })}
+                onMissingEntity={() => {
+                  if (context.deletingChatId !== transcriptChatId) {
+                    context.navigateWithinShell({ view: "home" });
+                  }
+                }}
               />
             )
           : (
@@ -286,7 +294,8 @@ function renderShellRouteContent(
 
   return (
     <AppRouteContent
-      {...context}
+      {...mainContentContext}
+      missingRouteTarget={missingRouteTarget}
       route={route}
       selectedChat={selection.selectedChat}
       selectedWorkspace={selection.selectedWorkspace}

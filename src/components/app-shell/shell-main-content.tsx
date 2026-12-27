@@ -125,6 +125,7 @@ export interface ShellMainContentProps {
   toast: import("@pablozaiden/webapp/web").ToastService;
 
   getChatActions: (chat: Chat) => import("@pablozaiden/webapp/web").ActionMenuItem[];
+  deletingChatId?: string | null;
 
   showPrivateItems: boolean;
 }
@@ -521,7 +522,9 @@ function renderMainContent(props: ShellMainContentProps) {
         executionHosts={executionHosts}
         inspectionView={props.chatInspection?.chatId === chatId ? props.chatInspection.view : undefined}
         onCloseInspection={props.closeChatInspection}
-        onMissingEntity={() => navigateWithinShell({ view: "home" })}
+        onMissingEntity={() => {
+          if (props.deletingChatId !== chatId) navigateWithinShell({ view: "home" });
+        }}
         showActivity={props.activityRoute?.view === "chat" && props.activityRoute["chatId"] === chatId}
         onCloseActivity={props.closeHarnessActivity}
         onOpenActivity={() => props.openHarnessActivity({ view: "chat", chatId })}

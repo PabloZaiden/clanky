@@ -229,6 +229,7 @@ export function useShellActions({
     pullingLatestWorkspaceIds,
     pullLatestWorkspaceChanges,
     getChatActions: chatActions.getItems,
+    deletingChatId: chatActions.deletingChatId,
     toggleChatPrivate,
     toggleAutomationPrivate,
     toggleTerminalSessionPrivate,

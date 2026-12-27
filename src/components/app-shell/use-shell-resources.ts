@@ -153,7 +153,7 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
     executionHosts: executionHosts.hosts,
     automations: automations.automations,
   });
-  const missingRouteTarget = isMissingShellRouteTarget(route, {
+  const shellRouteResources = useMemo(() => ({
     chats: { items: chats, loading: chatsLoading, error: chatsError },
     workspaces: { items: workspaces, loading: workspacesLoading, error: workspaceError },
     executionHosts: {
@@ -167,7 +167,24 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
       loading: terminalSessionsLoading,
       error: terminalSessionsError,
     },
-  });
+  }), [
+    automations.automations,
+    automations.error,
+    automations.loading,
+    chats,
+    chatsError,
+    chatsLoading,
+    executionHosts.error,
+    executionHosts.hosts,
+    executionHosts.loading,
+    terminalSessions,
+    terminalSessionsError,
+    terminalSessionsLoading,
+    workspaceError,
+    workspaces,
+    workspacesLoading,
+  ]);
+  const missingRouteTarget = isMissingShellRouteTarget(route, shellRouteResources);
 
   return {
     chats,
@@ -221,6 +238,7 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
     quickChatUnavailableReason,
     shellLoading,
     shellErrors,
+    shellRouteResources,
     missingRouteTarget,
     ...routeSelection,
   };
