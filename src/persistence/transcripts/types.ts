@@ -83,6 +83,7 @@ export interface TranscriptRow {
   tool_input: string | null;
   tool_output: string | null;
   tool_extras: string | null;
+  tool_has_input?: number | null;
   tool_has_output?: number | null;
   tool_has_image_preview?: number | null;
 }

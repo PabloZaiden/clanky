@@ -1021,6 +1021,184 @@ export function getToolCallSummary(
   }
 }
 
+function compactBackgroundInputFlags(input: Record<string, unknown>): Record<string, unknown> {
+  const flags: Record<string, unknown> = {};
+  const mode = getStringField(input, "mode");
+  if (mode) {
+    const normalized = mode.toLowerCase();
+    if (normalized === "async" || normalized === "background") {
+      flags["mode"] = mode;
+    }
+  }
+  if (input["detach"] === true) {
+    flags["detach"] = true;
+  }
+  if (input["run_in_background"] === true) {
+    flags["run_in_background"] = true;
+  }
+  return flags;
+}
+
+/**
+ * Strips heavy payloads (file bodies, diffs, patches, prompts, queries, long commands)
+ * from a tool call's input while keeping only the minimal fields needed to format
+ * collapsed summaries with client-side pathDisplayRoot or harness activityKind.
+ */
+export function compactToolSummaryInput(
+  tool: ToolCallRecord,
+  kind: ToolCallKind = inferToolCallKind(tool),
+): unknown {
+  const rawInput = isRecord(tool.input) ? tool.input : undefined;
+  const input = rawInput ? unwrapToolInput(rawInput) : undefined;
+
+  switch (kind) {
+    case "view_image": {
+      const path = input ? getFileTargetField(input) ?? getParsedCommandPath(input) : undefined;
+      return path ? { path } : undefined;
+    }
+    case "view": {
+      const path = input ? getFileTargetField(input) ?? getParsedCommandPath(input) : undefined;
+      const range = input?.["view_range"];
+      if (!path && !isViewRange(range)) {
+        return undefined;
+      }
+      return {
+        ...(path ? { path } : {}),
+        ...(isViewRange(range) ? { view_range: range } : {}),
+      };
+    }
+    case "edit": {
+      const changes = input && isRecord(input["changes"]) ? input["changes"] : undefined;
+      const changedPaths = changes ? Object.keys(changes) : [];
+      if (changedPaths.length === 1 && changedPaths[0]) {
+        return { changes: { [changedPaths[0]]: true } };
+      }
+      if (changedPaths.length > 1) {
+        return undefined;
+      }
+      const target = input ? getFileTargetField(input) : undefined;
+      return target ? { path: target } : undefined;
+    }
+    case "apply_patch": {
+      const patchInput = getPatchInput(tool);
+      const files = patchInput ? parsePatchFileLabels(patchInput) : [];
+      const [file] = files;
+      if (files.length === 1 && file) {
+        return file.movedTo
+          ? `*** Begin Patch\n*** Update File: ${file.path}\n*** Move to: ${file.movedTo}\n*** End Patch`
+          : `*** Begin Patch\n*** Update File: ${file.path}\n*** End Patch`;
+      }
+      return undefined;
+    }
+    case "glob": {
+      const path = input ? getStringField(input, "path") ?? getParsedCommandPath(input) : undefined;
+      if (!path) {
+        return undefined;
+      }
+      const pattern = input ? getStringField(input, "pattern") : undefined;
+      return {
+        path,
+        ...(pattern ? { pattern: truncateSummary(pattern, 120) } : {}),
+      };
+    }
+    case "rg": {
+      const path = input ? getStringField(input, "path") : undefined;
+      if (!path) {
+        return undefined;
+      }
+      const pattern = input ? getStringField(input, "pattern") : undefined;
+      return {
+        path,
+        ...(pattern ? { pattern: truncateSummary(pattern, 120) } : {}),
+      };
+    }
+    case "bash": {
+      if (!input) {
+        return undefined;
+      }
+      const compact: Record<string, unknown> = compactBackgroundInputFlags(input);
+      const description = getStringField(input, "description");
+      if (description) {
+        compact["description"] = truncateSummary(description, 160);
+        return compact;
+      }
+      const command = getStringField(input, "command");
+      if (command) {
+        const commandUrl = getCommandUrl(command);
+        if (commandUrl) {
+          compact["command"] = `curl ${commandUrl}`;
+        } else {
+          const args = getStringArrayField(input, "args");
+          const fullCommand = args && args.length > 0 ? `${command} ${args.join(" ")}` : command;
+          compact["command"] = truncateSummary(fullCommand, 160);
+        }
+        return compact;
+      }
+      return Object.keys(compact).length > 0 ? compact : undefined;
+    }
+    case "subagent": {
+      if (!input) {
+        return undefined;
+      }
+      const compact: Record<string, unknown> = compactBackgroundInputFlags(input);
+      const normalized = normalizeToolName(getStoredName(tool));
+      if (normalized === "read_agent" || normalized === "write_agent" || normalized === "list_agents") {
+        return undefined;
+      }
+      const collabTool = rawInput && getStringField(rawInput, "type") === "collabAgentToolCall"
+        ? normalizeToolName(getStringField(rawInput, "tool"))
+        : normalized;
+      if (
+        collabTool === "sendinput"
+        || collabTool === "sendmessage"
+        || collabTool === "followuptask"
+        || collabTool === "wait"
+        || collabTool === "resumeagent"
+        || collabTool === "interruptagent"
+        || collabTool === "closeagent"
+        || collabTool === "listagents"
+      ) {
+        return undefined;
+      }
+      const description = getStringField(input, "description");
+      const name = getStringField(input, "name");
+      const prompt = getStringField(input, "prompt");
+      const label = description ?? name ?? (collabTool === "spawnagent" ? prompt : undefined);
+      if (label) {
+        compact["description"] = truncateSummary(label, 160);
+      }
+      return Object.keys(compact).length > 0 ? compact : undefined;
+    }
+    case "read_bash":
+    case "write_bash":
+    case "background_task":
+    case "sql":
+    case "github_mcp":
+    case "web_fetch":
+    case "web_search":
+    case "todo":
+    case "skill":
+    case "ask_user":
+      return undefined;
+    case "unknown": {
+      if (!input) {
+        return undefined;
+      }
+      const compact: Record<string, unknown> = compactBackgroundInputFlags(input);
+      for (const key of ["description", "operation", "action", "target", "path", "filePath", "file_path", "url", "command", "query", "name"]) {
+        const value = getStringField(input, key);
+        if (value) {
+          const isPathField = key === "path" || key === "filePath" || key === "file_path";
+          const isAbsoluteTargetPath = key === "target" && isAbsoluteDisplayPath(normalizeDisplayPath(value));
+          compact[key] = isPathField || isAbsoluteTargetPath ? value : truncateSummary(value, 160);
+          break;
+        }
+      }
+      return Object.keys(compact).length > 0 ? compact : undefined;
+    }
+  }
+}
+
 export function getToolCallOutputLabel(kind: ToolCallKind, status: ToolCallRecord["status"]): string {
   if (status === "failed") {
     return "Error";

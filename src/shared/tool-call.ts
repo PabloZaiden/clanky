@@ -1,6 +1,7 @@
 import type { InlineMessageAttachment } from "./message-attachments";
 import { htmlToolSummaryInput, isHtmlToolName } from "./html-render";
 import {
+  compactToolSummaryInput,
   getToolCallOutputLabel,
   getToolCallSummary,
   inferToolCallKind,
@@ -83,17 +84,18 @@ export function isToolCallDetailsStale(
 
 export function createToolCallSummary(
   tool: ToolCallRecord,
-  metadata: { hasOutput?: boolean; hasImagePreview?: boolean; detailRevision?: string } = {},
+  metadata: { hasInput?: boolean; hasOutput?: boolean; hasImagePreview?: boolean; detailRevision?: string } = {},
 ): ToolCallSummary {
   const summaryTool = { ...tool, input: htmlToolSummaryInput(tool.name, tool.input) };
   const hasImagePreview = !(isHtmlToolName(tool.name) && tool.name.endsWith("_preview"))
     && (metadata.hasImagePreview ?? hasToolCallImagePreview(tool));
   const kind = inferToolCallKind(summaryTool, { hasImagePreview });
+  const compactInput = compactToolSummaryInput(summaryTool, kind);
   const detailRevision = metadata.detailRevision ?? tool.detailRevision;
   return {
     id: tool.id,
     name: tool.name,
-    ...(summaryTool.input !== undefined ? { input: summaryTool.input } : {}),
+    ...(compactInput !== undefined ? { input: compactInput } : {}),
     status: tool.status,
     timestamp: tool.timestamp,
     ...(tool.completedAt !== undefined ? { completedAt: tool.completedAt } : {}),
@@ -101,7 +103,7 @@ export function createToolCallSummary(
     kind,
     outputLabel: getToolCallOutputLabel(kind, tool.status),
     outputType: typeof tool.output === "string" ? "text" : "json",
-    hasInput: tool.input !== undefined,
+    hasInput: metadata.hasInput ?? tool.input !== undefined,
     hasOutput: metadata.hasOutput ?? tool.output !== undefined,
     ...(hasImagePreview ? { hasImagePreview: true } : {}),
     ...(detailRevision !== undefined ? { detailRevision } : {}),
@@ -225,7 +227,7 @@ export function mergeToolCallRecord<T extends ToolCallRecord>(
   const mergedExtras = mergeToolCallExtras(existing.extras, incoming.extras);
   const mergedCompletedAt = pickToolCompletedAt(existing.completedAt, incoming.completedAt);
 
-  return {
+  const merged: T = {
     ...existing,
     ...incoming,
     timestamp: pickToolStartTimestamp(existing.timestamp, incoming.timestamp),
@@ -235,6 +237,10 @@ export function mergeToolCallRecord<T extends ToolCallRecord>(
     ...(mergedOutput !== undefined ? { output: mergedOutput } : {}),
     ...(mergedExtras !== undefined ? { extras: mergedExtras } : {}),
   };
+  if (incoming.detailRevision === undefined) {
+    delete merged.detailRevision;
+  }
+  return merged;
 }
 
 function isTerminalToolStatus(status: ToolCallRecord["status"]): boolean {
@@ -273,7 +279,15 @@ function mergeToolCallSummaries(
   };
   const hasImagePreview = !(isHtmlToolName(selected.name) && selected.name.endsWith("_preview"))
     && (existing.hasImagePreview === true || incoming.hasImagePreview === true);
-  const kind = inferToolCallKind(displayTool, { hasImagePreview });
+  const inferredKind = inferToolCallKind(displayTool, { hasImagePreview });
+  const kind = hasImagePreview
+    ? "view_image"
+    : input !== undefined || selected.kind === "unknown"
+      ? inferredKind
+      : selected.kind;
+  const summary = input !== undefined || kind !== selected.kind || hasImagePreview || !selected.summary
+    ? getToolCallSummary(displayTool, kind, { hasImagePreview })
+    : selected.summary;
 
   return {
     ...selected,
@@ -281,7 +295,7 @@ function mergeToolCallSummaries(
     ...(completedAt !== undefined ? { completedAt } : {}),
     ...(input !== undefined ? { input } : {}),
     status,
-    summary: getToolCallSummary(displayTool, kind, { hasImagePreview }),
+    summary,
     kind,
     outputLabel: getToolCallOutputLabel(kind, status),
     hasInput: existing.hasInput || incoming.hasInput || input !== undefined,

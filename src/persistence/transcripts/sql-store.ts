@@ -53,21 +53,22 @@ import type {
 } from "./types";
 
 let nextLiveTranscriptSequence = Math.floor(Date.now() * 1000);
-const summaryToolInputSql = (db: SqlExecutor) => `CASE
-  WHEN tool_name IN ('clanky_html_preview', 'clanky_html_render')
-    OR substr(tool_name, length(tool_name) - length('clanky_html_preview')) IN ('_clanky_html_preview', '.clanky_html_preview')
-    OR substr(tool_name, length(tool_name) - length('clanky_html_render')) IN ('_clanky_html_render', '.clanky_html_render')
-  THEN ${db.dialect === "sqlite"
-    ? "CASE WHEN json_type(tool_input) = 'object' THEN json_remove(tool_input, '$.html') ELSE NULL END"
-    : `CASE WHEN pg_input_is_valid(tool_input, 'jsonb') THEN
-        CASE WHEN jsonb_typeof(CAST(tool_input AS jsonb)) = 'object'
-          THEN CAST(CAST(tool_input AS jsonb) - 'html' AS TEXT) END
-      END`}
-  ELSE tool_input END AS tool_input`;
+const summaryToolInputSql = (db: SqlExecutor) => `${db.dialect === "sqlite"
+  ? `CASE
+    WHEN tool_input IS NOT NULL AND json_valid(tool_input) = 1 AND json_type(tool_input) = 'object'
+      THEN json_remove(tool_input, '$.html', '$.file_text', '$.content', '$.old_str', '$.new_str', '$.oldString', '$.newString', '$.diff')
+    ELSE tool_input
+  END`
+  : `CASE
+    WHEN tool_input IS NOT NULL AND pg_input_is_valid(tool_input, 'jsonb') AND jsonb_typeof(CAST(tool_input AS jsonb)) = 'object'
+      THEN CAST(CAST(tool_input AS jsonb) - ARRAY['html', 'file_text', 'content', 'old_str', 'new_str', 'oldString', 'newString', 'diff'] AS TEXT)
+    ELSE tool_input
+  END`} AS tool_input`;
 
 const transcriptEntryColumns = (db: SqlExecutor, includeToolPayload: boolean) => `
   entry_id, kind, timestamp, sequence, payload, updated_at, tool_name, tool_status,
   ${includeToolPayload ? "tool_input, tool_output, tool_extras" : `${summaryToolInputSql(db)}, NULL AS tool_output, NULL AS tool_extras`},
+  CASE WHEN tool_input IS NOT NULL THEN 1 ELSE 0 END AS tool_has_input,
   CASE WHEN tool_output IS NOT NULL THEN 1 ELSE 0 END AS tool_has_output,
   tool_has_image_preview`;
 

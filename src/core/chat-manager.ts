@@ -52,6 +52,7 @@ import type {
 import {
   canServeLiveTranscriptWithoutStorageRead,
   createTranscriptFromLiveState,
+  getTranscriptSnapshotEtag,
   includeLiveTranscript,
   withLiveToolCallRevision,
 } from "./transcript-service";
@@ -305,6 +306,23 @@ export class ChatManager {
 
   async getMostRecentExecutionHostChatModel(targetKey: string) {
     return this.services.state.getMostRecentExecutionHostChatModel(targetKey);
+  }
+
+  async getChatSnapshotHeaderRevision(
+    chatId: string,
+    options?: TranscriptSnapshotOptions,
+  ): Promise<string | null> {
+    const header = await this.services.state.getChatSnapshotHeader(chatId);
+    if (!header) return null;
+    const live = this.services.conversation.getLiveTranscript(chatId);
+    const transcriptRevision = live
+      ? `${header.transcriptMeta.revision}:${live.position.epoch}:${String(live.position.revision)}`
+      : header.transcriptMeta.revision;
+    return getTranscriptSnapshotEtag(
+      transcriptRevision,
+      { config: header.config, state: header.state },
+      options,
+    );
   }
 
   async getChatSnapshot(

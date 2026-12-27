@@ -16,14 +16,19 @@ import type {
 import type { TranscriptEntriesPage } from "../persistence/transcripts/types";
 import type { LiveTranscriptState } from "./transcript-stream-projection";
 
+const liveToolCallRevisions = new WeakMap<ToolCallRecord, string>();
+let nextLiveToolCallRevision = 0;
+
 export function withLiveToolCallRevision(tool: ToolCallRecord): ToolCallRecord {
-  const { id, name, status, timestamp, completedAt, input, output, extras } = tool;
-  return {
-    ...tool,
-    detailRevision: createHash("sha256")
-      .update(JSON.stringify({ id, name, status, timestamp, completedAt, input, output, extras }))
-      .digest("hex"),
-  };
+  const existing = liveToolCallRevisions.get(tool);
+  if (existing !== undefined) {
+    return tool.detailRevision === existing ? tool : { ...tool, detailRevision: existing };
+  }
+  const detailRevision = `live:${String(++nextLiveToolCallRevision)}`;
+  liveToolCallRevisions.set(tool, detailRevision);
+  const revised: ToolCallRecord = { ...tool, detailRevision };
+  liveToolCallRevisions.set(revised, detailRevision);
+  return revised;
 }
 
 export function canServeLiveTranscriptWithoutStorageRead(
@@ -202,6 +207,7 @@ type TranscriptEntry =
       timestamp: string;
       sequence: number;
       tool: ToolCallRecord;
+      hasInput?: boolean;
       hasOutput?: boolean;
       hasImagePreview?: boolean;
     }
@@ -220,8 +226,8 @@ export function getTranscriptSnapshotEtag(
 ): string {
   const windowKey = window.full ? "full" : window.before ? "page" : window.since ? "range" : "latest";
   const stateRevision = createHash("sha256")
-    // Invalidate cached inline attachments even when stored history is unchanged.
-    .update(JSON.stringify({ snapshotState, window, representation: "attachment-references-v2" }) ?? "undefined")
+    // Invalidate cached inline attachments and pre-compaction tool summaries when representation changes.
+    .update(JSON.stringify({ snapshotState, window, representation: "tool-summary-v3" }) ?? "undefined")
     .digest("hex")
     .slice(0, 16);
   return `${transcriptRevision}:state-${stateRevision}:${windowKey}`;
@@ -264,6 +270,7 @@ function createTranscriptEntryFromStorage(
       timestamp: entry.timestamp,
       sequence: entry.sequence,
       tool: (entry.tool ?? entry.payload) as ToolCallRecord,
+      ...(entry.toolHasInput !== undefined ? { hasInput: entry.toolHasInput } : {}),
       ...(entry.toolHasOutput !== undefined ? { hasOutput: entry.toolHasOutput } : {}),
       ...(entry.toolHasImagePreview !== undefined ? { hasImagePreview: entry.toolHasImagePreview } : {}),
     };
@@ -302,6 +309,7 @@ export function createTranscriptFromStoragePage(
   const toolCalls = transcriptEntries
       .filter((entry): entry is Extract<TranscriptEntry, { kind: "tool" }> => entry.kind === "tool")
       .map((entry) => createToolCallSummary(entry.tool, {
+        hasInput: entry.hasInput,
         hasOutput: entry.hasOutput,
         hasImagePreview: entry.hasImagePreview,
       }));

@@ -68,6 +68,7 @@ export interface ChatTranscriptStorageEntry {
   payload: unknown;
   /** Normalized tool metadata/input; output and extras are omitted from snapshots. */
   tool?: ToolCallRecord;
+  toolHasInput?: boolean;
   toolHasOutput?: boolean;
   toolHasImagePreview?: boolean;
 }

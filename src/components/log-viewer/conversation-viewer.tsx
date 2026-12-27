@@ -1,8 +1,9 @@
-import { useCallback, useMemo, memo } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, memo } from "react";
 import { Button, useToast } from "@pablozaiden/webapp/web";
 import type { VoiceTranslationResponse } from "@/contracts/schemas";
 import type { TranscriptMessage } from "@/shared";
 import { VOICE_TRANSLATION_LANGUAGE_NAMES, type VoiceTranslationLanguage } from "@/shared";
+import { ChatReadingPositions } from "../../hooks/chat-state-context";
 import { useForegroundPresentation } from "../../hooks/useForegroundPresentation";
 import { apiRequest } from "../../lib/api-client";
 import { isAbortError } from "../../lib/request-lifecycle";
@@ -34,6 +35,9 @@ import { ConversationMinimap } from "./conversation-minimap";
 import "./conversation.css";
 
 const EMPTY_TRANSLATION_LANGUAGES: VoiceTranslationLanguage[] = [];
+const INITIAL_RENDERED_ENTRIES = 24;
+const EXPAND_RENDERED_ENTRIES_STEP = 28;
+const RENDER_ANCHOR_CONTEXT_ENTRIES = 6;
 
 export const ConversationViewer = memo(function ConversationViewer(props: ConversationViewerProps) {
   const presentation = useForegroundPresentation(props);
@@ -140,6 +144,55 @@ const ConversationPresentation = memo(function ConversationPresentation({
     () => annotateDisplayEntries(groupedEntries, localDayKey),
     [groupedEntries, localDayKey],
   );
+  const readingPositions = useContext(ChatReadingPositions);
+  const scrollKey = readingWindow?.chatId ?? id ?? "";
+  const [renderedTailCount, setRenderedTailCount] = useState(INITIAL_RENDERED_ENTRIES);
+  const previousEntriesStateRef = useRef<{ scrollKey: string; length: number }>({
+    scrollKey,
+    length: visibleEntries.length,
+  });
+
+  useEffect(() => {
+    const previous = previousEntriesStateRef.current;
+    if (previous.scrollKey !== scrollKey) {
+      previousEntriesStateRef.current = { scrollKey, length: visibleEntries.length };
+      setRenderedTailCount(INITIAL_RENDERED_ENTRIES);
+      return;
+    }
+    const delta = visibleEntries.length - previous.length;
+    previousEntriesStateRef.current = { scrollKey, length: visibleEntries.length };
+    if (delta > 0 && previous.length > 0) {
+      setRenderedTailCount((count) => count + delta);
+    }
+  }, [scrollKey, visibleEntries.length]);
+
+  const savedAnchorTailCount = useMemo(() => {
+    const chatId = readingWindow?.chatId;
+    if (!chatId || !readingPositions) {
+      return 0;
+    }
+    const saved = readingPositions.get(chatId);
+    if (!saved?.message) {
+      return 0;
+    }
+    const index = visibleEntries.findIndex(
+      (entry) => entry.type === "message" && entry.data.id === saved.message,
+    );
+    if (index < 0) {
+      return 0;
+    }
+    return visibleEntries.length - Math.max(0, index - RENDER_ANCHOR_CONTEXT_ENTRIES);
+  }, [readingPositions, readingWindow?.chatId, visibleEntries]);
+
+  const effectiveTailCount = Math.max(renderedTailCount, savedAnchorTailCount);
+  const renderStartIndex = Math.max(0, visibleEntries.length - effectiveTailCount);
+  const renderedEntries = useMemo(
+    () => (renderStartIndex > 0 ? visibleEntries.slice(renderStartIndex) : visibleEntries),
+    [renderStartIndex, visibleEntries],
+  );
+  const hasUnrenderedOlderEntries = renderStartIndex > 0;
+  const topSentinelRef = useRef<HTMLDivElement>(null);
+
   const isEmpty = groupedEntries.length === 0;
   const hasActiveWorkRow = hasActiveWorkEntry(visibleEntries);
   const shouldShowWorkingIndicator = hasActiveWork && !isEmpty && !hasActiveWorkRow;
@@ -150,13 +203,52 @@ const ConversationPresentation = memo(function ConversationPresentation({
     cancelPreservedScrollPosition,
     releaseBottomPin,
   } = useStickyBottomScroll([
-    visibleEntries,
+    renderedEntries,
     isActive,
     hasActiveWork,
     isEmpty,
     shouldShowWorkingIndicator,
     markdownEnabled,
   ], readingWindow);
+
+  useEffect(() => {
+    if (!hasUnrenderedOlderEntries || typeof IntersectionObserver === "undefined") {
+      return;
+    }
+    const root = containerRef.current;
+    const sentinel = topSentinelRef.current;
+    if (!root || !sentinel) {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) {
+          return;
+        }
+        preserveScrollPosition();
+        setRenderedTailCount((count) => Math.min(
+          visibleEntries.length,
+          Math.max(count, effectiveTailCount) + EXPAND_RENDERED_ENTRIES_STEP,
+        ));
+      },
+      { root, rootMargin: "800px 0px 0px 0px" },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [containerRef, effectiveTailCount, hasUnrenderedOlderEntries, preserveScrollPosition, visibleEntries.length]);
+
+  const ensureMessageVisible = useCallback((messageId: string): boolean => {
+    const index = visibleEntries.findIndex(
+      (entry) => entry.type === "message" && entry.data.id === messageId,
+    );
+    if (index < 0 || index >= renderStartIndex) {
+      return false;
+    }
+    const neededTailCount = visibleEntries.length - Math.max(0, index - RENDER_ANCHOR_CONTEXT_ENTRIES);
+    releaseBottomPin();
+    setRenderedTailCount((count) => Math.max(count, neededTailCount));
+    return true;
+  }, [releaseBottomPin, renderStartIndex, visibleEntries]);
 
   const handleLoadTranscript = useCallback(
     async (load: (() => Promise<void>) | undefined): Promise<void> => {
@@ -173,7 +265,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
     [cancelPreservedScrollPosition, preserveScrollPosition],
   );
 
-  const transcriptHistoryActions = hasOlderTranscript && (
+  const transcriptHistoryActions = !hasUnrenderedOlderEntries && hasOlderTranscript && (
     <div
       className="mb-5 flex flex-wrap items-center justify-center gap-2 border-b border-gray-200/70 pb-4 dark:border-white/10"
       data-testid="transcript-history-actions"
@@ -241,9 +333,22 @@ const ConversationPresentation = memo(function ConversationPresentation({
                 "No messages yet"
               )}
             </div>
-          ) : transcriptHistoryActions}
-          {visibleEntries.map(
-            (entry, index) => {
+          ) : (
+            <>
+              {hasUnrenderedOlderEntries && (
+                <div
+                  ref={topSentinelRef}
+                  aria-hidden="true"
+                  className="h-px w-full shrink-0"
+                  data-testid="transcript-render-sentinel"
+                />
+              )}
+              {transcriptHistoryActions}
+            </>
+          )}
+          {renderedEntries.map(
+            (entry, renderedIndex) => {
+              const index = renderStartIndex + renderedIndex;
               const spacingClass = getEntrySpacingClass(entry, visibleEntries[index - 1]);
               if (entry.type === "message") {
                 return renderMessage(entry.data, entry.showTimestamp, entry.showDate, spacingClass);
@@ -309,6 +414,8 @@ const ConversationPresentation = memo(function ConversationPresentation({
           containerRef={containerRef}
           contentRef={contentRef}
           onBeforeJump={releaseBottomPin}
+          onEnsureMessageVisible={ensureMessageVisible}
+          renderedCount={renderedEntries.length}
         />
       </div>
       {fileLinkContext && (

@@ -16,6 +16,11 @@
   padding-inline-end: max(0px, var(--thread-gutter-end) - var(--thread-scrollbar, 0px));
 }
 
+.clanky-thread-history > .group {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
+}
+
 .clanky-thread-history > [data-message-role="assistant"]:last-child {
   margin-bottom: 20px;
 }

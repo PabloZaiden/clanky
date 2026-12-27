@@ -70,12 +70,16 @@ export const ConversationMinimap = memo(function ConversationMinimap({
   containerRef,
   contentRef,
   onBeforeJump,
+  onEnsureMessageVisible,
+  renderedCount,
 }: {
   messages: TranscriptMessage[];
   localDayKey: number;
   containerRef: RefObject<HTMLDivElement | null>;
   contentRef: RefObject<HTMLDivElement | null>;
   onBeforeJump: () => void;
+  onEnsureMessageVisible?: (messageId: string) => boolean;
+  renderedCount?: number;
 }) {
   const turns = useMemo<MinimapTurn[]>(() => {
     const userMessages = messages
@@ -107,6 +111,7 @@ export const ConversationMinimap = memo(function ConversationMinimap({
   const touchScrubRef = useRef<TouchScrubState | null>(null);
   const scrubAutoScrollFrameRef = useRef(0);
   const suppressNextClickRef = useRef<{ turnId: string; until: number } | null>(null);
+  const pendingJumpRef = useRef<{ turnId: string; behavior: ScrollBehavior } | null>(null);
 
   const computeActiveTurn = useCallback((): void => {
     if (touchScrubRef.current) {
@@ -237,9 +242,14 @@ export const ConversationMinimap = memo(function ConversationMinimap({
       `[data-message-anchor="${CSS.escape(turnId)}"]`,
     );
     if (!anchor) {
+      if (onEnsureMessageVisible?.(turnId)) {
+        pendingJumpRef.current = { turnId, behavior };
+        setActiveTurnId(turnId);
+      }
       return;
     }
 
+    pendingJumpRef.current = null;
     onBeforeJump();
     setActiveTurnId(turnId);
 
@@ -253,7 +263,26 @@ export const ConversationMinimap = memo(function ConversationMinimap({
       top: targetScrollTop,
       behavior: behavior === "smooth" && prefersReducedMotion ? "auto" : behavior,
     });
-  }, [containerRef, onBeforeJump]);
+  }, [containerRef, onBeforeJump, onEnsureMessageVisible]);
+
+  useEffect(() => {
+    const pending = pendingJumpRef.current;
+    if (!pending) {
+      return;
+    }
+    const container = containerRef.current;
+    if (!container) {
+      return;
+    }
+    const anchor = container.querySelector<HTMLElement>(
+      `[data-message-anchor="${CSS.escape(pending.turnId)}"]`,
+    );
+    if (!anchor) {
+      return;
+    }
+    pendingJumpRef.current = null;
+    scrollToTurn(pending.turnId, pending.behavior);
+  }, [containerRef, renderedCount, scrollToTurn]);
 
   const showTooltipForTick = useCallback((turn: MinimapTurn, element: HTMLButtonElement) => {
     const rail = railRef.current;
