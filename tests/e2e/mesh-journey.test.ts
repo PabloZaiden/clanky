@@ -283,6 +283,7 @@ test.concurrent("users enroll a worker, iterate on a plan and implement it in on
       body: {
         name: "Implement a project change",
         workspaceId: workspace.body.id,
+        automationContext: { folder: "exhibition-reminder" },
         model: { providerID: connected.providerID, modelID: connected.modelID, variant: "" },
         baseBranch, useWorktree: true, startWithPlan: true,
       },
@@ -326,6 +327,10 @@ test.concurrent("users enroll a worker, iterate on a plan and implement it in on
       (state) => state.harness?.questions?.some((question) => question.status === "pending") === true,
     );
     const question = waiting.state.harness!.questions!.find((question) => question.status === "pending")!;
+    const updated = await meshJsonRequest(controller, `/api/workspaces/${workspace.body.id}`, {
+      method: "PUT", body: { agentInstructions: "Updated exhibition instructions" },
+    });
+    expect(updated.status, updated.request).toBe(200);
     await restartMeshNode(controller);
     await waitForChat(controller, chatPath, "remote conversation reattachment after controller restart",
       (state) => state.status === "waiting" && state.connectionStatus === "connected",
@@ -389,6 +394,11 @@ test.concurrent("users enroll a worker, iterate on a plan and implement it in on
     expect(await readGitBranchFile(git, repository.body.branch, "e2e-committed-change.txt"))
       .toBe("committed implementation");
     expect((await document("status-file")).content).toContain("Implementation complete");
+    await send("[agent-instructions-check]");
+    const resumed = await meshJsonRequest<ChatSnapshot>(controller, `${chatPath}/snapshot?full=1`);
+    const report = resumed.body.transcript.messages.findLast(message => message.role === "assistant")?.content;
+    expect(report).toContain("Updated exhibition instructions");
+    expect(report).toContain("exhibition-reminder");
     expect(await gitStatus(git)).toBe("");
   } catch (error) {
     failure = error;
