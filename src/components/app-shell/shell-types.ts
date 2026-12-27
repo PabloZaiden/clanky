@@ -376,14 +376,28 @@ export function getWorkItemLastInteractionAt(item: Chat): string {
     : lastUserMessageAt;
 }
 
+export function isCreatedAfter(
+  candidate: { createdAt: string; id: string },
+  baseline: { createdAt: string; id: string },
+): boolean {
+  return candidate.createdAt > baseline.createdAt
+    || (candidate.createdAt === baseline.createdAt && candidate.id > baseline.id);
+}
+
 export function getMostRecentChat(
   chats: readonly Chat[],
   matches: (chat: Chat) => boolean,
 ): Chat | undefined {
   let latest: Chat | undefined;
   for (const chat of chats) {
-    if (chat.config.deletedAt || !isStandaloneChat(chat) || !matches(chat)) continue;
-    if (!latest || getWorkItemLastInteractionAt(chat) > getWorkItemLastInteractionAt(latest)) {
+    if (
+      chat.config.deletedAt
+      || !isStandaloneChat(chat)
+      || !chat.config.model?.providerID
+      || !chat.config.model?.modelID
+      || !matches(chat)
+    ) continue;
+    if (!latest || isCreatedAfter(chat.config, latest.config)) {
       latest = chat;
     }
   }
