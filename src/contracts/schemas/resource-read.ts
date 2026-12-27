@@ -45,6 +45,23 @@ export const ResourcePageSchema = z.object({
   context: z.record(z.string(), z.unknown()).optional(),
 });
 
+export const CompactItemSchema = z.object({
+  id: z.string().optional(), name: z.string().optional(), status: z.string().optional(),
+  code: z.literal("read_item_requires_details").optional(),
+  details: z.object({ section: z.string(), item: z.string() }).optional(),
+});
+export const CompactChatSchema = CompactItemSchema.extend({
+  workspaceId: z.string().nullable().optional(), parentChatId: z.string().optional(),
+  needsInput: z.boolean().optional(), stateUnavailable: z.boolean().optional(),
+  lastActivityAt: z.string().optional(), pendingQuestions: z.number().optional(), pendingPermissions: z.number().optional(),
+});
+export const CompactChatPageSchema = ResourcePageSchema.extend({
+  items: z.array(CompactChatSchema.extend({
+    path: z.array(z.union([z.string(), z.number()])).optional(), value: z.unknown().optional(),
+    offset: z.number().optional(), complete: z.boolean().optional(),
+  })),
+});
+
 export type ResourceReadOptions = z.infer<typeof ConversationReadOptionsSchema>
   & Partial<Omit<z.infer<typeof WorkCollectionReadOptionsSchema>, "view">>;
 
@@ -61,13 +78,8 @@ export interface ContentPart {
   complete: boolean;
 }
 
-export interface ConversationMessage {
-  id: string;
-  role: "user" | "assistant";
-  timestamp: string;
-  content: string;
-  offset: number;
-  complete: boolean;
-  delivery?: string;
-  attachments?: number;
-}
+export const ConversationMessageSchema = z.object({
+  id: z.string(), role: z.enum(["user", "assistant"]), timestamp: z.string(), content: z.string(),
+  offset: z.number(), complete: z.boolean(), delivery: z.string().optional(), attachments: z.number().optional(),
+});
+export type ConversationMessage = z.infer<typeof ConversationMessageSchema>;

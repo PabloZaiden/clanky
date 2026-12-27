@@ -32,7 +32,7 @@ export const ModelConfigSchema = z.object({
 export const RecentWorkspaceChatModelSchema = z.object({
   chatId: z.string().min(1),
   model: ModelConfigSchema,
-  lastInteractionAt: z.string().min(1),
+  createdAt: z.string().min(1),
 });
 
 export const RecentWorkspaceModelResponseSchema = z.object({

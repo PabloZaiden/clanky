@@ -208,9 +208,10 @@ export function useShellActions({
   }, [toast, updateChat]);
 
   const toggleAutomationPrivate = useCallback(async (automation: Automation): Promise<void> => {
-    const updated = await automations.updateAutomation(automation.config.id, { isPrivate: !automation.config.isPrivate });
-    if (!updated) {
-      toast.error(automation.config.isPrivate ? "Failed to unmark automation as private" : "Failed to mark automation as private");
+    try {
+      await automations.updateAutomation(automation.config.id, { isPrivate: !automation.config.isPrivate });
+    } catch (error) {
+      toast.error(String(error));
     }
   }, [automations, toast]);
 

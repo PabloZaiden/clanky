@@ -7,7 +7,7 @@ import { findRouteCatalogEntry, resolveRouteOperation, type RouteCatalogEntry, t
 import { type HttpMethod } from "@pablozaiden/webapp/server";
 import {
   CLANKY_CONTROL_SCOPE, CLANKY_CONTROL_GENERAL_SCOPE,
-  controlWorkspaceScope, type ManagedContextIdentity,
+  controlWorkspaceScope,
 } from "@/shared/context-api-key";
 import { executionHostBindingsEqual, type ExecutionHostBinding } from "@/shared/execution-host";
 import { readReferenceField, isReadRecord } from "@/shared/record";
@@ -16,9 +16,11 @@ import { DomainError } from "../domain/domain-error";
 import { getWorkspace } from "../persistence/workspaces";
 import { getWorkerRegistration } from "../persistence/mesh";
 import { managedContextIdentityResolver } from "./managed-context-identity";
+import type { ExecutionControlIdentity } from "./control-tool-transport";
+import { automationResultTool } from "./automation-result";
 import { collaborationService } from "./collaboration-service";
 import { requireBoundWorkspaceResource } from "./workspace-operation-authority";
-import type { OperationAuthority, OperationRequest, OperationResult, PreparedOperation } from "./clanky-operation-service";
+import { executionAutomationFor, type OperationAuthority, type OperationRequest, type OperationResult, type PreparedOperation } from "./clanky-operation-service";
 import type { ExecuteOperationInput } from "@/contracts/schemas/control";
 import { prepareControlOperationFiles } from "./control-operation-files";
 import { getExecutionHostByRef } from "../persistence/execution-hosts";
@@ -31,7 +33,8 @@ export interface ControlGrant {
   readonly user: CurrentUser;
   readonly general: boolean;
   readonly workspaceId?: string;
-  readonly managedContext?: ManagedContextIdentity;
+  readonly managedContext?: ExecutionControlIdentity;
+  readonly automationResult?: ReturnType<typeof automationResultTool>;
   readonly executionHostBinding?: ExecutionHostBinding;
   readonly htmlArtifacts?: 1;
 }
@@ -86,11 +89,11 @@ export async function resolveControlGrant(input: {
 }
 
 export async function resolveExecutionControlGrant(
-  identity: ManagedContextIdentity, admitted?: ControlGrant,
+  identity: ExecutionControlIdentity, admitted?: ControlGrant,
 ): Promise<ControlGrant> {
   const user = requireCurrentUser();
   if (identity.userId !== user.id || identity.contextType === "terminal_session"
-    || !await managedContextIdentityResolver.isActive(identity)) {
+    || !await managedContextIdentityResolver.isActive(identity, identity.automationChatId)) {
     throw new DomainError("control_context_unavailable", "The originating control execution is no longer available.");
   }
   const workspace = await getWorkspace(identity.workspaceId);
@@ -103,15 +106,21 @@ export async function resolveExecutionControlGrant(
   const host = workspace.executionHostBinding.host;
   const htmlArtifacts = host.kind === "local"
     || ((await getExecutionHostByRef(user.id, host))?.runtime.capabilities["htmlArtifacts"] ?? 0) >= 1;
+  const automationResult = automationResultTool(identity);
+  if (admitted && admitted.automationResult !== automationResult) {
+    throw new DomainError("control_context_unavailable", "The automation result binding has changed.");
+  }
   // A transport reconnect must not replace domain ownership or broaden its ceiling.
   const id = admitted?.id ?? `execution:${JSON.stringify([
     identity.userId, identity.workspaceId, identity.contextType, identity.contextId,
+    ...(identity.automationChatId ? [identity.automationChatId] : []),
     general, user.isAdmin, user.isOwner,
     workspace.executionHostBinding.targetKey, workspace.executionHostBinding.revision,
   ])}`;
   return Object.freeze({
     id, user: Object.freeze({ ...user }), general,
     workspaceId: identity.workspaceId, managedContext: Object.freeze({ ...identity }),
+    ...(automationResult ? { automationResult } : {}),
     ...(htmlArtifacts ? { htmlArtifacts: 1 as const } : {}),
     executionHostBinding: Object.freeze({
       ...workspace.executionHostBinding, host: Object.freeze({ ...workspace.executionHostBinding.host }),
@@ -152,12 +161,8 @@ export class ControlOperationAuthority implements OperationAuthority {
   }
 
   automationFor = (entry: RouteCatalogEntry, method: HttpMethod): EffectiveRouteAutomationMetadata => {
-    const automation = resolveRouteOperation(entry, method).automation;
-    if (!this.executionAccess) return { ...automation, execution: undefined };
-    if (automation.execution?.policy === "excluded") return { ...automation, execution: undefined };
-    return automation.execution
-      ? { ...automation, policy: automation.execution.policy, execution: automation.execution }
-      : { ...automation, execution: undefined };
+    if (this.executionAccess) return executionAutomationFor(entry, method);
+    return { ...resolveRouteOperation(entry, method).automation, execution: undefined };
   };
 
   async prepareFiles(input: ExecuteOperationInput, automation: EffectiveRouteAutomationMetadata, signal: AbortSignal) {
@@ -182,6 +187,10 @@ export class ControlOperationAuthority implements OperationAuthority {
     if (delegation && delegation.action === "workspace-presentation") {
       return delegation.resource === "workspace"
         && this.options.grant.managedContext?.contextType === "chat"
+        && this.current.managedContext?.contextType === "chat";
+    }
+    if (delegation && (delegation.resource === "automation" || delegation.resource === "automation-run")) {
+      return delegation.action === "work" && this.options.grant.managedContext?.contextType === "chat"
         && this.current.managedContext?.contextType === "chat";
     }
     return !!delegation && WORKSPACE_RESOURCES.has(delegation.resource)

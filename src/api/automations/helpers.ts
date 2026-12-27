@@ -1,53 +1,38 @@
-import type { ModelConfig } from "@/shared/model";
 import { createLogger } from "@pablozaiden/webapp/server";
-import { isModelEnabled } from "../../core/model-discovery";
-import { domainErrorResponse, errorResponse, requireWorkspace } from "../helpers";
+import { z } from "zod";
+import { OmittedReceiptSchema } from "@/contracts/schemas/control";
+import { domainErrorResponse } from "../helpers";
+import { parseAndValidate } from "../validation";
 
 const log = createLogger("api:automations");
 
-export function automationWriteErrorResponse(
-  error: unknown,
-  target: { workspaceId: string } | { automationId: string },
-  failure: { error: string; message: string; rejected: string },
-): Response {
-  const response = domainErrorResponse(error, {
-    policy: "automations",
-    fallback: { error: failure.error, message: failure.message, status: 500 },
-  });
-  const fields = { ...target, error: String(error) };
-  if (response.status >= 500) {
-    log.error(failure.message, fields);
-  } else {
-    log.warn(failure.rejected, fields);
+export const authenticated = { auth: "user", sameOrigin: "mutations" } as const;
+export const read = { policy: "read" } as const;
+export const start = {
+  policy: "confirm", reason: "Runs workspace code or prompts with real effects.", completion: "admission",
+  receiptSchema: z.union([
+    z.object({ id: z.string(), automationId: z.string(), status: z.string() }),
+    OmittedReceiptSchema,
+  ]),
+} as const;
+
+export async function respond(task: () => Promise<unknown>, status = 200): Promise<Response> {
+  try {
+    const result = await task();
+    return result instanceof Response ? result : Response.json(result, { status });
+  } catch (error) {
+    const response = domainErrorResponse(error, {
+      policy: "automations",
+      fallback: { error: "automation_operation_failed", message: "Automation operation failed", status: 500 },
+    });
+    if (response.status >= 500) log.error("Automation operation failed", { error: String(error) });
+    return response;
   }
-  return response;
 }
 
-/**
- * Validate that a workspace exists and exposes the requested model.
- *
- * The route modules own request parsing and response decisions; this helper
- * only centralizes the repeated workspace/model boundary check.
- */
-export async function validateAutomationModel(
-  workspaceId: string,
-  model: ModelConfig,
-): Promise<Response | null> {
-  const workspace = await requireWorkspace(workspaceId);
-  if (workspace instanceof Response) {
-    return workspace;
-  }
-
-  const modelValidation = await isModelEnabled(
-    workspace.id,
-    model.providerID,
-    model.modelID,
-  );
-  if (!modelValidation.enabled) {
-    return errorResponse(
-      modelValidation.errorCode ?? "model_not_enabled",
-      modelValidation.error ?? "The selected model is not available",
-    );
-  }
-  return null;
+export function withBody<T>(req: Request, schema: z.ZodType<T>, action: (data: T) => Promise<unknown>, status = 200) {
+  return respond(async () => {
+    const parsed = await parseAndValidate(schema, req, { allowEmptyBody: true });
+    return parsed.success ? action(parsed.data) : parsed.response;
+  }, status);
 }

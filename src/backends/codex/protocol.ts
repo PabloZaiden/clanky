@@ -67,6 +67,7 @@ export interface CodexLoginCompletedNotification {
 
 export interface CodexMethods {
   "initialize": [P.InitializeParams, P.InitializeResponse];
+  "skills/extraRoots/set": [{ extraRoots: string[] }, Record<string, never>];
   "account/read": [{ refreshToken?: boolean }, CodexAccountReadResponse];
   "account/login/start": [CodexLoginStartParams, CodexLoginStartResponse];
   "account/login/cancel": [{ loginId: string }, { status?: string }];

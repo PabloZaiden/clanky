@@ -53,8 +53,14 @@ export class AutomationRunStreamPersistence {
     return this.transcript.version.change;
   }
 
+  async checkpoint(run: AutomationRun): Promise<void> {
+    this.run = { ...run, ...this.transcript.state, trace: structuredClone(run.trace) };
+    this.persistenceQueue.markOperationalPersistenceDirty();
+    await this.persist();
+  }
+
   handleChatEvent(event: ChatEvent): void {
-    let shouldCheckpoint = false;
+    let shouldCheckpoint: boolean;
     switch (event.type) {
       case "chat.updated":
         this.run = {

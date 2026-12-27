@@ -7,7 +7,6 @@ import {
   type WebAppRoute,
 } from "@pablozaiden/webapp/web";
 import type { AutomationHistory } from "../../hooks/useAutomations";
-import type { ShellDialogComposition } from "./shell-dialog-composition";
 import {
   getChatCodeExplorerRootDirectory,
 } from "./code-explorer-targets";
@@ -20,14 +19,14 @@ import {
   sidebarActionItems,
   sidebarNodeMatchesRoute,
 } from "./shell-sidebar-utils";
-import { newAutomationSidebarAction } from "./shell-sidebar-workspace";
 import type {
   Automation,
   Chat,
   ExecutionHostDescriptor,
   Workspace,
 } from "@/shared";
-import { Badge, formatStatusLabel, getAutomationStatusBadgeVariant, StateText, StatusBadge, WorkspaceIconMark } from "../common";
+import { Badge, getAutomationStatusBadgeVariant, StateText, StatusBadge, WorkspaceIconMark } from "../common";
+import { automationStatusLabel } from "./shell-sidebar-automation";
 
 export interface HeaderModel {
   title?: string;
@@ -55,7 +54,6 @@ interface UseShellHeaderOptions {
   automationRuns: AutomationHistory["runs"];
   terminalSessions: import("@/shared").TerminalSession[];
   workspaces: Workspace[];
-  editingAutomationId: ShellDialogComposition["editingAutomationId"];
   navigateWithinShell: (route: WebAppRoute) => void;
 }
 
@@ -235,7 +233,6 @@ export function useShellHeader({
   automationRuns,
   terminalSessions,
   workspaces,
-  editingAutomationId,
   navigateWithinShell,
 }: UseShellHeaderOptions) {
   const headerOwnerRoute = useMemo(() => {
@@ -329,20 +326,12 @@ export function useShellHeader({
           return { title: "Automation not found" };
         }
         const automation = selectedAutomation;
-        const automationWorkspace = automation
-          ? workspaces.find((workspace) => workspace.id === automation.config.workspaceId)
-          : undefined;
-        return editingAutomationId && editingAutomationId === automationId
-          && !isWorkspaceReadOnly(automationWorkspace)
-          ? { title: `Edit automation ${automation?.config.name ?? nodeModel?.title ?? ""}`.trim(), scopeSubtitle }
-          : automation
+        return automation
             ? {
                 title: automation.config.name,
                 scopeSubtitle,
-                detailSubtitle: automationWorkspace?.directory,
-                badge: formatStatusLabel(automation.state.status),
+                badge: automationStatusLabel(automation),
                 badgeVariant: getAutomationStatusBadgeVariant(automation.state.status),
-                detailSubtitleMobileHidden: true,
               }
             : nodeModel ?? { title: "Automation" };
       }
@@ -354,16 +343,8 @@ export function useShellHeader({
           detailSubtitle: automationRun ? `Run · ${automationRun.status}` : "Automation run",
         };
       }
-      case "automations": {
-        const workspaceId = getRouteString(route, "workspaceId");
-        const workspace = workspaceId ? workspaces.find((item) => item.id === workspaceId) : null;
-        return {
-          title: workspace ? `Automations in ${getWorkspaceDisplayName(workspace)}` : "Automations",
-          scopeSubtitle,
-          detailSubtitle: workspace?.directory,
-          detailSubtitleMobileHidden: true,
-        };
-      }
+      case "automations":
+        return { title: "Automations", scopeSubtitle };
       case "code-explorer": {
         const contentType = getRouteString(route, "contentType");
         const startDirectory = getRouteString(route, "startDirectory")?.trim();
@@ -397,12 +378,6 @@ export function useShellHeader({
             scopeSubtitle,
           };
         }
-        if (composeKind === "automation") {
-          return {
-            title: "New Automation",
-            scopeSubtitle,
-          };
-        }
         if (composeKind === "workspace") {
           return { title: "Create a workspace" };
         }
@@ -423,7 +398,6 @@ export function useShellHeader({
     composeKind,
     composeExecutionHost,
     composeWorkspace,
-    editingAutomationId,
     headerNode,
     route,
     selectedAutomation,
@@ -442,19 +416,21 @@ export function useShellHeader({
     return entityActions;
   }, [headerNode, route]);
   const directHeaderActions = useMemo<HeaderPrimaryAction[] | undefined>(() => {
-    if (headerNode && sidebarNodeMatchesRoute(headerNode, route)) {
-      const primary = getSidebarNodePrimaryAction(headerNode, editingAutomationId);
+    if (route.view === "automation" && (route["branch"] || route["contextChatId"])) return undefined;
+    if (route.view !== "automations" && headerNode && sidebarNodeMatchesRoute(headerNode, route)) {
+      const primary = getSidebarNodePrimaryAction(headerNode);
       return primary ? [primary] : undefined;
     }
 
     if (route.view === "automations") {
       const workspaceId = getRouteString(route, "workspaceId");
-      const canCreate = workspaces.some((workspace) =>
-        !isWorkspaceReadOnly(workspace) && (!workspaceId || workspace.id === workspaceId));
-      if (canCreate) return sidebarActionItems([newAutomationSidebarAction(navigateWithinShell, workspaceId)]);
+      if (workspaceId && workspaces.some(workspace => workspace.id === workspaceId && !isWorkspaceReadOnly(workspace))) {
+        return sidebarActionItems([{ id: "new-chat", label: "New Chat", systemImage: "plus.bubble",
+          onClick: () => navigateWithinShell({ view: "compose", kind: "chat", scopeId: workspaceId }) }]);
+      }
     }
     return undefined;
-  }, [editingAutomationId, headerNode, navigateWithinShell, route, workspaces]);
+  }, [headerNode, navigateWithinShell, route, workspaces]);
 
   return {
     headerOwnerRoute,

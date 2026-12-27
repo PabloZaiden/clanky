@@ -13,6 +13,7 @@ import type { Database } from "bun:sqlite";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { isIntrospectableTableName } from "../schema-inventory";
 import { chatRetentionSchema } from "../chat-retention-schema";
+import { automationWorkflowSchema } from "../automations/schema";
 import { repairConsolidatedSchema } from "./consolidated-schema-repair";
 import { getMessageAttachmentKind } from "@/shared/message-attachments";
 import { isPersistedMessage } from "../transcripts/codec";
@@ -1213,6 +1214,15 @@ export const migrations: Migration[] = [
         .map((row) => row.name);
       if (!columns.includes("last_status_changed_at")) {
         db.run("ALTER TABLE retained_chats ADD COLUMN last_status_changed_at TEXT");
+      }
+    },
+  },
+  {
+    version: 125,
+    name: "file_backed_automations",
+    up(db) {
+      for (const statement of automationWorkflowSchema("sqlite", (table) => getTableColumns(db, table))) {
+        db.run(statement);
       }
     },
   },

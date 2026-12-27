@@ -1,0 +1,136 @@
+---
+name: clanky-automations
+description: Create, edit, validate, run, monitor or debug Clanky automations in a workspace. Use for prompts, Node TypeScript, schedules, manual inputs, parallel workflows, structured results and partial retries.
+---
+
+# Workspace automations
+
+Use the Clanky skill for tool discovery and permissions. Read the current
+chat with `clanky_read_chat` for its ID and optional `automationContext`
+(folder or run and step). Inspect the existing workspace before editing.
+Use the authorized operation catalog, not a local Clanky checkout or CLI.
+
+## Write a package
+
+Use `.clanky/automations/<folder>/automation.json` in the current checkout.
+See [the manifest schema](references/manifest.schema.json) and
+[complete examples](references/examples.json). Each example maps relative
+filenames to file contents. Serialize the manifest as JSON. `workflowInputs`
+is sample run data, not part of the package. Generate `automation.d.ts` for
+the code examples as described below.
+
+- Give the automation a stable `id`, display `name` and exactly one of
+  `prompt`, `promptFile`, `module` or `steps`. Keep referenced files in the
+  package. Never store secrets in files, prompts or results.
+- Each step needs a unique `id` and one prompt, prompt file or module.
+  IDs start with a letter and use letters, digits, underscores or hyphens.
+  Step IDs `input` and `item` are reserved.
+- Use Node 24 TypeScript with explicit import extensions and a default
+  export `run(ctx, input)` returning JSON. Use `ctx.signal`, `ctx.stepKey`,
+  `ctx.run.scheduledFor` and `ctx.clanky.call(name, input)` as needed.
+- `input` and `output` accept inline JSON Schemas or relative schema files.
+  Inputs and agent results must be objects. Declare producer outputs before
+  consuming them. A typed agent must call `return_result` with the object
+  and finish successfully. Transcript text is not a result.
+- Map `in` fields to paths like `$input.title` or `$copy.caption`.
+  Bindings add dependencies. Use `dependsOn` for ordering without data.
+  Independent steps can overlap. Without `in`, steps get the request or item.
+- `each` takes an array of objects and a unique string or numeric key field.
+  Bind `$item.field` inside it. Downstream `$stepId` is the array of results
+  in input order. Combine outputs by binding multiple fields in one consumer.
+- Declare sibling names in `repositories` for multi-repo workspaces.
+  Schedules need a local start, IANA timezone, interval and required inputs.
+  Only default-branch or workspace-directory files feed schedules, subject
+  to workspace opt-in and local pauses. Git merge is not a separate publish.
+
+## Type a code step
+
+Use the workspace validation operation with the same chat or branch and
+folder. Set query `types=steps`. Save the returned `typescript` text and
+append [the worker SDK](references/context.d.ts) to make `automation.d.ts`
+beside the module. Copy the SDK file directly; do not transcribe the catalog.
+If the worker and controller differ, use `types=all` instead and assemble
+the complete `typescript` value from its content parts by offset, following
+`nextCursor`. Validation itself writes nothing. Refresh after schema, binding
+or Clanky changes and read the new source revision after editing files.
+
+```ts
+import type { AutomationContext, AutomationSteps } from "./automation.d.ts";
+
+export default async function run(ctx: AutomationContext, input: AutomationSteps["proof"]["input"]) {
+  const chats = await ctx.clanky.listChats({ limit: 5 });
+  if (!("items" in chats)) throw new Error(chats.completion);
+  return { credit: input.credit, chatNames: chats.items.map(chat => chat.name ?? null) };
+}
+```
+
+`listChats` is generated from `clanky_list_chats`; the equivalent raw call is
+`ctx.clanky.call("clanky_list_chats", { limit: 5 })`. Catalog operations have
+generated resource methods. For example `ctx.clanky.chats.list({ query: { limit: 5 } })`
+returns an operation receipt; check `ok` before reading `data.items`.
+Equivalently use `ctx.clanky.execute("GET /api/chats", { query: { limit: 5 } })`.
+Use objects, not `bodyJson` or name/value arrays. To start another automation
+with general access, use `ctx.clanky.automations.run({ parameters: { id }, body: { inputs, requestKey }, confirmationDescription })`.
+A pending confirmation is not execution. On `admission`, inspect the run by ID; do
+not report completion. Narrow `unknown` data before using it. Never assume
+an operation is authorized just because its declaration exists.
+
+## Outputs and external actions
+
+Clanky runs steps according to their dependencies and records their results.
+The Ticket alert example returns `{ "alert": true }` above 80 sales. That
+value is data for the trace or another step, not a notification. Sending a
+message, writing a file or updating another service requires an explicit
+action by the automation.
+
+If the user asks to be notified above 80 sales, choose one sender:
+
+- **Agent:** include the condition and action in the prompt, for example:
+  "If more than 80 tickets have sold, call `clanky_send_notification` with the
+  sales count." No code step is required.
+- **Code:** check the condition in TypeScript and call
+  `await ctx.clanky.sendNotification({ title, shortDescription, markdownContent })`.
+  Check `ok` and `completion` before reporting success. Follow the `clanky`
+  skill's notification rules in either case.
+
+For a hybrid workflow, an agent can return structured findings and a
+separate code step can decide whether to act. This lets you inspect or
+test the analysis independently of the action.
+
+## Validate and test before merging
+
+1. Read workspace automation context by `chatId` for uncommitted worktree
+   files or `branch` (full Git ref) for a commit. Include `repository` for
+   a group's branch. Keep the same selection and folder for validation,
+   planning and execution. Use `source.revision` as `expectedRevision`.
+2. Validate the package and module syntax. Validation does not execute
+   modules or type-check the project. Use the returned TypeScript declarations.
+3. Manual execution can have real effects, even in a worktree. For a
+   simulation, define an input such as `dryRun` and make every affected
+   step honor it. Clanky does not interpret that field.
+4. Supply `inputs` and a unique `requestKey`. Inspect run status and trace
+   by ID after admission.
+   Check actual inputs, outputs, errors and managed chats by step and key.
+
+## Recover a run
+
+After fixing the files, plan with `restart: {runId, step}` from the same
+automation. Select a single key such as `translate:it` when appropriate.
+Inspect `reuse`, `execute`, `changed` and `unavailable`. Start earlier for
+missing results. Review changed results with the user before adding approved
+keys to `restart.reuseChanged`.
+
+Reuse restores JSON without running that step again. It does not restore
+files or undo external actions. Any step in `execute` can repeat its effects.
+The automation owns idempotency and deduplication: a `requestKey` identifies
+a run request, not a notification or other action across runs. Check the
+receiving service before repeating an action whose outcome is uncertain.
+
+For chat or branch runs, stage new attachments under the workspace's
+`automations/attachments/upload` path, even before the first run. To keep
+original inputs, pass the `attachments` from that run's trace. These are
+not files produced by previous steps.
+
+Run with the same selection, inputs, attachments and restart, including
+`planToken`. Review stale plans again. Never retry an uncertain mutation.
+Compare the new trace against the original by step and item key.

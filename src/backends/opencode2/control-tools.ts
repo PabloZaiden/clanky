@@ -6,6 +6,7 @@ import type { OpenCodeClient } from "@opencode/client";
 import { createLogger, resolveAppDataDir } from "@pablozaiden/webapp/server";
 import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { harnessSkills } from "../../core/harness-skills";
 import { z } from "zod";
 import type { ClankyControlContext } from "@/shared/clanky-control";
 import type { HarnessConversationBinding } from "@/shared/harness-control";
@@ -24,6 +25,7 @@ const InvocationSchema = SessionInputSchema.extend({
   input: z.unknown(),
 }).strict();
 const ConfigSchema = z.object({
+  skills: z.array(z.string()).optional(),
   plugins: z.array(z.union([
     z.string(),
     z.object({ package: z.string(), options: z.record(z.string(), z.unknown()).optional() }),
@@ -56,8 +58,12 @@ export class OpenCodeControlTools {
   ) {}
 
   async open(environment: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<NodeJS.ProcessEnv> {
+    const [definitions, skills] = await Promise.all([
+      this.control ? this.getToolService().listTools({ signal }) : [],
+      this.control ? harnessSkills() : undefined,
+    ]);
     this.definitions = [
-      ...(this.control ? await this.getToolService().listTools({ signal }) : []),
+      ...definitions,
       secretToolDefinition,
       listSecretsToolDefinition,
     ];
@@ -126,6 +132,7 @@ export class OpenCodeControlTools {
         ...environment,
         OPENCODE_CONFIG_CONTENT: JSON.stringify({
           ...config,
+          ...(skills ? { skills: [...(config.skills ?? []), skills.directory] } : {}),
           plugins: [...(config.plugins ?? []), this.pluginDirectory],
           ...(this.mcpServers.length > 0 ? { mcp: { ...existingMcp, ...workspaceMcpEntries } } : {}),
         }),

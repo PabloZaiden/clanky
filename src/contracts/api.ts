@@ -71,6 +71,7 @@ export interface AppConfig {
  * Branch information returned by the git API.
  */
 export interface BranchInfo {
+  ref?: string;
   /** Branch or remote-tracking ref name (e.g., "main", "feature/auth", "origin/feature/auth") */
   name: string;
   /** Whether this is the currently checked out local branch */

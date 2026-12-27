@@ -2,7 +2,7 @@ import type { Server } from "bun";
 import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { CLANKY_WEB_OPTIONS } from "./web-client-options";
-import { createClankyPlatformServer, defineRoutes, getRequestOriginInfo, log, type WebAppServer, type WebAppWebSocketData } from "@/platform/server";
+import { createClankyPlatformServer, createRouteCatalog, defineRoutes, getRequestOriginInfo, log, type WebAppServer, type WebAppWebSocketData } from "@/platform/server";
 import { resolveRuntimeConfig } from "./platform/server/runtime-config";
 import { apiRoutes } from "./api";
 import { frontendRoutes } from "./api/frontend";
@@ -13,6 +13,8 @@ import {
 import { websocketHandlers } from "./api/websocket";
 import { closeDatabase, getAccountStore, initializeDatabase } from "./persistence/database";
 import { harnessSecretFiles } from "./core/harness-secret-files";
+import { closeHarnessSkills } from "./core/harness-skills";
+import { configureAutomationSdk } from "./core/automation-sdk";
 import { agentNotificationService } from "./core/agent-notification-service";
 import {
   ensureLocalMeshNodeIdentity,
@@ -828,6 +830,7 @@ export async function getWebAppServer(
         await cleanup(() => meshTerminalGateway.closeAll());
         await cleanup(() => meshTcpTunnelGateway.closeAll());
         await cleanup(() => meshHarnessGateway.closeAll());
+        await cleanup(closeHarnessSkills);
         await cleanup(() => harnessSecretFiles.close());
         if (errors.length > 0) throw new AggregateError(errors, "Clanky shutdown cleanup failed.");
       },
@@ -852,9 +855,10 @@ export async function getWebAppServer(
     publicBaseUrl: app.config.publicBaseUrl,
     localBaseUrl: getLocalManagedCredentialBaseUrl(app.config.host, app.config.port),
   });
+  const appServer = app;
+  configureAutomationSdk(() => meshWorker ? createRouteCatalog(routes) : appServer.routeCatalog);
   controlServer?.configure(app);
   if (!meshWorker) {
-    const appServer = app;
     configureWorkspaceClientGateway(appServer);
     workspaceClientSockets.configure(appServer.realtime);
     workspaceRealtimeSources.configure(appServer.realtime, apiRoutes);

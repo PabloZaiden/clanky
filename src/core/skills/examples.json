@@ -1,0 +1,31 @@
+{
+  "prompt": {
+    "automation.json": { "id": "briefing", "name": "Tour briefing", "prompt": "Summarize the first tour in events.txt." }
+  },
+  "code": {
+    "automation.json": {
+      "id": "tickets", "name": "Ticket alert", "module": "./tickets.ts",
+      "input": { "type": "object", "required": ["sold"], "properties": { "sold": { "type": "integer", "minimum": 0 } } }
+    },
+    "tickets.ts": "import type { AutomationContext, AutomationInput } from './automation.d.ts';\nexport default function run(_ctx: AutomationContext, input: AutomationInput) { return { alert: input.sold > 80 }; }"
+  },
+  "workflow": {
+    "automation.json": {
+      "id": "exhibition", "name": "Exhibition proof",
+      "input": { "type": "object", "required": ["locales"], "properties": {
+        "locales": { "type": "array", "items": { "type": "object", "required": ["locale"], "properties": { "locale": { "type": "string" } } } }
+      } },
+      "steps": [
+        { "id": "rights", "name": "Credits", "module": "./rights.ts",
+          "output": { "type": "object", "properties": { "credit": { "type": "string" } }, "required": ["credit"] } },
+        { "id": "translate", "name": "Translate", "each": { "from": "$input.locales", "key": "locale" }, "promptFile": "./translate.md",
+          "output": { "type": "object", "properties": { "caption": { "type": "string" } }, "required": ["caption"] } },
+        { "id": "proof", "name": "Print proof", "module": "./proof.ts", "in": { "captions": "$translate", "credit": "$rights.credit" } }
+      ]
+    },
+    "rights.ts": "export default function run() { return { credit: 'Demo Studio' }; }",
+    "translate.md": "Translate 'Opening Friday' into the supplied locale. Submit caption using return_result.",
+    "proof.ts": "import type { AutomationContext, AutomationSteps } from './automation.d.ts';\nexport default function run(ctx: AutomationContext, input: AutomationSteps['proof']['input']) { ctx.signal.throwIfAborted(); return { lines: [...input.captions.map(c => c.caption), input.credit] }; }"
+  },
+  "workflowInputs": { "locales": [{ "locale": "fr" }, { "locale": "it" }] }
+}

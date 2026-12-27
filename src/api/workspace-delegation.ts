@@ -20,6 +20,8 @@ export function workspaceOperation(
       { source: "body", name: "executionHost.workspaceId", resource: "workspace" },
       { source: "body", name: "chatId", resource: "chat" },
       { source: "body", name: "automationId", resource: "automation" },
+      { source: "body", name: "restart.runId", resource: "automation-run" },
+      { source: "body", name: "automationContext.runId", resource: "automation-run" },
       { source: "body", name: "source.workspaceId", resource: "workspace" },
     ],
   };

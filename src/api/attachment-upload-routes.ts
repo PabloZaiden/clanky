@@ -9,14 +9,15 @@ import { createLogger } from "@pablozaiden/webapp/server";
 import { attachmentUploadService } from "../core/attachment-upload-service";
 import { chatManager } from "../core/chat-manager";
 import { loadAutomation } from "../persistence/automations";
+import { workspaceAutomationUploadScope } from "../persistence/attachment-blobs";
 import { executionAutomation } from "./execution-automation";
-import { domainErrorResponse, errorResponse } from "./helpers";
+import { domainErrorResponse, errorResponse, requireWorkspace } from "./helpers";
 import { parseAndValidate, validateRequest } from "./validation";
 import { workspaceOperation } from "./workspace-delegation";
 
 const log = createLogger("api:attachment-uploads");
 
-type AttachmentUploadScopeKind = "chat" | "automation";
+type AttachmentUploadScopeKind = "chat" | "automation" | "workspace";
 
 interface AttachmentUploadRouteConfig {
   scopeKind: AttachmentUploadScopeKind;
@@ -44,7 +45,10 @@ function mapAttachmentUploadError(
 
 function createAttachmentUploadRoutes(config: AttachmentUploadRouteConfig) {
   const delegation = workspaceOperation(config.scopeKind);
-  const resourceLabel = config.scopeKind === "chat" ? "chat" : "automation";
+  const resourceLabel = config.scopeKind === "workspace" ? "workspace automation" : config.scopeKind;
+  const target = (id: string) => config.scopeKind === "workspace"
+    ? { scopeKind: "automation" as const, scopeId: workspaceAutomationUploadScope(id) }
+    : { scopeKind: config.scopeKind, scopeId: id };
 
   return defineRoutes({
     [`${config.basePath}/attachments/upload`]: {
@@ -71,7 +75,7 @@ function createAttachmentUploadRoutes(config: AttachmentUploadRouteConfig) {
           const missing = await config.ensureResourceExists(resourceId);
           if (missing) return missing;
           const session = await attachmentUploadService.createUpload(
-            { scopeKind: config.scopeKind, scopeId: resourceId },
+            target(resourceId),
             validation.data,
           );
           return Response.json({
@@ -128,7 +132,7 @@ function createAttachmentUploadRoutes(config: AttachmentUploadRouteConfig) {
           const missing = await config.ensureResourceExists(resourceId);
           if (missing) return missing;
           const result = await attachmentUploadService.uploadChunk(
-            { scopeKind: config.scopeKind, scopeId: resourceId },
+            target(resourceId),
             validation.data.uploadId,
             validation.data.offset,
             req.body,
@@ -181,7 +185,7 @@ function createAttachmentUploadRoutes(config: AttachmentUploadRouteConfig) {
           const missing = await config.ensureResourceExists(resourceId);
           if (missing) return missing;
           const completed = await attachmentUploadService.completeUpload(
-            { scopeKind: config.scopeKind, scopeId: resourceId },
+            target(resourceId),
             validation.data.uploadId,
           );
           return Response.json({
@@ -233,7 +237,7 @@ function createAttachmentUploadRoutes(config: AttachmentUploadRouteConfig) {
           const missing = await config.ensureResourceExists(resourceId);
           if (missing) return missing;
           const cancelled = await attachmentUploadService.cancelUpload(
-            { scopeKind: config.scopeKind, scopeId: resourceId },
+            target(resourceId),
             validation.data.uploadId,
           );
           return Response.json({
@@ -277,5 +281,16 @@ export const automationAttachmentUploadRoutes = createAttachmentUploadRoutes({
   async ensureResourceExists(automationId: string): Promise<Response | null> {
     const automation = await loadAutomation(automationId);
     return automation ? null : errorResponse("automation_not_found", "Automation not found", 404);
+  },
+});
+
+export const workspaceAutomationAttachmentUploadRoutes = createAttachmentUploadRoutes({
+  scopeKind: "workspace",
+  basePath: "/api/workspaces/:id/automations",
+  tag: "automations",
+  policy: "automations",
+  async ensureResourceExists(workspaceId) {
+    const workspace = await requireWorkspace(workspaceId);
+    return workspace instanceof Response ? workspace : null;
   },
 });

@@ -134,8 +134,10 @@ const API_DOMAIN_ERROR_CODES = {
   chat_history_recovery_unresolved_question: true,
   automation_already_running: true,
   automation_chat_not_found: true,
-  automation_code_generation_failed: true,
-  automation_code_invalid: true,
+  automation_plan_stale: true,
+  automation_invalid: true,
+  automation_source_unavailable: true,
+  automation_run_not_found: true,
   automation_not_found: true,
   automation_run_not_ready: true,
   conflict: true,
@@ -144,6 +146,7 @@ const API_DOMAIN_ERROR_CODES = {
   control_action_not_found: true,
   git_command_invalid: true,
   repository_group_in_use: true,
+  automation_source_in_use: true,
   repository_group_unavailable: true,
   execution_host_addresses_unavailable: true,
   execution_host_binding_stale: true,
@@ -382,11 +385,6 @@ function capabilityDetails(error: DomainError): Record<string, unknown> | undefi
     : undefined;
 }
 
-function diagnosticsDetails(error: DomainError): Record<string, unknown> | undefined {
-  const diagnostics = error.details["diagnostics"];
-  return Array.isArray(diagnostics) ? { diagnostics } : undefined;
-}
-
 function fileConflictDetails(error: DomainError): Record<string, unknown> | undefined {
   const currentFile = error.details["currentFile"];
   if (currentFile === null) {
@@ -519,6 +517,7 @@ const COMMON_MAPPINGS = {
   control_action_not_found: { status: 404, message: "The pending UI action is unavailable." },
   git_command_invalid: { status: 400, messageFromDetails: (error) => error.message },
   repository_group_in_use: { status: 409, message: "Other chats share this directory. Permanently delete them before deleting this chat." },
+  automation_source_in_use: { status: 409, message: "Stop the automation using this chat's worktree before deleting it." },
   repository_group_unavailable: { status: 409, messageFromDetails: (error) => error.message },
   execution_host_capability_unavailable: {
     status: 409,
@@ -627,15 +626,10 @@ const POLICY_PROFILES = {
         error: "automation_run_not_ready",
         message: "Automation run chat is no longer available",
       },
-      automation_code_generation_failed: {
-        status: 502,
-        message: "The code generation provider did not create a non-empty source file.",
-      },
-      automation_code_invalid: {
-        status: 400,
-        extra: diagnosticsDetails,
-        message: "Automation code is invalid",
-      },
+      automation_plan_stale: { status: 409, messageFromDetails: error => error.message },
+      automation_source_unavailable: { status: 409, messageFromDetails: error => error.message },
+      automation_invalid: { status: 400, messageFromDetails: error => error.message },
+      automation_run_not_found: { status: 404, message: "Automation run not found" },
       automation_not_found: {
         status: 404,
         message: "Automation not found",

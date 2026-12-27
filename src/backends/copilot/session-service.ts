@@ -7,7 +7,7 @@ import type { AgentSession, CreateSessionOptions, ResumeSessionOptions, ConfigOp
 import type { HarnessConversationBinding } from "@/shared/harness-control";
 import type { ClankyControlContext } from "@/shared/clanky-control";
 import { ClankyControlToolService } from "../clanky-control-tools";
-import type { ControlToolConnection } from "../../core/control-tool-transport";
+import { AUTOMATION_RESULT_TOOL, type ControlToolConnection } from "../../core/control-tool-transport";
 import type { HarnessEventHub } from "../harness-event-hub";
 import { HarnessError } from "../harness-errors";
 import { createHarnessObservationError, getHarnessObservationDetails } from "../harness-observation-errors";
@@ -22,6 +22,7 @@ import { COPILOT_WORK_RPC_TIMEOUT_MS, settleCopilotWork, withCopilotWorkTimeout 
 import { listSecretsToolDefinition, SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
 import type { WorkspaceSecretResolver } from "@/shared/harness-secrets";
 import { buildAgentInstructions } from "@/shared/agent-instructions";
+import { harnessSkills } from "../../core/harness-skills";
 import { controlResultContent, readControlImageResult } from "@/shared/control-tool-result";
 import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 
@@ -98,13 +99,18 @@ export class CopilotSessionService {
     };
   }
 
-  private sessionOptions(
-    directory: string, ownership: NonNullable<CreateSessionOptions["ownership"]>, tools: Tool[], customInstructions?: string,
+  private async sessionOptions(
+    directory: string, ownership: NonNullable<CreateSessionOptions["ownership"]>, customInstructions?: string,
   ) {
+    const [tools, skills] = await Promise.all([
+      this.nativeTools(ownership),
+      ownership.controlTools ? harnessSkills() : undefined,
+    ]);
     const mcp = this.buildMcpOptions();
     return {
       workingDirectory: directory,
       enableConfigDiscovery: true,
+      ...(skills ? { skills: { directories: [skills.directory] } } : {}),
       systemMessage: {
         mode: "append",
         content: buildAgentInstructions({
@@ -136,12 +142,12 @@ export class CopilotSessionService {
   private async createNative(options: CreateSessionOptions): Promise<AgentSession> {
     if (!options.ownership) throw new HarnessError("harness_session_not_owned", "Native conversations require Clanky ownership.");
     if (options.directory !== this.runtime.directory) throw new HarnessError("harness_session_not_owned", "Native conversations must use their selected execution host directory.");
-    const [choice, tools] = await Promise.all([
+    const [choice, sessionOptions] = await Promise.all([
       options.model ? this.catalog.requireModel(options.model) : Promise.resolve(undefined),
-      this.nativeTools(options.ownership),
+      this.sessionOptions(options.directory, options.ownership, options.customInstructions),
     ]);
     const session = await this.runtime.client.createSession({
-      ...this.sessionOptions(options.directory, options.ownership, tools, options.customInstructions),
+      ...sessionOptions,
       model: choice?.model.id,
       inference: { reasoningEffort: choice?.reasoningEffort },
     });
@@ -180,8 +186,10 @@ export class CopilotSessionService {
   }
 
   private async resumeNative(binding: HarnessConversationBinding, options?: ResumeSessionOptions): Promise<AgentSession> {
-    const tools = await this.nativeTools(binding);
-    const metadata = await this.runtime.client.getSessionMetadata(binding.nativeId);
+    const [sessionOptions, metadata] = await Promise.all([
+      this.sessionOptions(binding.directory, binding, options?.customInstructions),
+      this.runtime.client.getSessionMetadata(binding.nativeId),
+    ]);
     if (!metadata) {
       throw new HarnessError(
         "harness_session_not_found",
@@ -189,7 +197,7 @@ export class CopilotSessionService {
       );
     }
     const session = await this.runtime.client.resumeSession(binding.nativeId, {
-      ...this.sessionOptions(binding.directory, binding, tools, options?.customInstructions),
+      ...sessionOptions,
       continuePendingWork: false,
     });
     try {
@@ -456,7 +464,8 @@ export class CopilotSessionService {
       handler: async (args, invocation) => {
         const conversation = this.conversations.get(invocation.sessionId);
         const active = conversation?.activeControlTurn;
-        if (!conversation?.info.binding?.controlTools || !active) return {
+        if (!conversation?.info.binding?.controlTools || !active
+          || definition.name === AUTOMATION_RESULT_TOOL && (invocation.agentId || conversation.info.binding.controlChatId !== chatId)) return {
           ok: false,
           error: {
             code: "control_context_unavailable",

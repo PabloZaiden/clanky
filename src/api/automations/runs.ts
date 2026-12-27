@@ -1,525 +1,112 @@
-import { workspaceOperation } from "../workspace-delegation";
-import { executionAutomation } from "../execution-automation";
 import { defineRoutes } from "@/platform/server";
-import { createLogger } from "@pablozaiden/webapp/server";
-import type { AutomationRun, AutomationRunStatus } from "@/shared/automation";
-import type { DeterministicAutomationTestResult, DeterministicAutomationTestStreamEvent } from "@/shared/deterministic-automation";
-import type { Workspace } from "@/shared/workspace";
-import { AutomationRunsQuerySchema, DeleteAutomationRunsRequestSchema, RunAutomationRequestSchema, TestAutomationCodeRequestSchema } from "@/contracts/schemas";
-import type { TestAutomationCodeRequest } from "@/contracts/schemas";
-import { automationManager } from "../../core/automation-manager";
-import { isDomainError } from "../../domain/domain-error";
-import { testDeterministicAutomationCode } from "../../core/deterministic-automation-test";
-import { assertWorktreesAllowed, workspaceSupportsWorktrees } from "../../core/workspace-capabilities";
-import { domainErrorResponse, errorResponse, internalErrorResponse, requireWorkspace, successResponse } from "../helpers";
-import { parseAndValidate, validateRequest } from "../validation";
-import { validateAutomationModel } from "./helpers";
+import { AutomationRunsQuerySchema, DeleteAutomationRunsRequestSchema, RunAutomationRequestSchema } from "@/contracts/schemas/automation";
 import { CollectionReadOptionsSchema } from "@/contracts/schemas/resource-read";
+import type { AutomationRunStatus } from "@/shared/automation";
+import { deleteRun, planAutomation, purgeRuns, startAutomation } from "../../core/automation-manager";
+import { automationRunner } from "../../core/automation-runner";
+import { listAutomationRuns, loadAutomation, loadAutomationRun, loadAutomationRunSummary } from "../../persistence/automations";
 import { readWorkCollection, readWorkCollectionItem } from "../../core/work-read-service";
 import { readScope } from "../../client-sdk/collaboration/resource-read";
 import { resourcePageResponse, workMetadataResponse } from "../resource-reads";
+import { errorResponse, successResponse } from "../helpers";
+import { workspaceOperation } from "../workspace-delegation";
+import { validateRequest } from "../validation";
+import { authenticated, read, respond, start, withBody } from "./helpers";
 
-const log = createLogger("api:automations");
-const TEST_CODE_HEARTBEAT_INTERVAL_MS = 4_000;
-
-async function toLightweightAutomationRun(run: AutomationRun): Promise<AutomationRun> {
-  const summary = await automationManager.getRunSummary(run.id);
-  if (!summary) {
-    throw new Error(`Automation run disappeared after mutation: ${run.id}`);
-  }
-  return summary;
-}
-
-interface PreparedDeterministicAutomationTest {
-  body: TestAutomationCodeRequest;
-  workspace: Workspace;
-}
-
-async function prepareDeterministicAutomationTest(
-  req: Request,
-): Promise<PreparedDeterministicAutomationTest | Response> {
-  const validation = await parseAndValidate(TestAutomationCodeRequestSchema, req);
-  if (!validation.success) {
-    return validation.response;
-  }
-
-  const body = validation.data;
-  const workspace = await requireWorkspace(body.workspaceId);
-  if (workspace instanceof Response) {
-    return workspace;
-  }
-  if (
-    !workspaceSupportsWorktrees(workspace)
-    && (body.useWorktree || body.baseBranch !== undefined)
-  ) {
-    return errorResponse(
-      "workspace_git_required",
-      "Directory workspaces do not support branches or worktrees.",
-      409,
-    );
-  }
-  if (workspace.workspaceType === "multi-git" || body.useWorktree) {
-    try {
-      assertWorktreesAllowed(workspace);
-    } catch (error) {
-      if (isDomainError(error)) {
-        return domainErrorResponse(error, {
-          policy: "automations",
-          fallback: {
-            error: error.code,
-            message: "The workspace configuration is not valid for this operation.",
-            status: 409,
-          },
-        });
-      }
-      throw error;
-    }
-  }
-  const modelValidation = await validateAutomationModel(body.workspaceId, body.model);
-  if (modelValidation) {
-    return modelValidation;
-  }
-  return { body, workspace };
-}
-
-function testOptionsFromPrepared(
-  prepared: PreparedDeterministicAutomationTest,
-) {
-  const { body, workspace } = prepared;
-  return {
-    name: body.name ?? "Draft deterministic automation",
-    prompt: body.prompt,
-    code: body.code,
-    workspaceId: body.workspaceId,
-    directory: workspace.directory,
-    model: body.model,
-    baseBranch: body.baseBranch,
-    repositoryBases: body.repositoryBases,
-    useWorktree: workspace.workspaceType === "multi-git" || body.useWorktree,
-    testRunId: body.testRunId,
-  };
-}
-
-function createDeterministicAutomationTestStream(
-  req: Request,
-  prepared: PreparedDeterministicAutomationTest,
-  userId: string,
-  format: "json" | "ndjson",
-): Response {
-  if (req.signal.aborted) return new Response(null, { status: 499 });
-  const ndjson = format === "ndjson";
-  const encoder = new TextEncoder();
-  const executionController = new AbortController();
-  let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
-  let streamClosed = false;
-  let clientDisconnected = false;
-
-  const cleanup = () => {
-    if (heartbeatTimer) {
-      clearInterval(heartbeatTimer);
-      heartbeatTimer = undefined;
-    }
-    req.signal.removeEventListener("abort", abortExecution);
-  };
-
-  const abortExecution = () => {
-    clientDisconnected = true;
-    executionController.abort();
-    streamClosed = true;
-    cleanup();
-  };
-  req.signal.addEventListener("abort", abortExecution, { once: true });
-
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      if (clientDisconnected) {
-        streamClosed = true;
-        cleanup();
-        return;
-      }
-      controller.enqueue(encoder.encode("\n"));
-      heartbeatTimer = setInterval(() => {
-        if (!streamClosed && !clientDisconnected) {
-          controller.enqueue(encoder.encode(ndjson ? "\n" : " "));
-        }
-      }, TEST_CODE_HEARTBEAT_INTERVAL_MS);
-
-      const enqueueEvent = (event: DeterministicAutomationTestStreamEvent): void => {
-        if (!streamClosed && !clientDisconnected) {
-          controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
-        }
-      };
-
-      void (async () => {
-        try {
-          const result = await testDeterministicAutomationCode({
-            ...testOptionsFromPrepared(prepared),
-            userId,
-            signal: executionController.signal,
-            onOutput: ndjson ? (entry) => enqueueEvent({ type: "log", log: entry }) : undefined,
-          });
-          if (ndjson) {
-            enqueueEvent({ type: "result", result });
-          } else if (!streamClosed) {
-            controller.enqueue(encoder.encode(JSON.stringify(result)));
-          }
-        } catch (error) {
-          if (!ndjson && (streamClosed || executionController.signal.aborted)) {
-            return;
-          }
-          const message = ndjson
-            ? "Failed to stream deterministic automation code test"
-            : "Failed to test deterministic automation code";
-          log.error(message, {
-            workspaceId: prepared.body.workspaceId,
-            error: String(error),
-          });
-          if (ndjson) {
-            const result: DeterministicAutomationTestResult = {
-              status: "failed",
-              logs: [],
-              error: "Failed to test automation code",
-              diagnostics: [],
-            };
-            enqueueEvent({ type: "result", result });
-          } else {
-            controller.enqueue(encoder.encode(JSON.stringify({
-              error: "test_automation_code_failed",
-              message: "Failed to test automation code",
-            })));
-          }
-        } finally {
-          cleanup();
-          if (!clientDisconnected && !streamClosed) {
-            streamClosed = true;
-            controller.close();
-          }
-        }
-      })();
-    },
-    cancel() {
-      abortExecution();
-    },
-  });
-
-  return new Response(stream, {
-    headers: {
-      "Cache-Control": "no-cache, no-transform",
-      "Content-Type": ndjson ? "application/x-ndjson; charset=utf-8" : "application/json; charset=utf-8",
-      "X-Accel-Buffering": "no",
-    },
-  });
-}
-
-async function pauseOrResumeAutomation(automationId: string, action: "pause" | "resume"): Promise<Response> {
-  try {
-    const automation = action === "pause"
-      ? await automationManager.pauseAutomation(automationId)
-      : await automationManager.resumeAutomation(automationId);
-    if (!automation) {
-      return errorResponse("automation_not_found", "Automation not found", 404);
-    }
-    return Response.json(automation);
-  } catch (error) {
-    const message = `Failed to ${action} automation`;
-    log.error(message, { automationId, error: String(error) });
-    return internalErrorResponse(error, {
-      error: `${action}_automation_failed`,
-      message,
-      status: 500,
-    });
-  }
-}
-
-function mapPurgeStatuses(body: {
-  includeCompleted: boolean;
-  includeFailed: boolean;
-  includeSkipped: boolean;
-  includeInterrupted: boolean;
-  includeCancelled: boolean;
-}): AutomationRunStatus[] {
-  const statuses: AutomationRunStatus[] = [];
-  if (body.includeCompleted) {
-    statuses.push("completed");
-  }
-  if (body.includeFailed) {
-    statuses.push("failed");
-  }
-  if (body.includeSkipped) {
-    statuses.push("skipped");
-  }
-  if (body.includeInterrupted) {
-    statuses.push("interrupted");
-  }
-  if (body.includeCancelled) {
-    statuses.push("cancelled");
-  }
-  return statuses;
-}
+const automation = { ...authenticated, delegation: workspaceOperation("automation") };
+const run = { ...authenticated, delegation: workspaceOperation("automation-run") };
+const runRequest = { requestSchema: RunAutomationRequestSchema, querySchema: undefined };
+const remove = { policy: "confirm", reason: "Permanently deletes run history and its managed chats." } as const;
+const missing = () => errorResponse("automation_run_not_found", "Automation run not found", 404);
 
 export const runsRoutes = defineRoutes({
-  "/api/automations/code/test": {
-    delegation: workspaceOperation("automation"),
-    auth: "user",
-    sameOrigin: "mutations",
-    description: "Test deterministic automation code without saving an automation or run.",
-    operations: {
-      POST: {
-        requestSchema: TestAutomationCodeRequestSchema,
-        querySchema: undefined,
-        automation: { policy: "confirm", reason: "Executes arbitrary deterministic automation code on the workspace host.", hiddenInputs: ["testRunId"] },
-      },
-    },
-    async POST(req: Request, ctx): Promise<Response> {
-      ctx.server?.timeout(req, 0);
-      const prepared = await prepareDeterministicAutomationTest(req);
-      if (prepared instanceof Response) {
-        return prepared;
-      }
-      return createDeterministicAutomationTestStream(req, prepared, ctx.requireUser().id, "json");
-    },
+  "/api/automations/:id/plan": {
+    ...automation, description: "Plan a default branch or directory run. For a restart, review changed, unavailable, reuse and execute before supplying planToken.",
+    operations: { POST: { ...runRequest, automation: read } },
+    POST(req, ctx) { return withBody(req, RunAutomationRequestSchema, body => planAutomation(ctx.params["id"]!, body)); },
   },
-
-  "/api/automations/code/test/stream": {
-    delegation: workspaceOperation("automation"),
-    auth: "user",
-    sameOrigin: "mutations",
-    description: "Stream deterministic automation code test output without saving an automation or run.",
-    operations: {
-      POST: {
-        requestSchema: TestAutomationCodeRequestSchema,
-        querySchema: undefined,
-        automation: executionAutomation("confirm", "Runs deterministic code and saves its execution stream.", { responseFormat: "file" }),
-      },
-    },
-    async POST(req: Request, ctx): Promise<Response> {
-      ctx.server?.timeout(req, 0);
-      const prepared = await prepareDeterministicAutomationTest(req);
-      if (prepared instanceof Response) {
-        return prepared;
-      }
-      return createDeterministicAutomationTestStream(req, prepared, ctx.requireUser().id, "ndjson");
-    },
-  },
-
   "/api/automations/:id/run": {
-    delegation: workspaceOperation("automation"),
-    auth: "user",
-    sameOrigin: "mutations",
-    description: "Start an automation run immediately.",
-    operations: {
-      POST: {
-        requestSchema: RunAutomationRequestSchema,
-        querySchema: undefined,
-        automation: { policy: "confirm", reason: "Starts headless automation execution with the saved prompt or deterministic code.", completion: "admission" },
-      },
-    },
-    async POST(req: Request, ctx): Promise<Response> {
-      const validation = await parseAndValidate(RunAutomationRequestSchema, req, { allowEmptyBody: true });
-      if (!validation.success) {
-        return validation.response;
-      }
-
-      try {
-        const run = await automationManager.runNow(ctx.params["id"]!, validation.data.attachments);
-        return Response.json(await toLightweightAutomationRun(run), { status: 202 });
-      } catch (error) {
-        const response = domainErrorResponse(error, {
-          policy: "automations",
-          fallback: {
-            error: "run_automation_failed",
-            message: "Failed to run automation",
-            status: 500,
-          },
-        });
-        if (response.status >= 500) {
-          log.error("Failed to run automation", {
-            automationId: ctx.params["id"]!,
-            error: String(error),
-          });
-        }
-        return response;
-      }
-    },
+    ...automation, description: "Run manually from the default branch or directory. Returns an admission, not the execution outcome.",
+    operations: { POST: { ...runRequest, automation: start } },
+    POST(req, ctx) { return withBody(req, RunAutomationRequestSchema, body => startAutomation(ctx.params["id"]!, body), 202); },
   },
-
-  "/api/automations/:id/interrupt": {
-    delegation: workspaceOperation("automation"),
-    auth: "user",
-    sameOrigin: "mutations",
-    description: "Interrupt an active automation run.",
-    operations: {
-      POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "write", completion: "admission" } },
-    },
-    async POST(_req: Request, ctx): Promise<Response> {
-      try {
-        const run = await automationManager.interruptAutomation(ctx.params["id"]!, "Automation run interrupted by user");
-        if (!run) {
-          return errorResponse("no_active_automation_run", "Automation does not have an active run", 409);
-        }
-        return Response.json(await toLightweightAutomationRun(run));
-      } catch (error) {
-        const response = domainErrorResponse(error, {
-          policy: "automations",
-          fallback: {
-            error: "interrupt_automation_failed",
-            message: "Failed to interrupt automation",
-            status: 500,
-          },
-        });
-        if (response.status >= 500) {
-          log.error("Failed to interrupt automation", {
-            automationId: ctx.params["id"]!,
-            error: String(error),
-          });
-        }
-        return response;
-      }
-    },
-  },
-
-  "/api/automations/:id/pause": {
-    delegation: workspaceOperation("automation"),
-    auth: "user",
-    sameOrigin: "mutations",
-    description: "Pause a scheduled automation.",
-    operations: {
-      POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "write" } },
-    },
-    POST(_req: Request, ctx): Promise<Response> {
-      return pauseOrResumeAutomation(ctx.params["id"]!, "pause");
-    },
-  },
-
-  "/api/automations/:id/resume": {
-    delegation: workspaceOperation("automation"),
-    auth: "user",
-    sameOrigin: "mutations",
-    description: "Resume a paused scheduled automation.",
-    operations: {
-      POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "confirm", reason: "Re-enables recurring headless automation execution." } },
-    },
-    POST(_req: Request, ctx): Promise<Response> {
-      return pauseOrResumeAutomation(ctx.params["id"]!, "resume");
-    },
-  },
-
   "/api/automations/:id/runs": {
-    delegation: workspaceOperation("automation", { collection: true }),
-    partialResults: { header: "X-Clanky-Partial" },
-    auth: "user",
-    sameOrigin: "mutations",
-    description: "List or purge runs for an automation.",
+    ...authenticated, delegation: workspaceOperation("automation", { collection: true }),
+    partialResults: { header: "X-Clanky-Partial" }, description: "List automation runs or purge finished runs.",
     operations: {
-      GET: {
-        description: "List a bounded page of automation runs.",
-        requestSchema: undefined,
-        querySchema: AutomationRunsQuerySchema.safeExtend(CollectionReadOptionsSchema.omit({ limit: true }).shape),
-        automation: { policy: "read" },
-      },
-      DELETE: {
-        description: "Purge eligible automation runs.",
-        requestSchema: DeleteAutomationRunsRequestSchema,
-        querySchema: undefined,
-        automation: { policy: "confirm", reason: "Permanently deletes matching automation run history.", completion: "admission" },
-      },
+      GET: { requestSchema: undefined, querySchema: AutomationRunsQuerySchema.safeExtend(CollectionReadOptionsSchema.omit({ limit: true }).shape), automation: read },
+      DELETE: { requestSchema: DeleteAutomationRunsRequestSchema, querySchema: undefined, automation: remove },
     },
-    async GET(req: Request, ctx): Promise<Response> {
-      const parsedQuery = validateRequest(
-        AutomationRunsQuerySchema,
-        Object.fromEntries(new URL(req.url).searchParams),
-      );
-      if (!parsedQuery.success) {
-        return parsedQuery.response;
-      }
-      const automation = await automationManager.getAutomation(ctx.params["id"]!);
-      if (!automation) {
-        return errorResponse("automation_not_found", "Automation not found", 404);
-      }
-      const url = new URL(req.url);
-      if (url.searchParams.get("view") === "compact" && url.searchParams.get("section") === "details" && url.searchParams.has("item")) {
-        return Response.json(await readWorkCollectionItem({
-          resource: "automation_run", automationId: automation.config.id,
-          options: CollectionReadOptionsSchema.parse(Object.fromEntries(url.searchParams)),
-        }));
-      }
-      if (url.searchParams.get("view") === "compact" && !url.searchParams.has("section") && !url.searchParams.has("item")) {
-        return resourcePageResponse(await readWorkCollection({
-          resource: "automation_run", automationId: automation.config.id, baseOffset: parsedQuery.data.offset,
-          options: CollectionReadOptionsSchema.parse(Object.fromEntries(url.searchParams)),
-          scope: readScope(ctx.requireUser().id, url),
-        }));
-      }
-      const runs = await automationManager.listRuns(ctx.params["id"]!, parsedQuery.data);
-      return Response.json(runs);
+    GET(req, ctx) {
+      return respond(async () => {
+        const automationId = ctx.params["id"]!;
+        const url = new URL(req.url);
+        const query = Object.fromEntries(url.searchParams);
+        const parsed = validateRequest(AutomationRunsQuerySchema, query);
+        if (!parsed.success) return parsed.response;
+        if (!await loadAutomation(automationId)) return errorResponse("automation_not_found", "Automation not found", 404);
+        if (query["view"] === "compact") {
+          const options = CollectionReadOptionsSchema.parse(query);
+          if (query["section"] === "details" && query["item"]) return readWorkCollectionItem({ resource: "automation_run", automationId, options });
+          if (!query["section"] && !query["item"]) return resourcePageResponse(await readWorkCollection({
+            resource: "automation_run", automationId, baseOffset: parsed.data.offset, options, scope: readScope(ctx.requireUser().id, url),
+          }));
+        }
+        return listAutomationRuns(automationId, parsed.data);
+      });
     },
-
-    async DELETE(req: Request, ctx): Promise<Response> {
-      const validation = await parseAndValidate(DeleteAutomationRunsRequestSchema, req, { allowEmptyBody: true });
-      if (!validation.success) {
-        return validation.response;
-      }
-      const statuses = mapPurgeStatuses(validation.data);
-      if (statuses.length === 0) {
-        return successResponse({ deletedRunIds: [] });
-      }
-      try {
-        const deletedRunIds = await automationManager.purgeRuns(ctx.params["id"]!, {
-          before: validation.data.before,
-          statuses,
-        });
-        return successResponse({ deletedRunIds });
-      } catch (error) {
-        log.error("Failed to purge automation runs", { automationId: ctx.params["id"], error: String(error) });
-        return internalErrorResponse(error, {
-          error: "purge_automation_runs_failed", message: "Failed to purge automation runs", status: 500,
-        }, undefined, "automations");
-      }
+    DELETE(req, ctx) {
+      return withBody(req, DeleteAutomationRunsRequestSchema, async body => {
+        const statuses: AutomationRunStatus[] = [];
+        if (body.includeCompleted) statuses.push("completed");
+        if (body.includeFailed) statuses.push("failed");
+        if (body.includeCancelled) statuses.push("cancelled");
+        if (body.includeInterrupted) statuses.push("interrupted");
+        if (body.includeSkipped) statuses.push("skipped");
+        return successResponse({ deletedRunIds: await purgeRuns(ctx.params["id"]!, { statuses, before: body.before }) });
+      });
     },
   },
-
   "/api/automation-runs/:id": {
-    delegation: workspaceOperation("automation-run"),
-    auth: "user",
-    sameOrigin: "mutations",
-    description: "Read or delete an automation run.",
+    ...run, description: "Read the run status or delete a finished run.",
     operations: {
-      GET: {
-        description: "Read an automation run summary.",
-        requestSchema: undefined,
-        querySchema: CollectionReadOptionsSchema,
-        automation: { policy: "read" },
-      },
-      DELETE: {
-        description: "Delete an automation run.",
-        requestSchema: undefined,
-        querySchema: undefined,
-        automation: { policy: "confirm", reason: "Permanently deletes the automation run and its history.", completion: "admission" },
-      },
+      GET: { requestSchema: undefined, querySchema: CollectionReadOptionsSchema, automation: read },
+      DELETE: { requestSchema: undefined, querySchema: undefined, automation: remove },
     },
-    async GET(_req: Request, ctx): Promise<Response> {
-      const compact = await workMetadataResponse(_req, { resource: "automation_run", id: ctx.params["id"]!, notFound: { code: "automation_run_not_found", message: "Automation run not found" } });
-      if (compact) return compact;
-      const run = await automationManager.getRunSummary(ctx.params["id"]!);
-      if (!run) {
-        return errorResponse("automation_run_not_found", "Automation run not found", 404);
-      }
-      return Response.json(run);
+    GET(req, ctx) {
+      return respond(async () => {
+        const id = ctx.params["id"]!;
+        return await workMetadataResponse(req, { resource: "automation_run", id, notFound: { code: "automation_run_not_found", message: "Automation run not found" } })
+          ?? await loadAutomationRunSummary(id) ?? missing();
+      });
     },
-
-    async DELETE(_req: Request, ctx): Promise<Response> {
-      try {
-        const deleted = await automationManager.deleteRun(ctx.params["id"]!);
-        if (!deleted) {
-          return errorResponse("automation_run_not_found", "Automation run not found", 404);
-        }
+    DELETE(_req, ctx) {
+      return respond(async () => {
+        await deleteRun(ctx.params["id"]!);
         return successResponse();
-      } catch (error) {
-        log.error("Failed to delete automation run", { runId: ctx.params["id"], error: String(error) });
-        return internalErrorResponse(error, {
-          error: "delete_automation_run_failed", message: "Failed to delete automation run", status: 500,
-        }, undefined, "automations");
-      }
+      });
+    },
+  },
+  "/api/automation-runs/:id/trace": {
+    ...run, description: "Inspect the run inputs, attachments, step states, typed results, errors, managed chats and reuse provenance.",
+    operations: { GET: { requestSchema: undefined, querySchema: undefined, automation: read } },
+    GET(_req, ctx) {
+      return respond(async () => {
+        const current = await loadAutomationRun(ctx.params["id"]!);
+        return current ? { ...current.trace, attachments: current.attachments ?? [] } : missing();
+      });
+    },
+  },
+  "/api/automation-runs/:id/interrupt": {
+    ...run, description: "Request cancellation of this run and its active steps.",
+    operations: { POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "write", completion: "admission" } } },
+    POST(_req, ctx) {
+      return respond(async () => {
+        const current = await loadAutomationRunSummary(ctx.params["id"]!);
+        if (!current) return missing();
+        await automationRunner.interruptRun(current);
+        return await loadAutomationRunSummary(current.id) ?? missing();
+      }, 202);
     },
   },
 });

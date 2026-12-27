@@ -456,7 +456,9 @@ export async function getConversationAdmissionsForUser(
   await assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId, db);
   if (resource === "subagent") return [];
   const target = resource === "automation_run"
-    ? await db.get<{ chat_id: string | null }>("SELECT chat_id FROM automation_runs WHERE id = $1 AND user_id = $2", [resourceId, userId]) : null;
+    ? await db.get<{ chat_id: string | null }>(
+      "SELECT chat_id FROM automation_runs WHERE id = $1 AND user_id = $2 AND trace_json IS NOT NULL", [resourceId, userId],
+    ) : null;
   const id = resource === "automation_run" ? target?.chat_id : resourceId;
   if (!id) return [];
   const postgresInputs = "(CASE WHEN pg_input_is_valid(harness_state_json, 'jsonb') THEN CAST(harness_state_json AS jsonb) END)->'inputs'";

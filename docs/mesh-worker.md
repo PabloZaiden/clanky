@@ -180,7 +180,7 @@ authoritative result is uncertain, never automatically replayed.
 
 Relays still reject Authorization headers and arbitrary API forwarding.
 
-Deterministic tools and current-conversation prompts use their trusted runner
+Deterministic tools use their trusted runner
 and selected executor's existing communication, without public HTTP or injected
 CLI credentials. Explicit human CLI/terminal behavior is unchanged.
 
@@ -436,11 +436,10 @@ after a controller restart. Moving a retained remote chat to Trash requires
 that stop to be confirmed first; if its worker is unavailable, retry deletion
 after the pending stop finishes.
 
-Already-admitted remote non-deterministic automation runs also reconnect to
-their original run and conversation. Recovery does not repeat the prompt,
-prepare another worktree, or start a replacement run. Code/deterministic
-automations retain their existing restart/interruption policy; their execution
-is not reconstructed or replayed.
+Admitted agent steps with remote continuity reconnect to their original
+managed conversation. Recovery does not repeat prompts or prepare another
+worktree. In-flight code cannot be reconstructed after controller restart;
+an unconfirmed invocation is not automatically repeated.
 
 This is not live recovery across a worker restart. Worker shutdown still stops
 its runtimes, and a restarted worker uses the existing cold conversation

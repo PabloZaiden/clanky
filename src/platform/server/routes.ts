@@ -88,6 +88,8 @@ export interface RouteAutomationExecutionExclusion {
 }
 
 interface RouteAutomationMetadataBase {
+  /** Contract for a bounded control receipt when it differs from the full HTTP response. */
+  receiptSchema?: unknown;
   hiddenInputs?: readonly string[];
   hiddenQuery?: readonly string[];
   completion?: "admission" | "completed";

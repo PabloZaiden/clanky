@@ -29,6 +29,7 @@ import {
 } from "@pablozaiden/webapp/web";
 
 export function ComposeChatView({
+  automationLink,
   composeWorkspace,
   returnToHome = false,
   chats,
@@ -42,6 +43,7 @@ export function ComposeChatView({
   createChat,
   importCliSession,
 }: {
+  automationLink?: { context: NonNullable<CreateChatRequest["automationContext"]>; back: WebAppRoute };
   composeWorkspace: Workspace | null;
   returnToHome?: boolean;
   chats: readonly Chat[];
@@ -166,7 +168,12 @@ export function ComposeChatView({
     setSelectedModel("");
     setUseChatNameAsBranch(false);
     setUseSelectedBranchForWorktree(false);
-    setBaseBranch("");
+    const branch = automationLink?.back["branch"];
+    const repository = automationLink?.back["repository"];
+    if (branch && repository && multiGit) {
+      setGroupBases({ workspaceId: selectedWorkspace.id, value: [{ repository, ref: branch }] });
+    }
+    setBaseBranch(branch?.replace(/^refs\/(?:heads|remotes)\//, "") ?? "");
     handleWorkspaceChange(
       selectedWorkspace.id,
       selectedWorkspace.workspaceType,
@@ -243,6 +250,7 @@ export function ComposeChatView({
     try {
       const chat = await createChat({
         name: name.trim(),
+        automationContext: automationLink?.context,
         workspaceId: workspace.id,
         model: parsedModel,
         useWorktree: multiGit || (worktreesAllowed && useWorktree),
@@ -253,14 +261,14 @@ export function ComposeChatView({
         ...(!multiGit && worktreesAllowed && useWorktree && !useSelectedBranchForWorktree && useChatNameAsBranch
           ? { useChatNameAsBranch: true }
           : {}),
-        ...(workspace.workspaceType === "git"
+        ...(workspace.workspaceType === "git" && selectedWorkspaceBaseBranch
           ? { baseBranch: selectedWorkspaceBaseBranch }
           : {}),
         quick: false,
         ...(startWithPlan ? { startWithPlan: true } : {}),
       });
       setLastModel(parsedModel);
-      navigateWithinShell({ view: "chat", chatId: chat.config.id });
+      navigateWithinShell({ ...automationLink?.back, view: "chat", chatId: chat.config.id });
     } catch (error) {
       showError(error instanceof Error ? error.message : "Failed to create chat");
     } finally {
@@ -281,10 +289,10 @@ export function ComposeChatView({
     id: "cancel-create-chat",
     label: "Cancel",
     systemImage: "xmark",
-    onAction: () => navigateWithinShell(
+    onAction: () => navigateWithinShell(automationLink?.back ?? (
       !returnToHome && composeWorkspace
         ? { view: "workspace", workspaceId: composeWorkspace.id }
-        : { view: "home" },
+        : { view: "home" }),
     ),
     disabled: isSubmitting,
   }, {
@@ -295,7 +303,7 @@ export function ComposeChatView({
     form: formId,
     disabled: !canSubmit,
     loading: isSubmitting,
-  }], [canSubmit, composeWorkspace, formId, isSubmitting, navigateWithinShell, returnToHome]);
+  }], [automationLink, canSubmit, composeWorkspace, formId, isSubmitting, navigateWithinShell, returnToHome]);
   const headerOverflowActions = useMemo<ActionMenuItem[]>(() => [{
     id: "import-cli-session",
     label: "Import CLI Session",

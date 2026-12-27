@@ -10,7 +10,7 @@ import { DomainError } from "../domain/domain-error";
 export async function requireControlChat(grant: ControlGrant, chatId: string): Promise<void> {
   const expected = grant.managedContext;
   const chat = await loadChatMetadata(chatId);
-  if (!expected || !chat) {
+  if (!expected || !chat || expected.contextType === "automation_run" && expected.automationChatId !== chatId) {
     throw new DomainError("control_origin_invalid", "Chat provenance requires the execution's actual managed chat.");
   }
   const actual = await managedContextIdentityResolver.forChatSnapshot(chat, expected.workspaceId);
@@ -28,16 +28,17 @@ export async function resolveControlOrigin(
     current: { ...(grant.workspaceId ? { workspace: grant.workspaceId } : {}) },
   };
   const identity = grant.managedContext;
-  if (identity?.contextType === "chat") {
-    const chat = await loadChatMetadata(identity.contextId);
+  const chatId = identity?.contextType === "chat" ? identity.contextId : identity?.automationChatId;
+  if (chatId) {
+    const chat = await loadChatMetadata(chatId);
     if (!chat) throw new DomainError("control_context_unavailable", "The originating chat is unavailable.");
     origin.current.chat = chat.config.id;
+    origin.automationContext = chat.config.automationContext;
     origin.defaultModel = chat.config.model;
   } else if (identity?.contextType === "automation_run") {
     const run = await loadAutomationRunSummary(identity.contextId);
     if (!run) throw new DomainError("control_context_unavailable", "The originating automation run is unavailable.");
     origin.defaultModel = run.configSnapshot.model;
-    if (run.chatId) origin.current.chat = run.chatId;
   }
   if (browser) {
     await requireControlChat(grant, browser.chatId);

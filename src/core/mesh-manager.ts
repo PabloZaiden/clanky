@@ -1272,11 +1272,12 @@ export class MeshManager {
       }
       throw error;
     }
-    await this.recordWorkerHealth(worker, startedAt, "connected");
+    const connected = await this.recordWorkerHealth(worker, startedAt, "connected");
+    const transition = connected ? { connectedWorkerId: workerNodeId } : {};
     meshStateEventEmitter.emit(
       impact === "inventory"
-        ? { type: "mesh.changed", reason: "health", impact }
-        : { type: "mesh.changed", reason: "health", impact, scope: { userId, workerNodeIds: [workerNodeId] } },
+        ? { type: "mesh.changed", reason: "health", impact, ...transition }
+        : { type: "mesh.changed", reason: "health", impact, ...transition, scope: { userId, workerNodeIds: [workerNodeId] } },
       { userId },
     );
   }

@@ -27,6 +27,7 @@ import type { HarnessUsageSnapshot, SubscriptionLimitsSnapshot, TokenCounts } fr
 import type { ClankyControlContext } from "@/shared/clanky-control";
 import type { ControlToolConnection } from "../../core/control-tool-transport";
 import { buildAgentInstructions } from "@/shared/agent-instructions";
+import { harnessSkills } from "../../core/harness-skills";
 import { controlResultContent } from "@/shared/control-tool-result";
 import { isReadRecord as isRecord } from "@/shared/record";
 import { ListSecretsSchema, RequestSecretSchema } from "@/contracts/schemas/harness-secret";
@@ -406,7 +407,10 @@ export class ClaudeBackend implements Backend {
       if (!conversation) throw new HarnessError("harness_session_not_owned", "The Claude conversation is not initialized.");
       return conversation;
     };
-    const mcp = await this.nativeTools(binding, current);
+    const [mcp, skills] = await Promise.all([
+      this.nativeTools(binding, current),
+      binding.controlTools ? harnessSkills() : undefined,
+    ]);
     const guard: HookCallback = async (input, _toolUseId, { signal }) => {
       if (input.hook_event_name !== "PreToolUse") return {};
       if (input.session_id !== binding.nativeId) {
@@ -458,6 +462,7 @@ export class ClaudeBackend implements Backend {
       return {};
     };
     const options: Options = {
+      ...(skills ? { plugins: [{ type: "local", path: skills.plugin }] } : {}),
       systemPrompt: {
         type: "preset", preset: "claude_code",
         append: buildAgentInstructions({

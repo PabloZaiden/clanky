@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { getChatWorkspaceId, isWorkspaceChat, type Chat } from "@/shared";
 import type { UseWorkspaceModelsResult } from "../../hooks/dashboard-data/use-workspace-models";
 import { getAvailableModelKey } from "../ModelSelector";
-import { getMostRecentChat, getWorkItemLastInteractionAt } from "./shell-types";
+import { getMostRecentChat, isCreatedAfter } from "./shell-types";
 
 export function useWorkspaceModelOptions(
   workspaceModels: Pick<UseWorkspaceModelsResult, "models" | "modelsLoading" | "modelsWorkspaceId" | "recentWorkspaceModel">,
@@ -22,7 +22,10 @@ export function useWorkspaceModelOptions(
       && (
         !serverRecent
         || liveRecent.config.id === serverRecent.chatId
-        || getWorkItemLastInteractionAt(liveRecent) > serverRecent.lastInteractionAt
+        || isCreatedAfter(liveRecent.config, {
+          createdAt: serverRecent.createdAt,
+          id: serverRecent.chatId,
+        })
       )
     ) {
       return liveRecent.config.model;

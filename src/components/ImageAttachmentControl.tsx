@@ -327,6 +327,7 @@ function ImageAttachmentControlInner({
       {showPreviewList && (
         <ImageAttachmentPreviewList
           attachments={attachments}
+          strip={!imagesOnly}
           onRemoveAttachment={handleRemoveAttachment}
           disabled={disabled}
         />

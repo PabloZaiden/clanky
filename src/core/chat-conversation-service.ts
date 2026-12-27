@@ -691,22 +691,38 @@ export class ChatConversationService implements ChatConversationPort {
   }
 
   async waitForChatIdle(chatId: string, timeoutMs = DEFAULT_CHAT_IDLE_WAIT_TIMEOUT_MS, signal?: AbortSignal): Promise<Chat> {
-    const startedAt = Date.now();
-    while (true) {
-      signal?.throwIfAborted();
-      const summary = await this.state.getChatSummary(chatId);
-      if (!summary) {
-        throw new Error(`Chat not found: ${chatId}`);
+    let changed = Promise.withResolvers<void>();
+    const wake = () => changed.resolve();
+    const unsubscribe = this.emitter.subscribe(event => {
+      if (event.chatId === chatId && (event.type === "chat.status" || event.type === "chat.updated"
+        || event.type === "chat.deleted" || event.type === "chat.interrupted" || event.type === "chat.error")) wake();
+    });
+    let expired = false;
+    const timer = Number.isFinite(timeoutMs) ? setTimeout(() => { expired = true; wake(); }, timeoutMs) : undefined;
+    signal?.addEventListener("abort", wake);
+    try {
+      while (true) {
+        signal?.throwIfAborted();
+        if (expired) throw new Error(`Timed out waiting for chat to become idle: ${chatId}`);
+        const summary = await this.state.getChatSummary(chatId);
+        if (!summary) throw new Error(`Chat not found: ${chatId}`);
+        const reconnecting = hasRemoteChatContinuity(summary) && summary.state.connectionStatus !== "connected"
+          && !["done", "stopped", "blocked", "failed"].includes(summary.state.status);
+        if (!this.hasActiveStream(chatId) && !isChatBusyStatus(summary.state.status) && !reconnecting) {
+          return await this.state.getChat(chatId) ?? summary;
+        }
+        // The terminal event can commit chat status before the native stream releases the turn.
+        const native = this.activeStreams.get(chatId)?.native;
+        const terminal = native?.executing ? this.waitForNativePrincipalTerminal(native) : undefined;
+        if (terminal) void terminal.promise.then(wake, wake);
+        await changed.promise;
+        terminal?.cancel();
+        changed = Promise.withResolvers<void>();
       }
-      const reconnecting = hasRemoteChatContinuity(summary) && summary.state.connectionStatus !== "connected"
-        && !["done", "stopped", "blocked", "failed"].includes(summary.state.status);
-      if (!this.hasActiveStream(chatId) && !isChatBusyStatus(summary.state.status) && !reconnecting) {
-        return await this.state.getChat(chatId) ?? summary;
-      }
-      if (Date.now() - startedAt > timeoutMs) {
-        throw new Error(`Timed out waiting for chat to become idle: ${chatId}`);
-      }
-      await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", wake);
+      unsubscribe();
     }
   }
 

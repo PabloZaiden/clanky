@@ -11,6 +11,7 @@ export type DeterministicOutputStream = "stdout" | "stderr";
 
 export interface DeterministicAutomationOutputDetails {
   stream: DeterministicOutputStream;
+  stepKey?: string;
 }
 
 export interface DeterministicAutomationOutputOptions {
@@ -49,7 +50,7 @@ export class DeterministicAutomationOutput {
     return this.currentRun;
   }
 
-  append(stream: DeterministicOutputStream, text: string): void {
+  append(stream: DeterministicOutputStream, text: string, stepKey?: string): void {
     if (text.length === 0) {
       return;
     }
@@ -62,6 +63,7 @@ export class DeterministicAutomationOutput {
       message: normalized.message,
       details: {
         stream,
+        ...(stepKey !== undefined ? { stepKey } : {}),
         ...(normalized.truncated ? { truncated: true } : {}),
       } satisfies DeterministicAutomationOutputDetails & { truncated?: boolean },
       timestamp,

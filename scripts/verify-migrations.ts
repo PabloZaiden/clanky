@@ -968,8 +968,10 @@ async function runPopulatedV110Scenario(): Promise<void> {
           AND l.id = 'wujl-1' AND l.source = 'stdout' AND l.text = 'updated' AND l.step = 'update'
       `).get(), "worker update job or linked log was not preserved");
       for (const [table, predicate] of [
-        ["workspaces", "id = 'ws-1' AND name = 'Modern Workspace'"],
-        ["automations", "id = 'auto-1' AND prompt = 'Run checks'"],
+        ["workspaces", "id = 'ws-1' AND name = 'Modern Workspace' AND automations_enabled = 0"],
+        ["automations", "id = 'auto-1' AND prompt = 'Run checks' AND source_json IS NULL"],
+        ["automation_runs", "id = 'run-1' AND trace_json IS NULL AND request_key IS NULL"],
+        ["automation_run_transcript_entries", "automation_run_id = 'run-1' AND entry_id = 'run-entry-1'"],
         ["collaboration_guests", "id = 'guest-1' AND node_id = 'guest-node-1'"],
         ["collaboration_connections", "id = 'conn-1' AND controller_node_id = 'remote-controller-1'"],
         ["mesh_controller_relays", "name = 'primary' AND relay_url = 'https://relay.example.test'"],

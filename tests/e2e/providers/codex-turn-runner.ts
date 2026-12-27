@@ -7,6 +7,7 @@ import type { CodexJsonRpcSession } from "./codex-json-rpc";
 import { buildThread, buildTurn, buildTurnSummary } from "./codex-protocol";
 import { randomUUID } from "node:crypto";
 import { isRecord } from "./is-record";
+import { instructionReport } from "./native-instructions";
 import {
   BACKGROUND_DELEGATED, backgroundControlRequests, backgroundWork, readBackgroundFile, type BackgroundWork,
 } from "./background-work";
@@ -194,7 +195,7 @@ export async function runCodexTurn(
     await store.setQuotaExhaustedUntilMs(undefined);
   }
   if (prompt.includes("[agent-instructions-check]")) {
-    return finishTurn(`Agent instructions: ${JSON.stringify(thread.developerInstructions ?? null)}`);
+    return finishTurn(await instructionReport(thread.developerInstructions ?? null, store.skillRoots));
   }
   if (prompt.includes("Echo prompt after quota:")) {
     return finishTurn(`Codex received manual message: ${prompt}`);

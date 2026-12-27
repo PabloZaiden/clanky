@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import logoPath from "../../web-app-manifest-192x192.png" with { type: "file" };
 import { useToast, routeToHash, type WebAppRoute } from "@pablozaiden/webapp/web";
 import { ClankyRoot as WebAppRoot } from "@/platform/web/root";
@@ -9,7 +9,6 @@ import {
   peekNativeHomeLiveVoice,
   subscribeNativeHomeLiveVoice,
 } from "@/platform/web/native-launch-actions";
-import type { Automation } from "@/shared";
 import {
   buildShellRoutes,
   isMissingShellRouteTarget,
@@ -133,7 +132,7 @@ export function AppShell() {
     }
   }, [chatId, replacingLiveVoiceChatId, route.view, setReplacingLiveVoiceChat]);
 
-  const readOnly = isReadOnlyWorkspaceRoute(route, { workspaces, chats, automations: automations.automations, terminalSessions });
+  const readOnly = isReadOnlyWorkspaceRoute(route, { workspaces, chats, automations: automations.routeItems, terminalSessions });
   const canUseChatLive = route.view === "chat"
     && !readOnly
     && !selectedWorkspace?.collaboration
@@ -248,56 +247,6 @@ export function AppShell() {
     handleWebRouteChange(nextRoute);
   }, [handleWebRouteChange]);
 
-  const automationImportInputRef = useRef<HTMLInputElement>(null);
-  const [automationImportWorkspaceId, setAutomationImportWorkspaceId] = useState<string | null>(null);
-  const startAutomationImport = useCallback((workspaceId: string): void => {
-    const input = automationImportInputRef.current;
-    if (!input) {
-      toast.error("Automation import is not available yet");
-      return;
-    }
-    setAutomationImportWorkspaceId(workspaceId);
-    input.value = "";
-    input.click();
-  }, [toast]);
-  const exportAutomation = useCallback(async (automation: Automation): Promise<void> => {
-    try {
-      await automations.exportAutomation(automation.config.id);
-      toast.success(`Exported automation "${automation.config.name}".`);
-    } catch (error) {
-      toast.error(String(error));
-    }
-  }, [automations.exportAutomation, toast]);
-  const handleAutomationImportFile = useCallback(async (
-    event: ChangeEvent<HTMLInputElement>,
-  ): Promise<void> => {
-    const file = event.currentTarget.files?.[0];
-    const workspaceId = automationImportWorkspaceId;
-    event.currentTarget.value = "";
-    setAutomationImportWorkspaceId(null);
-    if (!file || !workspaceId) {
-      return;
-    }
-
-    try {
-      const payload: unknown = JSON.parse(await file.text());
-      const imported = await automations.importAutomation(workspaceId, payload);
-      if (!imported) {
-        toast.error("Failed to import automation");
-        return;
-      }
-      toast.success(`Imported automation "${imported.config.name}".`);
-      navigateWithinShell({ view: "automation", automationId: imported.config.id });
-    } catch (error) {
-      toast.error(String(error));
-    }
-  }, [
-    automationImportWorkspaceId,
-    automations.importAutomation,
-    navigateWithinShell,
-    toast,
-  ]);
-
   const {
     workspaceCreate,
     workspaceSettings,
@@ -360,9 +309,7 @@ export function AppShell() {
     if (missingRouteTarget && !isReplacingCurrentChat) navigateWithinShell(HOME_ROUTE);
   }, [activityRoute, chatId, chatInspection, missingRouteTarget, navigateWithinShell, replacingLiveVoiceChatId, route.view]);
 
-  const editingAutomation = route.view === "automation" && !readOnly
-    && dialogs.editingAutomationId === selectedAutomation?.config.id;
-  const automationHistory = useAutomationHistory(editingAutomation ? undefined : selectedAutomation?.config.id);
+  const automationHistory = useAutomationHistory(selectedAutomation?.config.id, automations.hasHistoryRecord);
   const { dismissModals: dismissShellModals } = dialogs;
   const { dismissDialogs: dismissTrashDialogs } = trashActions;
 
@@ -485,12 +432,9 @@ export function AppShell() {
     dashboardData,
     automations,
     automationHistory,
-    editingAutomationId: dialogs.editingAutomationId,
-    onSavedAutomationEdit: dialogs.handleAutomationSaved,
     createChat,
     createExecutionHostChat,
     importCliSession,
-    startAutomationImport,
     pullLatestWorkspaceChanges,
     pullingLatestWorkspaceIds,
     workspaceCreate,
@@ -516,14 +460,11 @@ export function AppShell() {
     createChat,
     createExecutionHostChat,
     importCliSession,
-    startAutomationImport,
     pullLatestWorkspaceChanges,
     pullingLatestWorkspaceIds,
     createTerminalSession,
     dashboardData,
     deleteWorkspace,
-    dialogs.editingAutomationId,
-    dialogs.handleAutomationSaved,
     getChatActions,
     deletingChat,
     deletingChatId,
@@ -613,10 +554,7 @@ export function AppShell() {
       toggleTerminalSessionPrivate,
       openRenameTerminalSession: dialogs.openRenameTerminalSession,
       openDeleteTerminalSession: dialogs.openDeleteTerminalSession,
-      setEditingAutomationId: dialogs.setEditingAutomationId,
-      setDeleteAutomationTarget: dialogs.setDeleteAutomationTarget,
       setPurgeAutomationTarget: dialogs.setPurgeAutomationTarget,
-      exportAutomation,
       automations,
       showPrivateItems: privateItemsPreference.showPrivateItems,
     } satisfies ShellSidebarActionHandlers,
@@ -648,10 +586,7 @@ export function AppShell() {
     executionHostNodes,
     dashboardData.remoteOnly,
     sidebarSnapshotReady,
-    dialogs.setDeleteAutomationTarget,
-    dialogs.setEditingAutomationId,
     dialogs.setPurgeAutomationTarget,
-    exportAutomation,
     sidebarWorkspaceGroups,
     toast,
     toggleAutomationPrivate,
@@ -681,7 +616,6 @@ export function AppShell() {
     automationRuns: automationHistory.runs,
     terminalSessions,
     workspaces,
-    editingAutomationId: dialogs.editingAutomationId,
     navigateWithinShell,
   });
   return (
@@ -720,13 +654,6 @@ export function AppShell() {
       />
       {dialogs.modals}
       {trashActions.dialogs}
-      <input
-        ref={automationImportInputRef}
-        type="file"
-        accept=".json,application/json"
-        className="hidden"
-        onChange={(event) => void handleAutomationImportFile(event)}
-      />
     </WorkspaceReadOnlyContext.Provider>
   );
 }

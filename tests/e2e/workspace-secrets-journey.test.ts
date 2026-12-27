@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { E2EApplication } from "./support/application";
-import { runAutomationPrompt, waitForIdleSnapshot, type Snapshot } from "./support/chat-snapshot";
+import { discoverAutomation, runAutomation } from "./support/automations";
+import { waitForIdleSnapshot, type Snapshot } from "./support/chat-snapshot";
 import { createLocalChat } from "./support/local-chat";
 import {
   compiledClankyCommand,
@@ -315,20 +316,22 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
     expect(fallbackReport.sha256).toBe(sha256(manualFallback));
 
     // 6. Unattended automation lists and auto-resolves saved secrets, and declines missing ones.
-    const autoListSnapshot = await runAutomationPrompt(
-      application,
-      workspace.id,
-      model,
-      "List Secrets Automation",
-      "List secrets request",
-    );
+    const runUnattended = async (id: string, prompt: string) => {
+      const active = await discoverAutomation(application, workspace.id, id, async () => {
+        const directory = join(application.runDirectory, ".clanky", "automations", id);
+        await mkdir(directory, { recursive: true });
+        await Bun.write(join(directory, "automation.json"), JSON.stringify({ id, name: id, model, prompt }));
+      });
+      const { steps } = await runAutomation(application, `/api/automations/${encodeURIComponent(active.id)}/run`);
+      const principal = steps[0]?.chatId;
+      if (!principal) throw new Error(`Missing managed chat for ${id}`);
+      return (await application.json<Snapshot>(`/api/chats/${principal}/snapshot?full=1`)).data;
+    };
+    const autoListSnapshot = await runUnattended("list-secrets", "List secrets request");
     expect(parseListedSecrets(autoListSnapshot)).toEqual({ secrets: ["deploy-token"] });
 
-    const autoResolveSnapshot = await runAutomationPrompt(
-      application,
-      workspace.id,
-      model,
-      "Resolve Secret Automation",
+    const autoResolveSnapshot = await runUnattended(
+      "resolve-secret",
       `Secret request: ${JSON.stringify({
         identifier: "deploy-token",
         label: "Deploy token",
@@ -340,11 +343,8 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
     expect(autoReport.sha256).toBe(sha256(deployToken));
     expect(JSON.stringify(autoResolveSnapshot)).not.toContain(deployToken);
 
-    const autoMissingSnapshot = await runAutomationPrompt(
-      application,
-      workspace.id,
-      model,
-      "Missing Secret Automation",
+    const autoMissingSnapshot = await runUnattended(
+      "missing-secret",
       `Secret request: ${JSON.stringify({
         identifier: "missing-secret",
         label: "Missing secret",

@@ -41,6 +41,7 @@ export class CodexConnection {
       await this.closing;
       const runtime = await CodexRuntime.open({
         directory: config.directory, env: { ...config.env, ...config.managedEnvironment },
+        controlSkills: Boolean(config.control),
       }, this.startupAbort?.signal);
       const catalog = new CodexModelCatalog(runtime.rpc);
       const sessions = new CodexSessionService({

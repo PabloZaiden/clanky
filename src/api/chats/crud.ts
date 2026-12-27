@@ -2,6 +2,7 @@ import { workspaceOperation } from "../workspace-delegation";
 import { defineRoutes } from "@/platform/server";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { chatManager } from "../../core/chat-manager";
+import { loadAutomationRunSummary } from "../../persistence/automations";
 import { isDomainError } from "../../domain/domain-error";
 import { isModelEnabled } from "../../core/model-discovery";
 import { preferencesManager } from "../../core/preferences-manager";
@@ -15,7 +16,7 @@ import { errorResponse, internalErrorResponse, requireWorkspace, successResponse
 import { parseAndValidate } from "../validation";
 import { chatActionErrorResponse, toLightweightChat } from "./helpers";
 import { WorkspaceFilterQuerySchema } from "../route-schemas";
-import { CollectionReadOptionsSchema, WorkCollectionReadOptionsSchema } from "@/contracts/schemas/resource-read";
+import { CollectionReadOptionsSchema, CompactChatPageSchema, WorkCollectionReadOptionsSchema } from "@/contracts/schemas/resource-read";
 import { readWorkCollection, readWorkCollectionItem } from "../../core/work-read-service";
 import { readScope } from "../../client-sdk/collaboration/resource-read";
 import { resourcePageResponse, workMetadataResponse } from "../resource-reads";
@@ -63,7 +64,7 @@ export const chatsCrudRoutes = defineRoutes({
         querySchema: WorkspaceFilterQuerySchema.safeExtend(WorkCollectionReadOptionsSchema.shape).extend({
           includePrivatePullRequests: z.enum(["true", "false"]).optional(),
         }),
-        automation: { policy: "read" },
+        automation: { policy: "read", receiptSchema: CompactChatPageSchema },
       },
       POST: {
         description: "Create a chat (pass parentChatId to attach it as a dependent subagent chat); permission requests are automatically approved.",
@@ -122,7 +123,16 @@ export const chatsCrudRoutes = defineRoutes({
       }
 
       try {
+        const link = body.automationContext;
+        if (link && "runId" in link) {
+          const run = await loadAutomationRunSummary(link.runId);
+          if (run?.configSnapshot.workspaceId !== workspace.id ||
+              (link.step && !run.trace.steps.some(step => step.key === link.step))) {
+            return errorResponse("automation_run_not_found", "Run or step not found in this workspace.", 404);
+          }
+        }
         const chat = await chatManager.createChat({
+          automationContext: link,
           name: body.name,
           workspaceId: workspace.id,
           parentChatId: body.parentChatId,
