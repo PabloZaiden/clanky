@@ -19,7 +19,7 @@ import { AGENT_PROVIDER_OPTIONS } from "../../constants/agent-providers";
 import { executionHostApiPath } from "../../hooks/executionHostActions";
 import { apiRequest } from "../../lib/api-client";
 import { getAvailableModelKey, parseModelKey } from "../ModelSelector";
-import { getMostRecentChat, getWorkItemLastInteractionAt } from "./shell-types";
+import { getMostRecentChat, isCreatedAfter } from "./shell-types";
 
 interface ProviderAvailability {
   providerID: AgentProvider;
@@ -34,16 +34,15 @@ function recentHostModel(chats: readonly Chat[], targetKey: string): RecentExecu
     item.config.source?.kind === "execution_host"
     && item.config.source.executionHost.targetKey === targetKey);
   if (!chat?.config.id) return undefined;
-  const { source, model } = chat.config;
-  const lastInteractionAt = getWorkItemLastInteractionAt(chat);
-  if (!lastInteractionAt || !model?.providerID || !model.modelID) return undefined;
+  const { source, model, createdAt } = chat.config;
+  if (!createdAt || !model?.providerID || !model.modelID) return undefined;
   const provider = source?.kind === "execution_host" && source.adapter
     ? createAgentSettings(source.adapter).provider : model.providerID;
   return isAgentProvider(provider) ? {
     chatId: chat.config.id,
     provider,
     model: { providerID: model.providerID, modelID: model.modelID, variant: model.variant ?? "" },
-    lastInteractionAt,
+    createdAt,
   } : undefined;
 }
 
@@ -139,7 +138,10 @@ export function useExecutionHostModelDiscovery(
       && (
         !serverRecent
         || liveRecent.chatId === serverRecent.chatId
-        || liveRecent.lastInteractionAt > serverRecent.lastInteractionAt
+        || isCreatedAfter(
+          { createdAt: liveRecent.createdAt, id: liveRecent.chatId },
+          { createdAt: serverRecent.createdAt, id: serverRecent.chatId },
+        )
       )
     ) {
       return liveRecent;

@@ -123,7 +123,7 @@ export const RecentExecutionHostChatModelSchema = z.object({
   chatId: z.string().min(1),
   provider: z.enum(AGENT_PROVIDER_IDS),
   model: ModelConfigSchema,
-  lastInteractionAt: z.string().min(1),
+  createdAt: z.string().min(1),
 });
 
 export const RecentExecutionHostModelResponseSchema = z.object({
