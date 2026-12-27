@@ -24,6 +24,10 @@ function fitTranscript(container: HTMLElement) {
   }
 }
 
+function isRenderSentinel(element: Element): boolean {
+  return element.hasAttribute("data-render-sentinel");
+}
+
 function readingAnchor(container: HTMLElement, content: HTMLElement) {
   const top = container.getBoundingClientRect().top;
   const rows = content.children;
@@ -34,7 +38,18 @@ function readingAnchor(container: HTMLElement, content: HTMLElement) {
     if (rows[mid]!.getBoundingClientRect().bottom <= top) start = mid + 1;
     else end = mid;
   }
-  const row = rows.item(start);
+  while (start < rows.length && isRenderSentinel(rows[start]!)) {
+    start += 1;
+  }
+  let row = rows.item(start);
+  if (!row) {
+    for (let index = rows.length - 1; index >= 0; index -= 1) {
+      if (!isRenderSentinel(rows[index]!)) {
+        row = rows[index]!;
+        break;
+      }
+    }
+  }
   return row && { row, offset: row.getBoundingClientRect().top - top };
 }
 
@@ -345,6 +360,7 @@ export function useStickyBottomScroll(
   return {
     containerRef,
     contentRef,
+    isPinnedToBottomRef,
     preserveScrollPosition,
     preserveAnchorScrollPosition,
     cancelPreservedScrollPosition,

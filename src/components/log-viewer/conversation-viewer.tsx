@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, memo } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, memo, type RefObject } from "react";
 import { Button, useToast } from "@pablozaiden/webapp/web";
 import type { VoiceTranslationResponse } from "@/contracts/schemas";
 import type { TranscriptMessage } from "@/shared";
@@ -8,7 +8,7 @@ import { useForegroundPresentation } from "../../hooks/useForegroundPresentation
 import { apiRequest } from "../../lib/api-client";
 import { isAbortError } from "../../lib/request-lifecycle";
 import { ImageViewerModal } from "../ImageViewerModal";
-import type { ConversationViewerProps } from "./types";
+import type { ConversationViewerProps, DisplayEntry } from "./types";
 import {
   buildIncrementalDisplayEntries,
   getEntrySpacingClass,
@@ -37,7 +37,31 @@ const JUMP_RENDERED_AFTER_ANCHOR = 30;
 
 type RenderWindow =
   | { mode: "tail"; count: number }
-  | { mode: "slice"; start: number; end: number };
+  | { mode: "slice"; start: number; end: number; anchorKey?: string };
+
+function getDisplayEntryKey(entry: DisplayEntry): string {
+  if (entry.type === "message") return `msg-${entry.data.id}`;
+  if (entry.type === "log") return `log-${entry.data.id}`;
+  return `${entry.type}-${entry.id}`;
+}
+
+function findDisplayEntryIndex(
+  entries: readonly DisplayEntry[],
+  key: string | undefined,
+  expectedIndex: number,
+): number {
+  if (!key) return -1;
+  const candidate = entries[expectedIndex];
+  if (candidate && getDisplayEntryKey(candidate) === key) {
+    return expectedIndex;
+  }
+  for (let index = 0; index < entries.length; index += 1) {
+    if (getDisplayEntryKey(entries[index]!) === key) {
+      return index;
+    }
+  }
+  return -1;
+}
 
 export const ConversationViewer = memo(function ConversationViewer(props: ConversationViewerProps) {
   const presentation = useForegroundPresentation(props);
@@ -127,77 +151,169 @@ const ConversationPresentation = memo(function ConversationPresentation({
     mode: "tail",
     count: INITIAL_RENDERED_ENTRIES,
   });
-  const previousEntriesStateRef = useRef<{ scrollKey: string; length: number; appliedSavedAnchor: boolean }>({
+  const stickyPinnedRefHolder = useRef<RefObject<boolean> | null>(null);
+  const previousEntriesStateRef = useRef<{
+    scrollKey: string;
+    length: number;
+    start: number;
+    end: number;
+    anchorKey: string | undefined;
+    appliedSavedAnchor: boolean;
+  }>({
     scrollKey,
     length: visibleEntries.length,
+    start: Math.max(0, visibleEntries.length - INITIAL_RENDERED_ENTRIES),
+    end: visibleEntries.length,
+    anchorKey: undefined,
     appliedSavedAnchor: false,
   });
 
-  useEffect(() => {
-    const previous = previousEntriesStateRef.current;
-    if (previous.scrollKey !== scrollKey) {
-      previousEntriesStateRef.current = {
-        scrollKey,
-        length: visibleEntries.length,
-        appliedSavedAnchor: false,
-      };
-      setRenderWindow({ mode: "tail", count: INITIAL_RENDERED_ENTRIES });
-      return;
-    }
-    const delta = visibleEntries.length - previous.length;
-    previousEntriesStateRef.current = {
-      ...previous,
-      length: visibleEntries.length,
-    };
-    if (delta > 0 && previous.length > 0) {
-      setRenderWindow((current) => (
-        current.mode === "tail"
-          ? { mode: "tail", count: Math.min(MAX_RENDERED_ENTRIES, current.count + delta) }
-          : current
-      ));
-    }
-  }, [scrollKey, visibleEntries.length]);
-
-  const savedAnchorWindow = useMemo<{ start: number; end: number } | null>(() => {
+  const savedAnchorLookup = useMemo<
+    | { status: "none" }
+    | { status: "in-tail" }
+    | { status: "slice"; start: number; end: number; anchorKey: string | undefined }
+  >(() => {
     const chatId = readingWindow?.chatId;
     if (!chatId || !readingPositions) {
-      return null;
+      return { status: "none" };
     }
     const saved = readingPositions.get(chatId);
     if (!saved?.message) {
-      return null;
+      return { status: "none" };
     }
     const index = visibleEntries.findIndex(
       (entry) => entry.type === "message" && entry.data.id === saved.message,
     );
-    if (index < 0 || index >= visibleEntries.length - INITIAL_RENDERED_ENTRIES) {
-      return null;
+    if (index < 0) {
+      return { status: "none" };
     }
+    if (index >= visibleEntries.length - INITIAL_RENDERED_ENTRIES) {
+      return { status: "in-tail" };
+    }
+    const start = Math.max(0, index - RENDER_ANCHOR_CONTEXT_ENTRIES);
+    const end = Math.min(visibleEntries.length, index + JUMP_RENDERED_AFTER_ANCHOR);
+    const anchorEntry = visibleEntries[start];
     return {
-      start: Math.max(0, index - RENDER_ANCHOR_CONTEXT_ENTRIES),
-      end: Math.min(visibleEntries.length, index + JUMP_RENDERED_AFTER_ANCHOR),
+      status: "slice",
+      start,
+      end,
+      anchorKey: anchorEntry ? getDisplayEntryKey(anchorEntry) : undefined,
     };
   }, [readingPositions, readingWindow?.chatId, visibleEntries]);
 
+  const previousState = previousEntriesStateRef.current;
+  const scrollKeyChanged = previousState.scrollKey !== scrollKey;
+  const effectiveAppliedSavedAnchor = scrollKeyChanged ? false : previousState.appliedSavedAnchor;
+  const effectiveWindow: RenderWindow = scrollKeyChanged
+    ? { mode: "tail", count: INITIAL_RENDERED_ENTRIES }
+    : renderWindow;
+  const totalVisible = visibleEntries.length;
+
   let renderStartIndex: number;
   let renderEndIndex: number;
-  if (renderWindow.mode === "slice") {
-    renderStartIndex = Math.max(0, Math.min(renderWindow.start, visibleEntries.length));
-    renderEndIndex = Math.max(renderStartIndex, Math.min(renderWindow.end, visibleEntries.length));
-  } else if (savedAnchorWindow && !previousEntriesStateRef.current.appliedSavedAnchor && renderWindow.count === INITIAL_RENDERED_ENTRIES) {
-    renderStartIndex = savedAnchorWindow.start;
-    renderEndIndex = savedAnchorWindow.end;
+  let resolvedAsSlice = false;
+  if (effectiveWindow.mode === "slice") {
+    resolvedAsSlice = true;
+    const rebased = findDisplayEntryIndex(visibleEntries, effectiveWindow.anchorKey, effectiveWindow.start);
+    if (rebased >= 0) {
+      const span = Math.min(MAX_RENDERED_ENTRIES, Math.max(1, effectiveWindow.end - effectiveWindow.start));
+      renderStartIndex = rebased;
+      renderEndIndex = Math.min(totalVisible, rebased + span);
+    } else {
+      renderStartIndex = Math.max(0, Math.min(effectiveWindow.start, totalVisible));
+      renderEndIndex = Math.max(renderStartIndex, Math.min(effectiveWindow.end, totalVisible));
+    }
+  } else if (
+    savedAnchorLookup.status === "slice"
+    && !effectiveAppliedSavedAnchor
+    && effectiveWindow.count === INITIAL_RENDERED_ENTRIES
+  ) {
+    resolvedAsSlice = true;
+    renderStartIndex = savedAnchorLookup.start;
+    renderEndIndex = savedAnchorLookup.end;
   } else {
-    renderEndIndex = visibleEntries.length;
-    renderStartIndex = Math.max(0, visibleEntries.length - renderWindow.count);
+    const delta = scrollKeyChanged ? 0 : totalVisible - previousState.length;
+    const isBottomPinned = stickyPinnedRefHolder.current?.current ?? true;
+    if (delta > 0 && previousState.length > 0 && !isBottomPinned) {
+      const rebased = findDisplayEntryIndex(visibleEntries, previousState.anchorKey, previousState.start);
+      const keptStart = rebased >= 0 ? rebased : Math.min(previousState.start, totalVisible);
+      if (totalVisible - keptStart > MAX_RENDERED_ENTRIES) {
+        resolvedAsSlice = true;
+        renderStartIndex = keptStart;
+        renderEndIndex = Math.min(totalVisible, keptStart + MAX_RENDERED_ENTRIES);
+      } else {
+        renderEndIndex = totalVisible;
+        renderStartIndex = Math.max(0, totalVisible - Math.min(MAX_RENDERED_ENTRIES, effectiveWindow.count + delta));
+      }
+    } else {
+      const nextCount = delta > 0 && previousState.length > 0
+        ? Math.min(MAX_RENDERED_ENTRIES, effectiveWindow.count + delta)
+        : effectiveWindow.count;
+      renderEndIndex = totalVisible;
+      renderStartIndex = Math.max(0, totalVisible - nextCount);
+    }
   }
 
+  const currentAnchorEntry = visibleEntries[renderStartIndex];
+  const currentAnchorKey = currentAnchorEntry ? getDisplayEntryKey(currentAnchorEntry) : undefined;
+
   useEffect(() => {
-    if (savedAnchorWindow && !previousEntriesStateRef.current.appliedSavedAnchor) {
-      previousEntriesStateRef.current.appliedSavedAnchor = true;
-      setRenderWindow({ mode: "slice", start: savedAnchorWindow.start, end: savedAnchorWindow.end });
+    const appliedSavedAnchor = effectiveAppliedSavedAnchor || savedAnchorLookup.status !== "none";
+    previousEntriesStateRef.current = {
+      scrollKey,
+      length: totalVisible,
+      start: renderStartIndex,
+      end: renderEndIndex,
+      anchorKey: currentAnchorKey,
+      appliedSavedAnchor,
+    };
+
+    if (scrollKeyChanged) {
+      if (savedAnchorLookup.status === "slice") {
+        setRenderWindow({
+          mode: "slice",
+          start: savedAnchorLookup.start,
+          end: savedAnchorLookup.end,
+          anchorKey: savedAnchorLookup.anchorKey,
+        });
+      } else {
+        setRenderWindow({ mode: "tail", count: INITIAL_RENDERED_ENTRIES });
+      }
+      return;
     }
-  }, [savedAnchorWindow]);
+
+    if (resolvedAsSlice && renderEndIndex < totalVisible) {
+      setRenderWindow((current) => (
+        current.mode === "slice"
+        && current.start === renderStartIndex
+        && current.end === renderEndIndex
+        && current.anchorKey === currentAnchorKey
+          ? current
+          : { mode: "slice", start: renderStartIndex, end: renderEndIndex, anchorKey: currentAnchorKey }
+      ));
+      return;
+    }
+
+    const desiredCount = Math.min(
+      MAX_RENDERED_ENTRIES,
+      Math.max(INITIAL_RENDERED_ENTRIES, totalVisible - renderStartIndex),
+    );
+    setRenderWindow((current) => (
+      current.mode === "tail" && current.count === desiredCount
+        ? current
+        : { mode: "tail", count: desiredCount }
+    ));
+  }, [
+    currentAnchorKey,
+    effectiveAppliedSavedAnchor,
+    renderEndIndex,
+    renderStartIndex,
+    resolvedAsSlice,
+    savedAnchorLookup,
+    scrollKey,
+    scrollKeyChanged,
+    totalVisible,
+  ]);
 
   const renderedEntries = useMemo(
     () => (
@@ -207,10 +323,21 @@ const ConversationPresentation = memo(function ConversationPresentation({
     ),
     [renderEndIndex, renderStartIndex, visibleEntries],
   );
+  const windowLeadingTurnId = useMemo<string | null>(() => {
+    for (let index = Math.min(renderStartIndex, visibleEntries.length - 1); index >= 0; index -= 1) {
+      const entry = visibleEntries[index]!;
+      if (entry.type === "message" && entry.data.role === "user") {
+        return entry.data.id;
+      }
+    }
+    return null;
+  }, [renderStartIndex, visibleEntries]);
   const hasUnrenderedOlderEntries = renderStartIndex > 0;
   const hasUnrenderedNewerEntries = renderEndIndex < visibleEntries.length;
   const topSentinelRef = useRef<HTMLDivElement>(null);
   const bottomSentinelRef = useRef<HTMLDivElement>(null);
+  const visibleEntriesRef = useRef(visibleEntries);
+  visibleEntriesRef.current = visibleEntries;
 
   const isEmpty = visibleEntries.length === 0;
   const hasActiveWorkRow = hasActiveWork && hasActiveWorkEntry(visibleEntries);
@@ -218,6 +345,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
   const {
     containerRef,
     contentRef,
+    isPinnedToBottomRef,
     preserveScrollPosition,
     preserveAnchorScrollPosition,
     cancelPreservedScrollPosition,
@@ -230,6 +358,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
     shouldShowWorkingIndicator,
     markdownEnabled,
   ], readingWindow, !hasUnrenderedNewerEntries);
+  stickyPinnedRefHolder.current = isPinnedToBottomRef;
 
   useEffect(() => {
     if (!hasUnrenderedOlderEntries || typeof IntersectionObserver === "undefined") {
@@ -247,7 +376,8 @@ const ConversationPresentation = memo(function ConversationPresentation({
         }
         preserveAnchorScrollPosition();
         setRenderWindow((current) => {
-          const total = visibleEntries.length;
+          const allEntries = visibleEntriesRef.current;
+          const total = allEntries.length;
           const curStart = current.mode === "slice"
             ? Math.max(0, Math.min(current.start, total))
             : Math.max(0, total - current.count);
@@ -259,14 +389,20 @@ const ConversationPresentation = memo(function ConversationPresentation({
           if (nextEnd >= total) {
             return { mode: "tail", count: total - nextStart };
           }
-          return { mode: "slice", start: nextStart, end: nextEnd };
+          const nextAnchor = allEntries[nextStart];
+          return {
+            mode: "slice",
+            start: nextStart,
+            end: nextEnd,
+            anchorKey: nextAnchor ? getDisplayEntryKey(nextAnchor) : undefined,
+          };
         });
       },
       { root, rootMargin: "800px 0px 0px 0px" },
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [containerRef, hasUnrenderedOlderEntries, preserveAnchorScrollPosition, renderStartIndex, visibleEntries.length]);
+  }, [containerRef, hasUnrenderedOlderEntries, preserveAnchorScrollPosition, renderStartIndex, totalVisible]);
 
   useEffect(() => {
     if (!hasUnrenderedNewerEntries || typeof IntersectionObserver === "undefined") {
@@ -284,7 +420,8 @@ const ConversationPresentation = memo(function ConversationPresentation({
         }
         preserveAnchorScrollPosition();
         setRenderWindow((current) => {
-          const total = visibleEntries.length;
+          const allEntries = visibleEntriesRef.current;
+          const total = allEntries.length;
           const curStart = current.mode === "slice"
             ? Math.max(0, Math.min(current.start, total))
             : Math.max(0, total - current.count);
@@ -296,14 +433,20 @@ const ConversationPresentation = memo(function ConversationPresentation({
           if (nextEnd >= total) {
             return { mode: "tail", count: total - nextStart };
           }
-          return { mode: "slice", start: nextStart, end: nextEnd };
+          const nextAnchor = allEntries[nextStart];
+          return {
+            mode: "slice",
+            start: nextStart,
+            end: nextEnd,
+            anchorKey: nextAnchor ? getDisplayEntryKey(nextAnchor) : undefined,
+          };
         });
       },
       { root, rootMargin: "0px 0px 800px 0px" },
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [containerRef, hasUnrenderedNewerEntries, preserveAnchorScrollPosition, renderEndIndex, visibleEntries.length]);
+  }, [containerRef, hasUnrenderedNewerEntries, preserveAnchorScrollPosition, renderEndIndex, totalVisible]);
 
   const ensureMessageVisible = useCallback((messageId: string): boolean => {
     const index = visibleEntries.findIndex(
@@ -312,6 +455,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
     if (index < 0 || (index >= renderStartIndex && index < renderEndIndex)) {
       return false;
     }
+    previousEntriesStateRef.current.appliedSavedAnchor = true;
     releaseBottomPin();
     const total = visibleEntries.length;
     if (index >= total - INITIAL_RENDERED_ENTRIES) {
@@ -324,7 +468,13 @@ const ConversationPresentation = memo(function ConversationPresentation({
     }
     const start = Math.max(0, index - RENDER_ANCHOR_CONTEXT_ENTRIES);
     const end = Math.min(total, index + JUMP_RENDERED_AFTER_ANCHOR);
-    setRenderWindow({ mode: "slice", start, end });
+    const anchorEntry = visibleEntries[start];
+    setRenderWindow({
+      mode: "slice",
+      start,
+      end,
+      anchorKey: anchorEntry ? getDisplayEntryKey(anchorEntry) : undefined,
+    });
     return true;
   }, [releaseBottomPin, renderEndIndex, renderStartIndex, visibleEntries]);
 
@@ -418,6 +568,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
                   ref={topSentinelRef}
                   aria-hidden="true"
                   className="h-px w-full shrink-0"
+                  data-render-sentinel="true"
                   data-testid="transcript-render-sentinel"
                 />
               )}
@@ -483,6 +634,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
               ref={bottomSentinelRef}
               aria-hidden="true"
               className="h-px w-full shrink-0"
+              data-render-sentinel="true"
               data-testid="transcript-render-bottom-sentinel"
             />
           )}
@@ -503,6 +655,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
           onEnsureMessageVisible={ensureMessageVisible}
           renderedWindowKey={`${renderStartIndex}:${renderEndIndex}`}
           isAtConversationEnd={!hasUnrenderedNewerEntries}
+          windowLeadingTurnId={windowLeadingTurnId}
         />
       </div>
       {fileLinkContext && (

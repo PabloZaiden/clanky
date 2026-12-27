@@ -73,6 +73,7 @@ export const ConversationMinimap = memo(function ConversationMinimap({
   onEnsureMessageVisible,
   renderedWindowKey,
   isAtConversationEnd = true,
+  windowLeadingTurnId = null,
 }: {
   messages: TranscriptMessage[];
   localDayKey: number;
@@ -82,6 +83,7 @@ export const ConversationMinimap = memo(function ConversationMinimap({
   onEnsureMessageVisible?: (messageId: string) => boolean;
   renderedWindowKey?: string;
   isAtConversationEnd?: boolean;
+  windowLeadingTurnId?: string | null;
 }) {
   const userTurnsCacheRef = useRef<{
     userMessages: TranscriptMessage[];
@@ -172,7 +174,10 @@ export const ConversationMinimap = memo(function ConversationMinimap({
     const referenceY = containerRect.top + Math.min(120, containerRect.height * 0.25);
     const anchors = container.querySelectorAll<HTMLElement>('[data-message-role="user"][data-message-anchor]');
     if (anchors.length === 0) {
-      setActiveTurnId(turns[0]!.id);
+      const fallbackTurnId = windowLeadingTurnId && turnsById.has(windowLeadingTurnId)
+        ? windowLeadingTurnId
+        : turns[0]!.id;
+      setActiveTurnId(fallbackTurnId);
       return;
     }
 
@@ -200,7 +205,7 @@ export const ConversationMinimap = memo(function ConversationMinimap({
     }
     const activeId = anchors[best]!.dataset["messageAnchor"];
     setActiveTurnId(activeId && turnsById.has(activeId) ? activeId : turns[0]!.id);
-  }, [containerRef, isAtConversationEnd, turns, turnsById]);
+  }, [containerRef, isAtConversationEnd, turns, turnsById, windowLeadingTurnId]);
 
   useEffect(() => {
     const container = containerRef.current;
