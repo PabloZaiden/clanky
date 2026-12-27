@@ -410,27 +410,13 @@ export async function chatExists(chatId: string): Promise<boolean> {
     [chatId, await requireResourcePersistenceUserId("chat", chatId)]) !== null;
 }
 
-const RECENT_CHAT_LAST_INTERACTION_SQL = `
-  COALESCE(
-    CASE
-      WHEN last_user_message_at IS NOT NULL AND last_status_changed_at IS NOT NULL THEN
-        CASE
-          WHEN last_user_message_at >= last_status_changed_at THEN last_user_message_at
-          ELSE last_status_changed_at
-        END
-      ELSE COALESCE(last_user_message_at, last_status_changed_at)
-    END,
-    created_at
-  )
-`;
-
 interface RecentChatModelRow {
   id: string;
+  created_at: string;
   harness_adapter: string | null;
   model_provider_id: string;
   model_model_id: string;
   model_variant: string | null;
-  last_interaction_at: string;
 }
 
 function recentChatModelSql(source: "workspace" | "execution_host"): string {
@@ -445,50 +431,20 @@ function recentChatModelSql(source: "workspace" | "execution_host"): string {
         AND chats.source_kind = 'execution_host'
         AND host.target_key = $2`;
   return `
-    WITH candidates AS (
-      SELECT
-        chats.id,
-        chats.created_at,
-        chats.harness_adapter,
-        chats.model_provider_id,
-        chats.model_model_id,
-        chats.model_variant,
-        chats.last_status_changed_at,
-        (
-          SELECT MAX(entry.timestamp)
-          FROM chat_transcript_entries entry
-          WHERE entry.chat_id = chats.id
-            AND entry.user_id = chats.user_id
-            AND entry.kind = 'message'
-            AND entry.message_role = 'user'
-        ) AS last_user_message_at
-      FROM chats${sourceClause}
-        AND chats.scope = 'workspace'
-        AND chats.model_provider_id IS NOT NULL
-        AND chats.model_provider_id <> ''
-        AND chats.model_model_id IS NOT NULL
-        AND chats.model_model_id <> ''
-    ),
-    ranked AS (
-      SELECT
-        id,
-        created_at,
-        harness_adapter,
-        model_provider_id,
-        model_model_id,
-        model_variant,
-        ${RECENT_CHAT_LAST_INTERACTION_SQL} AS last_interaction_at
-      FROM candidates
-    )
     SELECT
-      id,
-      harness_adapter,
-      model_provider_id,
-      model_model_id,
-      model_variant,
-      last_interaction_at
-    FROM ranked
-    ORDER BY last_interaction_at DESC, created_at DESC, id DESC
+      chats.id,
+      chats.created_at,
+      chats.harness_adapter,
+      chats.model_provider_id,
+      chats.model_model_id,
+      chats.model_variant
+    FROM chats${sourceClause}
+      AND chats.scope = 'workspace'
+      AND chats.model_provider_id IS NOT NULL
+      AND chats.model_provider_id <> ''
+      AND chats.model_model_id IS NOT NULL
+      AND chats.model_model_id <> ''
+    ORDER BY chats.created_at DESC, chats.id DESC
     LIMIT 1
   `;
 }
@@ -501,12 +457,12 @@ function mapRecentChatModel(row: RecentChatModelRow): RecentWorkspaceChatModel {
       modelID: row.model_model_id,
       variant: row.model_variant ?? "",
     },
-    lastInteractionAt: row.last_interaction_at,
+    createdAt: row.created_at,
   };
 }
 
 /**
- * Returns the model of the most recently active standalone workspace chat,
+ * Returns the model of the most recently created standalone workspace chat,
  * including chats currently in Trash (`deleted_at IS NOT NULL`).
  */
 export async function getMostRecentWorkspaceChatModel(
@@ -519,7 +475,7 @@ export async function getMostRecentWorkspaceChatModel(
 }
 
 /**
- * Returns the provider and model of the most recently active standalone direct
+ * Returns the provider and model of the most recently created standalone direct
  * chat on an execution host, including chats currently in Trash.
  */
 export async function getMostRecentExecutionHostChatModel(
@@ -534,6 +490,6 @@ export async function getMostRecentExecutionHostChatModel(
     ? createAgentSettings(row.harness_adapter as HarnessAdapter).provider
     : row.model_provider_id;
   if (!isAgentProvider(provider)) return null;
-  const { chatId, model, lastInteractionAt } = mapRecentChatModel(row);
-  return { chatId, provider, model, lastInteractionAt };
+  const { chatId, model, createdAt } = mapRecentChatModel(row);
+  return { chatId, provider, model, createdAt };
 }
