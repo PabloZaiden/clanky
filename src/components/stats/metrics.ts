@@ -11,8 +11,9 @@ export type Dimension = typeof dimensions[number];
 export type Turn = StatsTurn & { day: number; hour: number; duration: number; latency?: number };
 export type Selection = { dimension: Dimension; id: string };
 export type Period = { start: number; end: number };
-export const maxDays = 90;
-export const trackDays = 120;
+export const rangePresets = [1, 7, 30, 90, "all"] as const;
+export type RangePreset = typeof rangePresets[number];
+export const maxTrackBars = 120;
 export const colors = ["var(--st-blue)", "var(--st-mint)", "var(--st-violet)", "var(--st-gold)", "var(--st-rose)"];
 const dayMs = 86_400_000;
 
@@ -28,7 +29,20 @@ export function localDate(day: number) {
 
 export const dateInput = (day: number) => new Date(day * dayMs).toISOString().slice(0, 10);
 const shortDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-export const dateLabel = (day: number) => shortDate.format(localDate(day));
+const fullDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
+export const dateLabel = (day: number, includeYear = false) =>
+  (includeYear ? fullDate : shortDate).format(localDate(day));
+export function spansDifferentYears(period: Period, today = dayNumber(new Date())) {
+  const startYear = localDate(period.start).getFullYear();
+  const endYear = localDate(period.end).getFullYear();
+  return startYear !== endYear || endYear !== localDate(today).getFullYear();
+}
+export function rangeLabel(period: Period, today = dayNumber(new Date())) {
+  const includeYear = spansDifferentYears(period, today);
+  return period.start === period.end
+    ? dateLabel(period.end, includeYear)
+    : `${dateLabel(period.start, includeYear)} \u2013 ${dateLabel(period.end, includeYear)}`;
+}
 export const hourLabel = (hour: number) => `${String(hour).padStart(2, "0")}:00`;
 export const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(n, max));
 export const lengthOf = ({ start, end }: Period) => end - start + 1;
@@ -121,4 +135,26 @@ export function buckets(rows: Turn[], period: Period, hourly: boolean) {
     if (t.day >= period.start && t.day <= period.end) result[hourly ? t.hour : t.day - period.start]!.push(t);
   }
   return result;
+}
+
+export type DisplayBin = Period & { items: Turn[] };
+
+export function displayBuckets(rows: Turn[], period: Period, maxBars: number): DisplayBin[] {
+  const totalDays = lengthOf(period);
+  if (totalDays <= maxBars) {
+    return buckets(rows, period, false).map((items, i) => ({
+      start: period.start + i, end: period.start + i, items,
+    }));
+  }
+  const bins: DisplayBin[] = Array.from({ length: maxBars }, (_, i) => ({
+    start: period.start + Math.floor(i * totalDays / maxBars),
+    end: period.start + Math.floor((i + 1) * totalDays / maxBars) - 1,
+    items: [],
+  }));
+  for (const t of rows) {
+    if (t.day < period.start || t.day > period.end) continue;
+    const index = Math.floor(((t.day - period.start + 1) * maxBars - 1) / totalDays);
+    bins[index]!.items.push(t);
+  }
+  return bins;
 }

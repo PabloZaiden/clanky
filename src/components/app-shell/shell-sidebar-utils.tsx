@@ -200,7 +200,8 @@ export function sidebarNodeMatchesRoute(node: SidebarNode, route: WebAppRoute): 
   if (!node.route || node.route.view !== route.view) {
     return false;
   }
-  return Object.entries(node.route).every(([key, value]) => route[key] === value);
+  const keys = new Set([...Object.keys(node.route), ...Object.keys(route)]);
+  return [...keys].every((key) => node.route![key] === route[key]);
 }
 
 export function getSidebarNodePrimaryAction(node: SidebarNode, editingAutomationId: string | null) {

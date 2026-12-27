@@ -265,6 +265,12 @@ test("a user uploads a 25 MiB video and image in binary chunks, downloads them a
     )).data;
     expect(items.filter((turn) => turn.chatId === chatId && turn.removed).map((turn) => turn.outcome))
       .toEqual(["completed", "completed"]);
+
+    const allTurns = (await application.json<{ items: Array<{ chatId: string; removed: boolean; outcome: string }> }>(
+      `/api/stats/turns?until=${until}`,
+    )).data.items;
+    expect(allTurns.filter((turn) => turn.chatId === chatId && turn.removed).map((turn) => turn.outcome))
+      .toEqual(["completed", "completed"]);
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;
