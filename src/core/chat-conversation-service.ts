@@ -2213,16 +2213,19 @@ export class ChatConversationService implements ChatConversationPort {
             const counts = this.activeStreams.get(chatId)?.native?.measurement?.tools;
             if (counts) counts.set(event.toolName, (counts.get(event.toolName) ?? 0) + 1);
           }
+          const activityTimestamp = event.timestamp ?? now;
           if (transcriptResult.tool.phase === "start") {
             streamState.chat = await this.appendToolCall(
               streamState.chat,
               transcriptResult.tool.tool,
+              activityTimestamp,
               streamState.transcriptMemory,
             );
           } else {
             streamState.chat = await this.upsertToolCall(
               streamState.chat,
               transcriptResult.tool.tool,
+              activityTimestamp,
               streamState.transcriptMemory,
             );
             this.scheduleToolImagePreview(streamState.chat, transcriptResult.tool.tool);
@@ -2771,18 +2774,16 @@ export class ChatConversationService implements ChatConversationPort {
   private appendToolCall(
     chat: Chat,
     tool: PersistedToolCall,
+    activityTimestamp: string,
     memory: ChatTranscriptMemory,
   ): Promise<Chat> {
-    if (!memory.toolCalls.has(tool.id)) {
-      memory.unpersisted.toolCalls.add(tool.id);
-    }
-    memory.toolCalls.upsert(tool);
-    return this.persistToolCall(chat, tool, memory.toolCalls.values, tool.timestamp, memory, "stream");
+    return this.upsertToolCall(chat, tool, activityTimestamp, memory);
   }
 
   private upsertToolCall(
     chat: Chat,
     tool: PersistedToolCall,
+    activityTimestamp: string,
     memory: ChatTranscriptMemory,
   ): Promise<Chat> {
     const existing = memory.toolCalls.get(tool.id);
@@ -2793,7 +2794,7 @@ export class ChatConversationService implements ChatConversationPort {
       memory.unpersisted.toolCalls.add(persistedTool.id);
     }
     memory.toolCalls.upsert(persistedTool);
-    return this.persistToolCall(chat, persistedTool, memory.toolCalls.values, tool.timestamp, memory, "stream");
+    return this.persistToolCall(chat, persistedTool, memory.toolCalls.values, activityTimestamp, memory, "stream");
   }
 
   private async persistToolCall(
@@ -2935,8 +2936,8 @@ export class ChatConversationService implements ChatConversationPort {
   ): Promise<Chat> {
     const now = createTimestamp();
     const cancelledToolCalls: PersistedToolCall[] = [];
-    interpreter?.cancelRunningTools(now);
-    const toolCalls = this.cancelInFlightToolCalls(chat.state.toolCalls, now, cancelledToolCalls, memory);
+    interpreter?.cancelRunningTools();
+    const toolCalls = this.cancelInFlightToolCalls(chat.state.toolCalls, cancelledToolCalls, memory);
     const hasLiveObservation = harnessActivityService.hasActiveObservation(
       { kind: "chat", id: chat.config.id },
       requireExecutionOwnerUser().id,
@@ -2995,7 +2996,6 @@ export class ChatConversationService implements ChatConversationPort {
 
   private cancelInFlightToolCalls(
     toolCalls: PersistedToolCall[],
-    timestamp: string,
     cancelledToolCalls: PersistedToolCall[],
     memory?: ChatTranscriptMemory,
   ): PersistedToolCall[] {
@@ -3008,7 +3008,6 @@ export class ChatConversationService implements ChatConversationPort {
         ...toolCall,
         status: "failed",
         output: toolCall.output ?? "Cancelled by user.",
-        timestamp,
       };
       memory?.toolCalls.upsert(updatedTool);
       cancelledToolCalls.push(updatedTool);

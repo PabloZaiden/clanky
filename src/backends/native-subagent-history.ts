@@ -20,7 +20,11 @@ export class NativeSubagentHistory implements NativeHistoryCollector<HarnessEven
     if (event.type === "tool.start") {
       if (!event.toolCallId) throw new HarnessError("harness_event_gap", "The native child tool has no identity.");
       if (this.tools.size >= 1000) throw new HarnessError("harness_event_gap", "Too many unfinished native child tools.");
-      this.tools.set(event.toolCallId, event);
+      const previous = this.tools.get(event.toolCallId);
+      this.tools.set(
+        event.toolCallId,
+        previous?.timestamp ? { ...event, timestamp: previous.timestamp } : event,
+      );
     } else if (event.type === "tool.complete") {
       const start = event.toolCallId ? this.tools.get(event.toolCallId) : undefined;
       if (!start) throw new HarnessError("harness_event_gap", "The native child tool has no persisted start.");

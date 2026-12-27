@@ -21,17 +21,23 @@ export class NativeSessionHistory {
       if (!event.toolCallId || this.tools.size >= 100_000) {
         throw new HarnessError("harness_event_gap", "Native history tool identity is unavailable.");
       }
-      this.tools.set(event.toolCallId, event);
+      const previous = this.tools.get(event.toolCallId);
+      this.tools.set(
+        event.toolCallId,
+        previous?.timestamp ? { ...event, timestamp: previous.timestamp } : event,
+      );
       return;
     }
     if (event.type !== "message.complete" && event.type !== "tool.complete") return;
     let completed: HarnessHistoryEvent = event;
+    let startTimestamp: string | undefined;
     if (event.type === "message.complete" && !event.messageId) {
       throw new HarnessError("harness_event_gap", "Native history message identity is unavailable.");
     }
     if (event.type === "tool.complete") {
       if (!event.toolCallId) throw new HarnessError("harness_event_gap", "Native history tool identity is unavailable.");
       const start = this.tools.get(event.toolCallId);
+      startTimestamp = start?.timestamp;
       completed = { ...event, ...(start ? { input: start.input } : {}) };
       this.tools.delete(event.toolCallId);
     }
@@ -43,7 +49,14 @@ export class NativeSessionHistory {
     };
     const start: HarnessHistoryEvent = completed.type === "message.complete"
       ? { ...envelope, type: "message.start", messageId: completed.messageId! }
-      : { ...envelope, type: "tool.start", toolCallId: completed.toolCallId, toolName: completed.toolName, input: completed.input };
+      : {
+          ...envelope,
+          timestamp: startTimestamp ?? completed.timestamp,
+          type: "tool.start",
+          toolCallId: completed.toolCallId,
+          toolName: completed.toolName,
+          input: completed.input,
+        };
     this.events.push(start, completed);
   }
 
