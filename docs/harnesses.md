@@ -88,10 +88,13 @@ incompatible. Upgrade the Clanky binary and Copilot CLI on each execution
 worker together; updating only the controller does not update a remote worker's
 SDK. Existing native session identities and authentication are preserved.
 
-New and resumed Copilot sessions discover supported local configuration,
-including skills, through the Copilot CLI on the execution host. For Mesh
-sessions, configure Copilot under the account running the worker, not on the
-controller.
+New and resumed workspace chats discover the [Clanky skills](control-chats.md)
+on the execution host. Copilot uses additional skill directories, Claude
+uses a local plugin, Codex requires app-server support for `skills/extraRoots/set`,
+and OpenCode 2 adds the directory to its skill paths. The worker does not
+install files in the repository or user skill directories. For Mesh, update
+the worker and configure the native CLI under the worker account. Local
+configuration discovery, including Copilot project skills, remains enabled.
 
 Provider subprocesses do not inherit `CLANKY_BASE_URL` or `CLANKY_API_KEY` from
 the server or worker environment. Other environment variables and

@@ -24,11 +24,11 @@ const hiddenChats = `
     SELECT c.id FROM chats c
     LEFT JOIN workspaces w ON w.id = c.workspace_id AND w.user_id = c.user_id
     WHERE c.user_id = $1 AND (c.is_private <> 0 OR w.is_private <> 0 OR
-      (c.scope = 'automation' AND EXISTS (
-        SELECT 1 FROM automations a WHERE a.user_id = c.user_id AND a.is_private <> 0
-          AND (a.generation_chat_id = c.id OR EXISTS (
-            SELECT 1 FROM automation_runs r WHERE r.user_id = c.user_id AND r.automation_id = a.id AND r.chat_id = c.id
-          ))
+      (c.scope = 'automation' AND NOT EXISTS (
+        SELECT 1 FROM automation_run_chats b
+        JOIN automation_runs r ON r.id = b.run_id AND r.user_id = b.user_id
+        JOIN automations a ON a.id = r.automation_id AND a.user_id = r.user_id
+        WHERE b.chat_id = c.id AND b.user_id = c.user_id AND a.is_private = 0
       )))
     UNION
     SELECT r.chat_id FROM retained_chats r

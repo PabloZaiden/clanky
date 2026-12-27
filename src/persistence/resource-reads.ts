@@ -56,6 +56,7 @@ async function sourceWhere(source: WorkReadSource, db: SqlExecutor): Promise<{ c
   }
   if (source.automationId) await requireResourcePersistenceUserId("automation", source.automationId, undefined, db);
   const clauses = ["user_id = $1"];
+  if (source.resource === "automation_run") clauses.push("trace_json IS NOT NULL");
   const values = [source.userId];
   if (source.resource === "chat") clauses.push("deleted_at IS NULL");
   if (source.resource === "chat" && !source.id) {

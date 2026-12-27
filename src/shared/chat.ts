@@ -58,6 +58,7 @@ export type ChatSource =
 
 export interface ChatConfig {
   id: string;
+  automationContext?: { runId: string; step?: string } | { folder: string; repository?: string };
   creator?: CollaborationCreator;
   name: string;
   workspaceId?: string;

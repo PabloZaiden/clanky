@@ -4,8 +4,9 @@ import type {
   SidebarNode,
 } from "@pablozaiden/webapp/web";
 import type { Automation, Workspace } from "@/shared";
-import type { UseAutomationsResult } from "../../hooks/useAutomations";
-import { EditIcon, PauseIcon, PlayIcon, StopCircleIcon, formatStatusLabel } from "../common";
+import { isManualSource } from "@/shared/automation-workflow";
+import type { ShellSidebarActionHandlers } from "./shell-sidebar-types";
+import { EditIcon, PauseIcon, PlayIcon, formatStatusLabel } from "../common";
 import {
   getPrivateHidden,
   privateActions,
@@ -14,15 +15,27 @@ import {
   withPrivateToggleAction,
 } from "./shell-sidebar-utils";
 
-export interface AutomationSidebarContext {
-  setEditingAutomationId: (automationId: string) => void;
-  setDeleteAutomationTarget: (automation: Automation) => void;
-  setPurgeAutomationTarget: (automation: Automation) => void;
-  exportAutomation: (automation: Automation) => void | Promise<void>;
-  automations: Pick<UseAutomationsResult, "pauseAutomation" | "resumeAutomation" | "interruptAutomation" | "runAutomation">;
-  onError: (message: string) => void;
-  toggleAutomationPrivate: (automation: Automation) => void | Promise<void>;
-  showPrivateItems: boolean;
+export type AutomationSidebarContext = Pick<ShellSidebarActionHandlers,
+  "setPurgeAutomationTarget" | "automations" | "onError" | "toggleAutomationPrivate" | "showPrivateItems" | "navigateWithinShell">;
+
+export function automationStatusLabel({ config, state }: Automation) {
+  if (isManualSource(config.source)) return "Manual";
+  if (config.retired) return "Removed";
+  if (state.status === "paused" && !config.paused) return config.schedule ? "Schedules off" : "Manual";
+  return formatStatusLabel(state.status);
+}
+
+export function automationChatRoute(automation: Automation, runId?: string, step?: string) {
+  const { source, workspaceId, id } = automation.config;
+  if (!runId && source.chatId) return { view: "chat", chatId: source.chatId, automationId: id };
+  return {
+    view: "compose",
+    kind: "chat",
+    workspaceId,
+    automationId: id,
+    ...(runId ? { runId } : { folder: source.folder, ...(source.repository && { ownerRepository: source.repository }) }),
+    ...(step ? { step } : {}),
+  };
 }
 
 export function getAutomationSidebarActions(
@@ -31,63 +44,42 @@ export function getAutomationSidebarActions(
 ): ActionMenuItem[] {
   return withPrivateToggleAction(
     sidebarActionItems([
-      automation.state.status === "running"
-        ? {
-            id: "interrupt-automation",
-            label: "Interrupt",
-            icon: createElement(StopCircleIcon),
-            systemImage: "stop.circle",
-            group: "run",
-            groupLabel: "Run",
-            quick: true,
-            onClick: () => void context.automations.interruptAutomation(automation.config.id),
-          }
-        : {
-            id: "run-automation",
-            label: "Run now",
-            icon: createElement(PlayIcon),
-            systemImage: "play",
-            group: "run",
-            groupLabel: "Run",
-            quick: true,
-            onClick: () => void context.automations.runAutomation(automation.config.id),
-          },
       {
-        id: "toggle-automation-paused",
-        label: automation.config.enabled ? "Pause" : "Resume",
-        icon: createElement(automation.config.enabled ? PauseIcon : PlayIcon),
-        systemImage: automation.config.enabled ? "pause" : "play",
+        id: "run-automation",
+        label: "Run",
+        icon: createElement(PlayIcon),
+        systemImage: "play",
         group: "run",
         groupLabel: "Run",
         quick: true,
-        onClick: () => {
-          const request = automation.config.enabled
-            ? context.automations.pauseAutomation(automation.config.id)
-            : context.automations.resumeAutomation(automation.config.id);
-          void request.then((updated) => {
-            if (!updated) {
-              context.onError(automation.config.enabled ? "Failed to pause automation" : "Failed to resume automation");
-            }
-          });
-        },
+        disabled: Boolean(automation.config.issue || automation.config.retired),
+        onClick: () => context.navigateWithinShell({ view: "automation", automationId: automation.config.id, action: "run" }),
       },
+      ...(automation.config.schedule && !automation.config.retired ? [{
+        id: "toggle-automation-paused",
+        label: automation.config.paused ? "Resume schedule" : "Pause schedule",
+        icon: createElement(automation.config.paused ? PlayIcon : PauseIcon),
+        systemImage: automation.config.paused ? "play" : "pause",
+        group: "run",
+        groupLabel: "Run",
+        quick: true,
+        onClick: async () => {
+          try {
+            await context.automations.updateAutomation(automation.config.id, automation.config.paused ? "resume" : "pause");
+          } catch (error) {
+            context.onError(String(error));
+          }
+        },
+      }] : []),
       {
         id: "edit-automation",
-        label: "Edit",
+        label: "Edit in chat",
         icon: createElement(EditIcon),
         systemImage: "pencil",
         group: "manage",
         groupLabel: "Manage",
         quick: true,
-        onClick: () => context.setEditingAutomationId(automation.config.id),
-      },
-      {
-        id: "export-automation",
-        label: "Export",
-        systemImage: "square.and.arrow.up",
-        group: "manage",
-        groupLabel: "Manage",
-        onClick: () => void context.exportAutomation(automation),
+        onClick: () => context.navigateWithinShell(automationChatRoute(automation)),
       },
       {
         id: "purge-automation-runs",
@@ -95,13 +87,6 @@ export function getAutomationSidebarActions(
         systemImage: "clock.arrow.circlepath",
         destructive: true,
         onClick: () => context.setPurgeAutomationTarget(automation),
-      },
-      {
-        id: "delete-automation",
-        label: "Delete",
-        systemImage: "trash",
-        destructive: true,
-        onClick: () => context.setDeleteAutomationTarget(automation),
       },
     ]),
     automation.config,
@@ -115,15 +100,12 @@ export function createAutomationSidebarNode(
   context: AutomationSidebarContext,
 ): SidebarNode {
   const privateHidden = getPrivateHidden(automation.config, [workspace], context.showPrivateItems);
-  const actions = getAutomationSidebarActions(automation, context);
-  const statusLabel = automation.config.enabled ? "Automation" : "Paused automation";
+  const actions = workspace.access === "read" ? [] : getAutomationSidebarActions(automation, context);
   return privateSidebarPresentation({
     type: "item",
     id: `automation:${automation.config.id}`,
     title: automation.config.name,
-    subtitle: `${workspace.name} · ${statusLabel}`,
-    badge: formatStatusLabel(automation.config.enabled ? "enabled" : "paused"),
-    badgeVariant: automation.config.enabled ? "success" : "disabled",
+    subtitle: workspace.name,
     route: { view: "automation", automationId: automation.config.id },
     actions,
     pinnable: true,

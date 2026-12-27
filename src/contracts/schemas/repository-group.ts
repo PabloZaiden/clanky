@@ -5,7 +5,7 @@ export const RepositoryNameSchema = z.string().min(1).max(255).refine(
   "Choose a direct repository directory.",
 );
 
-const BaseRefSchema = z.string().max(1024).regex(
+export const BaseRefSchema = z.string().max(1024).regex(
   /^refs\/(?:heads|remotes)\/[^\s\x00-\x1f\x7f]+$/,
   "Choose a local or remote-tracking branch.",
 );

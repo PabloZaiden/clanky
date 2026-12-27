@@ -1,8 +1,5 @@
 /**
- * Automation type definitions for scheduled headless chat runs.
- *
- * Automations are workspace-scoped prompt schedules. Each run executes like a
- * non-interactive chat session with its own schedule and run history.
+ * File-backed automation definitions and immutable run records.
  */
 
 import type { ChatPermissionRequest, ChatWorktreeState } from "./chat";
@@ -10,6 +7,7 @@ import type { MessageAttachment } from "./message-attachments";
 import type { ModelConfig } from "./model";
 import type { TokenUsageSummary } from "./harness-usage";
 import type { RepositoryBaseSelection } from "./repository-group";
+import type { AutomationDefinition, AutomationSource, AutomationTrace } from "./automation-workflow";
 import type {
   PersistedMessage,
   PersistedToolCall,
@@ -39,13 +37,13 @@ export interface AutomationConfigSnapshot {
   name: string;
   workspaceId: string;
   directory: string;
-  prompt: string;
-  code?: string;
+  definition: AutomationDefinition;
+  source: AutomationSource;
   model: ModelConfig;
   baseBranch?: string;
   repositoryBases?: RepositoryBaseSelection[];
   useWorktree: boolean;
-  schedule: AutomationSchedule;
+  schedule?: AutomationSchedule;
 }
 
 export interface AutomationConfig extends AutomationConfigSnapshot {
@@ -53,7 +51,9 @@ export interface AutomationConfig extends AutomationConfigSnapshot {
   enabled: boolean;
   createdAt: string;
   updatedAt: string;
-  generationChatId?: string;
+  paused: boolean;
+  issue?: string;
+  retired?: boolean;
   isPrivate?: boolean;
   mode: "automation";
 }
@@ -94,6 +94,7 @@ export type AutomationRunStatus =
 export type AutomationRunTrigger = "schedule" | "manual";
 
 export interface AutomationRun {
+  trace: AutomationTrace;
   id: string;
   automationId: string;
   chatId?: string;
@@ -129,6 +130,6 @@ export function isAutomationRunActiveStatus(status: AutomationRunStatus): boolea
   return status === "scheduled" || status === "starting" || status === "running";
 }
 
-export function isAutomationCodeEnabled(config: Pick<AutomationConfigSnapshot, "code">): boolean {
-  return typeof config.code === "string" && config.code.trim().length > 0;
+export function isAutomationCodeEnabled(config: Pick<AutomationConfigSnapshot, "definition">): boolean {
+  return config.definition.steps.every(step => step.kind === "code");
 }

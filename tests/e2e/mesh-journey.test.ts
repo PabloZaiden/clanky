@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { publishBackgroundResult } from "./providers/background-work";
+import { runAutomation } from "./support/automations";
 import { createGitFixture, gitStatus, readGitBranchFile } from "./support/git";
 import { runProductionHttpSmoke } from "./support/http-smoke";
 import {
@@ -423,7 +424,7 @@ interface WorkerUpdateJobSnapshot {
   logs: Array<{ source: string; text: string }>;
 }
 
-test.concurrent("worker updates skip active chats and automations and admit idle workers", async () => {
+test.concurrent("worker updates skip active chats and admit idle workers after automation work", async () => {
   const fixtureDirectory = await mkdtemp(join(tmpdir(), "clanky-mesh-worker-update-e2e-"));
   const bin = join(fixtureDirectory, "bin");
   const controllerHome = join(fixtureDirectory, "controller-home");
@@ -638,86 +639,6 @@ test.concurrent("worker updates skip active chats and automations and admit idle
     expect(parent.body.transcript.messages.filter((entry) => entry.role === "assistant"
       && entry.content.includes(nextPrompt))).toHaveLength(1);
 
-    const createAndRunAutomation = async (name: string, prompt: string, code?: string) => {
-      const automation = await meshJsonRequest<{ config: { id: string } }>(controller, "/api/automations", {
-        method: "POST",
-        body: {
-          name,
-          workspaceId: workspace.body.id,
-          prompt,
-          code,
-          model: { providerID: connected.providerID, modelID: connected.modelID, variant: "" },
-          useWorktree: false,
-          enabled: false,
-          schedule: { startAtLocal: "2025-01-01T00:00", timezone: "UTC", interval: { value: 1, unit: "days" } },
-        },
-      });
-      expect(automation.status, automation.request).toBe(201);
-      const automationRun = await meshJsonRequest<{ id: string }>(
-        controller,
-        `/api/automations/${encodeURIComponent(automation.body.config.id)}/run`,
-        { method: "POST" },
-      );
-      expect(automationRun.status, automationRun.request).toBe(202);
-      return `/api/automation-runs/${encodeURIComponent(automationRun.body.id)}`;
-    };
-
-    // A running code automation can block an update independently of chat activity.
-    const autoStartedPath = join(fixtureDirectory, "automation-started.txt");
-    const autoReleasePath = join(fixtureDirectory, "automation-release.txt");
-    const runPath = await createAndRunAutomation(
-      "Deterministic Sync",
-      "Hold deterministic automation open",
-      `import { existsSync, writeFileSync } from "node:fs";
-export default async function run() {
-  writeFileSync(${JSON.stringify(autoStartedPath)}, "started");
-  while (!existsSync(${JSON.stringify(autoReleasePath)})) {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-}`,
-    );
-    const activeRun = await pollUntil(
-      async (signal) => ({
-        run: await meshJsonRequest<{ status: string }>(controller, runPath, { signal }),
-        started: await Bun.file(autoStartedPath).exists(),
-      }),
-      (observed) => observed.run.status === 200
-        && (["completed", "failed", "interrupted"].includes(observed.run.body.status)
-          || (observed.run.body.status === "running" && observed.started)),
-      { description: "code automation run to enter running state", timeoutMs: 10_000,
-        formatLastObserved: ({ run, started }) => `HTTP ${run.status}, run=${run.body.status}, started=${started}` },
-    );
-    expect(activeRun.run.body.status).toBe("running");
-
-    expect((await expectSkipped()).message).toContain("Deterministic Sync");
-
-    await Bun.write(autoReleasePath, "release");
-    const waitForRun = async (path: string) => {
-      const completed = await pollUntil(
-        (signal) => meshJsonRequest<{ status: string; chatId?: string }>(controller, path, { signal }),
-        ({ status, body }) => status === 200 && ["completed", "failed", "interrupted"].includes(body.status),
-        { description: `${path} to complete`, timeoutMs: 10_000,
-          formatLastObserved: ({ status, body }) => `HTTP ${status}, run=${body.status}` },
-      );
-      expect(completed.body.status, completed.request).toBe("completed");
-      return completed.body;
-    };
-    await waitForRun(runPath);
-
-    // A completed prompt automation can still have a live background task.
-    const promptBgResultPath = join(fixtureDirectory, "prompt-auto-bg-result.txt");
-    const promptRunPath = await createAndRunAutomation(
-      "Completed Newsletter",
-      `Finish with background follow-up. [background-result:${promptBgResultPath}]`,
-    );
-    const completedPromptRun = await waitForRun(promptRunPath);
-    expect(completedPromptRun.chatId).toBeTruthy();
-    const promptAutoChatPath = `/api/chats/${encodeURIComponent(completedPromptRun.chatId!)}`;
-    await waitForChat(controller, promptAutoChatPath, "completed prompt automation with running background work",
-      hasRunningOwnedBackgroundActivity);
-    await expectSkipped();
-    await finishBackgroundWork(promptAutoChatPath, promptBgResultPath, "Newsletter sent.");
-
     // An interrupted turn must no longer block a targeted update.
     const interruptWaitPath = join(fixtureDirectory, "interrupt-wait.txt");
     const interruptTurnSent = await meshJsonRequest(controller, `${chatPath}/messages`, {
@@ -756,6 +677,24 @@ export default async function run() {
       { description: "reply to post-interrupt follow-up", timeoutMs: 10_000,
         formatLastObserved: ({ status, body }) => status === 200 ? describeChat(body) : `HTTP ${status}` },
     );
+
+    // Read the worker checkout via its chat before starting a targeted update.
+    const directory = join(git.repositoryDirectory, ".clanky", "automations", "inventory");
+    await mkdir(directory, { recursive: true });
+    await Bun.write(join(directory, "automation.json"), JSON.stringify({
+      id: "inventory", name: "Workspace inventory", module: "./inventory.ts",
+    }));
+    await Bun.write(join(directory, "inventory.ts"), `export default async function run(ctx) {
+      const branch = await ctx.workspace.exec("git", ["branch", "--show-current"]);
+      if (branch.exitCode !== 0) throw new Error(branch.stderr);
+      const chats = await ctx.clanky.chats.list({ query: { name: "Background Monitor", limit: 1 } });
+      if (!chats.ok) throw new Error(chats.completion);
+      return { branch: branch.stdout.trim(), monitor: chats.data.items[0]?.id };
+    }`);
+    const inventory = await runAutomation(controller, `/api/workspaces/${workspace.body.id}/automations/run`, {
+      chatId: chat.body.config.id, folder: "inventory",
+    });
+    expect(inventory.steps[0]?.output).toEqual({ branch: git.branch, monitor: chat.body.config.id });
 
     const targetedIdleResult = await targetedUpdate();
     if (targetedIdleResult.status !== "started") {

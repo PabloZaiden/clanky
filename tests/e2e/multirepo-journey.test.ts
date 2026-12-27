@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { E2EApplication } from "./support/application";
+import { discoverAutomation, runAutomation } from "./support/automations";
 import { pollUntil } from "./support/polling";
 import { requireCommand } from "./support/process";
 import { LIFECYCLE_TIMEOUT_MS } from "./support/timeouts";
@@ -142,6 +143,52 @@ test("a workspace discovers new repositories and gives each chat its own reposit
     expect(changes.map(({ path }) => path)).toEqual(["readme"]);
     expect((await app.json(`${path}/diff?repository=first`)).data).toEqual([]);
     await app.json(`${path}/diff`, {}, 409);
+
+    // Try a changed reorder rule without publishing it to the remote default.
+    const folder = "stock";
+    const relative = join(".clanky", "automations", folder);
+    const source = join(app.runDirectory, "source-second");
+    async function writeRule(repository: string, threshold: number) {
+      const directory = join(repository, relative);
+      await mkdir(directory, { recursive: true });
+      await writeFile(join(directory, "automation.json"), JSON.stringify({
+        id: "reorder", name: "Reorder stock", module: "./check.ts", repositories: ["first"],
+        input: { type: "object", required: ["stock"], properties: { stock: { type: "integer" } } },
+      }));
+      await writeFile(join(directory, "check.ts"), `import { readFile } from "node:fs/promises";
+      export default async function run(ctx, input: { stock: number }) {
+        const project = await ctx.workspace.exec("cat", ["readme"]);
+        if (project.exitCode !== 0) throw new Error(project.stderr);
+        const supplier = await readFile("../first/readme", "utf8");
+        return { project: project.stdout, supplier, reorder: input.stock < ${threshold} };
+      }`);
+    }
+    const active = await discoverAutomation(app, workspace.id, "reorder", async () => {
+      await writeRule(source, 5);
+      await git(source, "add", "--", relative);
+      await git(source, "-c", "user.name=Clanky E2E", "-c", "user.email=e2e@clanky.test", "commit", "-m", "Add stock check");
+    });
+    expect(active.source).toMatchObject({ repository: "second", commit: await git(source, "rev-parse", "HEAD"),
+      dependencies: [{ repository: "first", ref: "refs/remotes/origin/main", commit: updatedMain }] });
+    await writeFile(join(worktree, "first", "readme"), "draft supplier");
+    await writeRule(join(worktree, "second"), 10);
+    const inputs = { stock: 7 };
+    const url = `/api/workspaces/${workspace.id}/automations/run`;
+    const previewRequest = { chatId: id, repository: "second", folder, inputs, requestKey: crypto.randomUUID() };
+    const preview = await runAutomation(app, url, previewRequest);
+    expect(preview.steps[0]?.output).toEqual({ project: "changed", supplier: "draft supplier", reorder: true });
+    expect(preview.steps[0]?.chatId).toBeUndefined();
+    await app.json(url, { method: "POST", body: JSON.stringify({ ...previewRequest, inputs: { stock: 10 } }) }, 409);
+    await writeRule(join(worktree, "second"), 7);
+    await app.json(url, { method: "POST", body: JSON.stringify(previewRequest) }, 409);
+    const published = await runAutomation(app, `/api/automations/${encodeURIComponent(active.id)}/run`, { inputs });
+    expect(published.steps[0]?.output).toEqual({ project: "second", supplier: "first", reorder: false });
+    expect(await readFile(join(worktree, "second", "readme"), "utf8")).toBe("changed");
+    const purge = await app.json<{ deletedRunIds: string[] }>(`/api/automations/${active.id}/runs`, {
+      method: "DELETE", body: "{}",
+    });
+    expect(purge.data.deletedRunIds).toHaveLength(2);
+
     const third = await addRepository("third", "main");
     expect((await readRepositories()).map(({ name }) => name)).toEqual(["first", "second", "third"]);
     expect((await app.json<Chat>(path)).data.state.worktree?.group?.repositories).toHaveLength(2);
@@ -157,34 +204,6 @@ test("a workspace discovers new repositories and gives each chat its own reposit
     await deleteChat(id);
     expect(await Bun.file(join(worktree, ".settings")).exists()).toBe(false);
     for (const repo of [first, second]) expect(await git(repo, "worktree", "list")).not.toContain(worktree);
-
-    const code = `export default async function run(ctx) {
-      const read = await ctx.workspace.exec("cat", [".settings", "second/readme"]);
-      if (read.exitCode !== 0 || !read.stdout.includes("workspace copysecond")) throw new Error("Missing isolated files");
-      const branch = await ctx.workspace.exec("git", ["-C", "second", "branch", "--show-current"]);
-      if (branch.exitCode !== 0 || !branch.stdout.startsWith("chat-")) throw new Error("Missing worktree branch");
-    }`;
-    const automationRequest = { ...request, repositoryBases: localTrunk, code };
-    const testResult = (await app.json<{ status: string; error?: string }>("/api/automations/code/test", {
-      method: "POST", body: JSON.stringify(automationRequest),
-    })).data;
-    expect(testResult.status, testResult.error).toBe("completed");
-    const automation = (await app.json<{ config: { id: string; repositoryBases: { identity: string }[] } }>("/api/automations", {
-      method: "POST",
-      body: JSON.stringify({
-        ...automationRequest, name: "Read a group", prompt: "Read the worktree group", enabled: false,
-        schedule: { startAtLocal: "2025-01-01T00:00", timezone: "UTC", interval: { value: 1, unit: "days" } },
-      }),
-    }, 201)).data;
-    expect(automation.config.repositoryBases[0]?.identity).toBeTruthy();
-    const run = (await app.json<{ id: string }>(`/api/automations/${automation.config.id}/run`, { method: "POST" }, 202)).data;
-    const runPath = `/api/automation-runs/${run.id}`;
-    const finished = await pollUntil(async (signal) => (await app.json<{ status: string }>(runPath, { signal })).data,
-      (entry) => ["completed", "failed", "skipped"].includes(entry.status), {
-        description: "automation run to complete", timeoutMs: LIFECYCLE_TIMEOUT_MS, formatLastObserved: JSON.stringify,
-      });
-    expect(finished.status, JSON.stringify(finished)).toBe("completed");
-    await app.json(`/api/automations/${automation.config.id}`, { method: "DELETE" });
 
     await writeFile(join(first, "readme"), "dirty source edit");
     const dirtyRemoteTip = await commitTip(join(app.runDirectory, "source-first"), "remote-while-dirty");

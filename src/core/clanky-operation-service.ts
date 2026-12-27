@@ -119,6 +119,49 @@ function publicSchema(schema: unknown, hidden: readonly string[] = []): Record<s
   };
 }
 
+export function executionAutomationFor(entry: RouteCatalogEntry, method: HttpMethod): EffectiveRouteAutomationMetadata {
+  const automation = resolveRouteOperation(entry, method).automation;
+  const execution = automation.execution;
+  return execution && execution.policy !== "excluded"
+    ? { ...automation, policy: execution.policy, execution }
+    : { ...automation, execution: undefined };
+}
+
+function operationContract(entry: RouteCatalogEntry, metadata: OperationMetadata) {
+  const { automation, method } = metadata;
+  const response = automation.receiptSchema ?? metadata.responseSchema;
+  return {
+    operationId: `${method} ${entry.path}`,
+    description: metadata.description,
+    policy: automation.policy,
+    completion: automation.completion ?? "completed",
+    parameters: compileRoutePatterns(entry.path, entry.cliPath).api.captures.map(({ name }) => name),
+    querySchema: publicSchema(metadata.querySchema, automation.hiddenQuery),
+    requestSchema: publicSchema(metadata.requestSchema, automation.hiddenInputs),
+    ...(response ? { responseSchema: routeSchemaToJsonSchema(executableSchema(response), { io: "output" }) } : {}),
+    ...(automation.execution?.requestFormat === "raw" ? { bodyFileRequired: true } : {}),
+    ...(automation.execution?.requestHeaders?.length ? { requestHeaders: automation.execution.requestHeaders } : {}),
+    ...(automation.execution?.responseFormat === "file" ? { responseFileRequired: true } : {}),
+    method,
+  };
+}
+
+/** Static authoring contracts only. Listing and dispatch still require a live authority. */
+export function* executionContracts(catalog: readonly RouteCatalogEntry[]) {
+  for (const entry of catalog) {
+    for (const method of entry.methods) {
+      const automation = executionAutomationFor(entry, method);
+      if (automation.policy === "excluded") continue;
+      const metadata = resolveRouteOperation(entry, method);
+      yield {
+        ...operationContract(entry, { ...metadata, automation }),
+        path: entry.path,
+        bodyOptional: executableSchema(metadata.requestSchema)?.safeParse(undefined).success,
+      };
+    }
+  }
+}
+
 export class ClankyOperationService {
   private readonly operations = new Map<string, { entry: RouteCatalogEntry; method: HttpMethod }>();
 
@@ -225,26 +268,9 @@ export class ClankyOperationService {
     cursor?: string;
     maxBytes?: number;
   } = {}) {
-    const { entry, method, metadata } = this.requireOperation(id, authority);
-    const automation = metadata.automation!;
-    const responseSchema = metadata.responseSchema
-      ? routeSchemaToJsonSchema(executableSchema(metadata.responseSchema), { io: "output" })
-      : undefined;
-    const description = {
-      operationId: id,
-      description: metadata.description,
-      policy: automation.policy,
-      completion: automation.completion ?? "completed",
-      parameters: compileRoutePatterns(entry.path, entry.cliPath).api.captures.map(({ name }) => name),
-      querySchema: publicSchema(metadata.querySchema, automation.hiddenQuery),
-      requestSchema: publicSchema(metadata.requestSchema, automation.hiddenInputs),
-      ...(responseSchema ? { responseSchema } : {}),
-      ...(automation.execution?.requestFormat === "raw" ? { bodyFileRequired: true } : {}),
-      ...(automation.execution?.requestHeaders?.length ? { requestHeaders: automation.execution.requestHeaders } : {}),
-      ...(automation.execution?.responseFormat === "file"
-        ? { responseFileRequired: true } : {}),
-      method,
-    };
+    const { entry, metadata } = this.requireOperation(id, authority);
+    const description = operationContract(entry, metadata);
+    const { responseSchema } = description;
     const source = (options.section === "query" ? description.querySchema
       : options.section === "body" ? description.requestSchema
       : options.section === "response" ? description.responseSchema : description) ?? null;

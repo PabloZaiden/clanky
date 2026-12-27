@@ -184,35 +184,144 @@ onboarding, service grants and human approval links, see
 
 ## Deterministic automation execution
 
-The scheduled feature is named **Automations**. Its API uses `/api/automations`
-and `/api/automation-runs`, with `automationId` and `automationRunId` references.
-Portable exports use `format: "clanky-automation"` and an `automation` payload.
-The former Agent routes, payloads, events and export format are not supported.
-Upgrading migrates existing configurations and run history automatically.
+Create or edit `.clanky/automations/<folder>/automation.json` in a workspace
+chat. Use a stable `id`, a display `name` and exactly one of `prompt`,
+`promptFile`, `module` or `steps`. For example, a prompt needs only
+`{"id":"classes","name":"Classes","prompt":"Summarize classes.txt"}`.
+For code, replace `prompt` with `"module":"./report.ts"`. Modules are Node
+24-compatible TypeScript with explicit import extensions and a default
+`run(ctx, input)` export returning a JSON value. Use `ctx.run.scheduledFor`
+for the trigger instant and `ctx.stepKey` for the current invocation.
 
-Scheduled runs, manual runs, and deterministic code tests execute on the
-workspace's selected host without a runner execution timeout. On Mesh, they use
-the existing asynchronous command lifecycle, so expiry of a short execution
-session does not cancel the running program. Explicit program output is streamed
-while the run is active. Interrupting a run still cancels its processes and
-cleans up its temporary runner files; disconnecting a code-test request cancels
-that test.
+For a workflow, wire named steps with data paths, not executable expressions:
+
+```json
+{
+  "id": "proof",
+  "name": "Exhibition proof",
+  "input": {
+    "type": "object", "required": ["title"],
+    "properties": { "title": { "type": "string" } }
+  },
+  "steps": [
+    {
+      "id": "copy", "prompt": "Write a short exhibition caption.",
+      "output": {
+        "type": "object", "required": ["caption"],
+        "properties": { "caption": { "type": "string" } }
+      }
+    },
+    {
+      "id": "proof", "module": "./proof.ts",
+      "in": { "title": "$input.title", "caption": "$copy.caption" }
+    }
+  ]
+}
+```
+
+`input` and `output` accept a closed JSON Schema or a package-relative
+schema file. Declare properties, required keys, arrays with items, scalars,
+enums and defaults. Input defaults apply to absent fields, not explicit
+zero or false. Output defaults never supply missing results: the producer
+must return every required field. Without `in`, a step receives the request
+or current item.
+Paths imply dependencies; use `dependsOn` for ordering without data.
+Independent steps can run concurrently. `each: {"from":"$input.locales",
+"key":"locale"}` runs one instance per unique key; refer to `$item.locale`
+in bindings. Downstream consumers receive results in input order.
+An agent uses a separate managed chat. For typed results it must call
+`return_result` with the declared object **and** finish normally. Narration
+is never a data source. A step whose output is consumed must declare it.
+
+`GET /api/automations` reads the cached catalog. Add `includeChatHistory=1`
+to include history for jobs run only from a chat or branch. Git sources use the verified
+remote default branch, or `init.defaultBranch` for a local-only repository.
+Directory workspaces use the live folder. Refresh runs in the background.
+In a multi-repository workspace, declare sibling dependencies by directory
+name, for example `"repositories":["design"]`. Git runs prepare only the
+owning repository and those siblings at their recorded default commits. Chat runs
+use the existing group, including its uncommitted changes.
+An optional `schedule` specifies `startAtLocal`, IANA `timezone`, `interval`
+(`value` and `unit`: `minutes`, `hours` or `days`) and any required `inputs`.
+Only enable workspace schedules if you trust future changes. Opt-in, pause,
+secrets and history are local; the package travels with the repository.
+The previous database-defined automations are not converted or executed.
+
+Under `/api/workspaces/:id/automations`, POST `context` with `chatId` for
+the chat's files including uncommitted edits, or `branch` for a local or
+remote-tracking ref such as `refs/heads/feature`. For a branch in a group,
+specify `repository`; declared dependencies use their default branches.
+Use the same selection with `folder` and, for a group, `repository` to POST
+`validate`, `plan` or `run`. Pass the listed `source.revision` as
+`expectedRevision` to reject changes since inspection. Neither selection
+changes schedules. Merging into the default branch is sufficient for discovery.
+Explicit `validate` checks module syntax with the host's Node, without
+importing the code. Save its `typescript` field as `automation.d.ts` next
+to the module. It includes the package's `AutomationInput`, step inputs and
+outputs in `AutomationSteps`, and the complete `AutomationContext`. No SDK
+dependency is needed. Validation does not write files or type-check the
+project. Regenerate after changing schemas, bindings or Clanky, then refresh
+the source revision. For bounded control reads use `?types=all` to page just
+the declarations, or `?types=steps` and append the worker skill's
+`references/context.d.ts` from the same version.
+For the default branch or workspace directory POST `/api/automations/:id/run` instead. Both accept
+`inputs` and a `requestKey` for deduplication. A manual run has real effects.
+For chat or branch runs, stage files under
+`/api/workspaces/:id/automations/attachments/upload` before admission. For
+default-branch or directory runs, use `/api/automations/:id/attachments/upload`.
+Pass the completed `attachments` to the run. HTTP 202 identifies a durable
+run; inspect `/api/automation-runs/:id/trace` for inputs, attachments, outputs,
+errors and chat references. A new run of the same automation can reuse the
+returned attachments while the original run still owns them. Closing the caller
+does not stop it. POST `interrupt` on that run to stop it.
+
+For a partial start, POST the same request to `plan` with
+`restart: {"runId":"…","step":"copy"}` (or a key such as `copy:fr`).
+Review the returned `reuse`, `execute`, `changed` and `unavailable` lists.
+Supply its `token` as `planToken` to `run`, with explicitly accepted keys
+in `restart.reuseChanged`. A stale plan requires another review. This starts
+a new run; re-executed steps may repeat external actions.
 
 User code can invoke shared control tools directly through
 `ctx.clanky.call(name, input)`, without asking a model to perform the operation.
-Tool names and input types come from the canonical control contracts; generated
-programs receive the same input schemas. Results are `unknown` JSON and must be
-checked before use. For example:
+Each direct tool also has a generated method, such as `listChats` or
+`sendNotification`. Every operation in the execution catalog has a generated
+resource method. For example, `ctx.clanky.chats.list({ query: { limit: 5 } })`
+is equivalent to `ctx.clanky.execute("GET /api/chats", { query: { limit: 5 } })`.
+Both return an operation receipt, unlike the direct tool's page. Pass path
+parameters and query as objects, JSON as `body`, and file options where
+required. Types follow the route contracts, including hidden-field exclusions.
+Narrow `unknown` payloads when a route has no declared response. For example:
 
 ```typescript
-export default async function run(ctx) {
-  const result = await ctx.clanky.call("clanky_list_chats", {});
-  if (ctx.signal.aborted) return;
-  if (typeof result === "object" && result !== null) {
-    ctx.stdout.write(JSON.stringify(result) + "\n");
-  }
+import type { AutomationContext } from "./automation.d.ts";
+
+export default async function run(ctx: AutomationContext) {
+  const result = await ctx.clanky.call("clanky_list_chats", { limit: 5 });
+  if (!("items" in result)) throw new Error(result.completion);
+  ctx.signal.throwIfAborted();
+  return result.items.map(chat => chat.name ?? null);
 }
 ```
+
+```typescript
+async function start(ctx: AutomationContext, id: string, confirmationDescription: string) {
+  const result = await ctx.clanky.automations.run({
+    parameters: { id }, body: { inputs: { locale: "es" }, requestKey: ctx.run.id },
+    confirmationDescription,
+  });
+  if (!result.ok) throw new Error(result.completion);
+  if (result.completion === "not_executed") return { pending: result.requestId };
+  if ("dataAvailable" in result.data) throw new Error(result.data.message);
+  return { admitted: result.data.id };
+}
+```
+
+The generated catalog is not an access grant. Starting another automation
+by ID requires general access. A step's output does not send a notification:
+call `ctx.clanky.sendNotification` explicitly when requested. Webhook acceptance
+is not human receipt. Re-executing a step can repeat its effects; the
+automation owns deduplication and simulation.
 
 The controller validates the run's active source, owner and admitted project;
 no temporary API key, base URL or CLI installation is needed on the host.
@@ -230,10 +339,7 @@ Control calls accept up to 256 KiB of request JSON and 1 MiB of result JSON, wit
 a 30-second request deadline and cancellation through `ctx.signal`. The runner
 strips credentials and server configuration from both the user worker and
 `workspace.exec()` subprocess environments; neither the context nor control
-transport errors reveal them. `workspace.prompt()` uses the same owned runner
-request protocol, not an HTTP API-key bridge. It retains send/wait/cancel
-behavior, waits for the conversation lifecycle rather than the tool deadline,
-and is scoped to the execution's exact chat. These
+transport errors reveal them. Use agent steps for model calls. These
 restrictions apply to owner-started and collaborator-started runs alike.
 Direct `ctx.clanky.call()` access is independent of the selected prompt model
 or adapter and does not pass runner control authority to provider subprocesses.
@@ -746,7 +852,8 @@ the initial guidance.
 For a `multi-git` workspace, `GET /api/git/repositories?workspaceId=<id>`
 discovers the immediate child repositories and returns their names, identities,
 available refs, and default refs. Pass `repositoryBases: [{ repository, ref }]`
-when creating a chat or configuring an automation to override selected bases.
+when creating a chat to override selected bases. A run from that chat uses
+its group; an active automation follows the source repository's default ref.
 Use fully qualified refs such as `refs/heads/main` or
 `refs/remotes/origin/main`. Include the identity from discovery to reject a
 selection if the repository has since been replaced. When creating a workspace

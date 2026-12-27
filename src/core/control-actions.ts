@@ -6,7 +6,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { ControlUiAction, ControlUiActionOutcome } from "@/shared/clanky-control";
 import type { ClientPerformanceDetail } from "@/shared/client-performance-stats";
-import type { ExecuteOperationInput } from "@/contracts/schemas/control";
+import { ControlConfirmationSchema, type ExecuteOperationInput } from "@/contracts/schemas/control";
 import { ControlConfirmationDescriptionSchema } from "@/shared/control-interactions";
 import { ExecutionHostRefSchema } from "@/contracts/schemas/execution-host";
 import { getExecutionHostSourceId } from "@/shared/execution-host";
@@ -173,10 +173,10 @@ export class ControlActions {
         agentNotificationService.notify("approval", {
           kind: "Agent operation", operation: prepared, context: description, origin: this.options.notificationOrigin,
         });
-        return {
+        return ControlConfirmationSchema.parse({
           ok: true, completion: "not_executed", code: "confirmation_required", requestId: id, expiresAt,
           ...(outcome.status === "pending" ? { approvalUrl: outcome.url } : {}),
-        };
+        });
       });
     } finally {
       if (!retained) await prepared.files?.release();

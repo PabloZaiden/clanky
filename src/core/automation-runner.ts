@@ -1,618 +1,318 @@
-import type { Automation, AutomationRun, AutomationRunTrigger } from "@/shared/automation";
-import { isAutomationCodeEnabled } from "@/shared/automation";
-import type { Chat, ChatEvent } from "@/shared";
-import { hasRemoteChatContinuity } from "@/shared/chat";
-import { createTranscriptChangeSet } from "@/shared";
-import type { MessageAttachment } from "@/shared/message-attachments";
-import { createTimestamp } from "@/shared/events";
-import { DomainError, isDomainError } from "../domain/domain-error";
-import { attachmentUploadService } from "./attachment-upload-service";
-import { chatManager } from "./chat-manager";
-import {
-  loadAutomation,
-  saveAutomation,
-  saveAutomationRun,
-} from "../persistence/automations";
 import { createLogger } from "@pablozaiden/webapp/server";
-import { automationEventEmitter, chatEventEmitter } from "./event-emitter";
-import { executeDeterministicAutomation } from "./deterministic-automation-runtime";
-import { DeterministicAutomationOutput } from "./deterministic-automation-output";
-import { MAX_PERSISTED_LOGS } from "./conversation-limits";
-import { AutomationRunStreamPersistence } from "./automation-run-stream-persistence";
+import type { AutomationRun, AutomationStep, AutomationStepRun, AutomationObject } from "@/shared";
+import { hasRemoteChatContinuity } from "@/shared/chat";
+import { isManualSource } from "@/shared/automation-workflow";
+import { createTimestamp } from "@/shared/events";
+import { captureWorkspaceExecutionContext, runWithWorkspaceExecutionContext } from "../context/user-context";
+import { DomainError } from "../domain/domain-error";
+import { getSqlConnection } from "../persistence/database";
+import { activeCatalogRunId, loadAutomation, loadAutomationRunFiles, saveAutomation } from "../persistence/automations";
 import { getWorkspace } from "../persistence/workspaces";
-import { assertWorktreesAllowed } from "./workspace-capabilities";
-import { captureWorkspaceExecutionContext, runWithWorkspaceExecutionContext, requireExecutionOwnerUser, runWithExecutionOwner } from "../context/user-context";
+import { attachmentUploadService } from "./attachment-upload-service";
+import { executeGraph, UnconfirmedExecution } from "./automation-graph";
+import { registerAutomationResult } from "./automation-result";
+import { AutomationRunStreamPersistence } from "./automation-run-stream-persistence";
+import { backendManager } from "./backend";
+import { chatManager } from "./chat-manager";
+import { DeterministicAutomationOutput } from "./deterministic-automation-output";
+import { executeDeterministicAutomation } from "./deterministic-automation-runtime";
+import { automationEventEmitter, chatEventEmitter } from "./event-emitter";
+import { joinExecutionPath } from "./execution-path";
+import { remoteChatRecovery } from "./remote-chat-recovery";
+import { getModelsForWorkspace } from "./model-discovery";
 
 const log = createLogger("automation-runner");
-const REMOTE_RUN_SUSPENDED = Symbol("remote-run-suspended");
-const REMOTE_RUN_INTERRUPTED = Symbol("remote-run-interrupted");
+const shutdown = Symbol("suspend");
 
-function isAutomationChatEvent(event: ChatEvent): boolean {
-  if ("scope" in event) {
-    return event.scope === "automation";
-  }
-  if (event.type === "chat.created") {
-    return event.config.scope === "automation";
-  }
-  if (event.type === "chat.updated") {
-    return event.chat.config.scope === "automation";
-  }
-  return false;
+export function publishRun(run: AutomationRun) {
+  automationEventEmitter.emit({
+    automationId: run.automationId, automationRunId: run.id, type: "automation.run.status",
+    status: run.status, timestamp: createTimestamp(),
+  });
 }
 
-export function createRunFromAutomation(
-  automation: Automation,
-  trigger: AutomationRunTrigger,
-  scheduledFor: string,
-  attachments: MessageAttachment[] = [],
-): AutomationRun {
-  const now = createTimestamp();
-  return {
-    id: crypto.randomUUID(),
-    automationId: automation.config.id,
-    status: "scheduled",
-    trigger,
-    scheduledFor,
-    messages: [],
-    logs: [],
-    toolCalls: [],
-    pendingPermissionRequests: [],
-    attachments,
-    configSnapshot: {
-      name: automation.config.name,
-      workspaceId: automation.config.workspaceId,
-      directory: automation.config.directory,
-      prompt: automation.config.prompt,
-      code: automation.config.code,
-      model: automation.config.model,
-      baseBranch: automation.config.baseBranch,
-      repositoryBases: automation.config.repositoryBases,
-      useWorktree: automation.config.useWorktree,
-      schedule: automation.config.schedule,
-    },
-    createdAt: now,
-    updatedAt: now,
-  };
+async function finishCatalog(run: AutomationRun) {
+  if (isManualSource(run.configSnapshot.source)) return;
+  await getSqlConnection().transaction(async tx => {
+    const automation = await loadAutomation(run.automationId, tx);
+    if (!automation || automation.state.activeRunId !== run.id) return;
+    automation.state.activeRunId = await activeCatalogRunId(run.automationId, tx);
+    if (automation.state.lastRunAt === run.createdAt) automation.state.lastError = run.error;
+    automation.state.status = automation.state.activeRunId ? "running"
+      : automation.config.issue || automation.state.lastError ? "error"
+      : automation.config.enabled ? "enabled" : "paused";
+    await saveAutomation(automation, tx);
+  });
 }
 
-function emitRunOutcome(automationId: string, run: AutomationRun, timestamp: string): void {
-  const event = { automationId, automationRunId: run.id, timestamp };
-  if (run.status === "interrupted") {
-    automationEventEmitter.emit({ ...event, type: "automation.run.interrupted" });
-  } else if (run.status === "failed") {
-    automationEventEmitter.emit({
-      ...event,
-      type: "automation.run.failed",
-      message: run.error?.message ?? "Automation run failed",
-    });
-  } else {
-    automationEventEmitter.emit({ ...event, type: "automation.run.completed", run });
-  }
-}
+class Execution {
+  readonly stream: AutomationRunStreamPersistence;
+  readonly controller = new AbortController();
+  readonly observer = new AbortController();
+  readonly chats = new Set<string>();
+  private readonly output: DeterministicAutomationOutput;
+  private directory: string;
+  private files: Record<string, string> = {};
 
-function mergeRunLogs(chatLogs: AutomationRun["logs"], outputLogs: AutomationRun["logs"]): AutomationRun["logs"] {
-  const byId = new Map<string, AutomationRun["logs"][number]>();
-  for (const logEntry of [...chatLogs, ...outputLogs]) {
-    byId.set(logEntry.id, logEntry);
-  }
-  return [...byId.values()]
-    .sort((left, right) => left.timestamp.localeCompare(right.timestamp))
-    .slice(-MAX_PERSISTED_LOGS);
-}
-
-export class AutomationRunner {
-  private readonly activeRuns = new Map<string, Promise<AutomationRun>>();
-  private readonly activeRunControllers = new Map<string, {
-    controller: AbortController; observer: AbortController; owner: ReturnType<typeof requireExecutionOwnerUser>;
-  }>();
-  private readonly activeRunPersistences = new Map<string, AutomationRunStreamPersistence>();
-
-  private trackRun(runId: string, promise: Promise<AutomationRun>): void {
-    this.activeRuns.set(runId, promise);
-    void promise.then(() => this.activeRuns.delete(runId), (error: unknown) => {
-      this.activeRuns.delete(runId);
-      log.error("Automation execution could not be finalized", { runId, error: String(error) });
+  constructor(readonly run: AutomationRun) {
+    this.directory = run.configSnapshot.directory;
+    this.stream = new AutomationRunStreamPersistence(run);
+    this.output = new DeterministicAutomationOutput(run, {
+      onAppend: entry => {
+        this.stream.handleOutputLog(entry);
+        return this.stream.streamPosition;
+      },
     });
   }
 
-  async resumeRemoteRun(automation: Automation, run: AutomationRun): Promise<boolean> {
-    if (this.activeRuns.has(run.id)) return true;
-    if (!run.chatId || run.status !== "running" || automation.state.activeRunId !== run.id
-      || isAutomationCodeEnabled(run.configSnapshot)) return false;
-    const chat = await chatManager.getChat(run.chatId);
-    if (!chat || !hasRemoteChatContinuity(chat) || !chat.state.lastUserMessageAt) return false;
-    const execution = captureWorkspaceExecutionContext(run.configSnapshot.workspaceId);
-    this.trackRun(run.id, runWithWorkspaceExecutionContext(execution, () => this.executeRun(automation, run, chat)));
-    return true;
+  private async save() {
+    this.observer.signal.throwIfAborted();
+    this.run.updatedAt = createTimestamp();
+    await this.stream.checkpoint(this.run);
+    publishRun(this.run);
   }
 
-  async suspendRemoteRuns(): Promise<void> {
-    await Promise.all([...this.activeRunControllers].map(([runId, { observer, owner }]) =>
-      runWithExecutionOwner(owner, async () => {
-        const run = this.activeRunPersistences.get(runId)?.currentRun;
-        if (!run?.chatId || isAutomationCodeEnabled(run.configSnapshot)) return;
-        const chat = await chatManager.getChatSummary(run.chatId);
-        if (!chat || !hasRemoteChatContinuity(chat)) return;
-        observer.abort(REMOTE_RUN_SUSPENDED);
-        await this.activeRuns.get(runId);
-      })));
+  async stop() {
+    if (this.run.completedAt) return;
+    this.run.trace.stopping = true;
+    this.controller.abort();
+    await Promise.all([this.save(), ...[...this.chats].map(id => chatManager.interruptChat(id, "Automation stopped"))]);
   }
 
-  getLiveTranscript(runId: string) {
-    return this.activeRunPersistences.get(runId)?.liveTranscript;
-  }
-
-  async startAutomationRun(
-    automation: Automation,
-    trigger: AutomationRunTrigger,
-    options: {
-      scheduledFor?: string;
-      attachments?: MessageAttachment[];
-    } = {},
-  ): Promise<AutomationRun> {
-    if (automation.config.useWorktree) {
-      const workspace = await getWorkspace(automation.config.workspaceId);
-      if (!workspace) {
-        throw new DomainError("workspace_not_found", "Workspace not found", {
-          details: { workspaceId: automation.config.workspaceId },
-        });
+  private async prepare(recovery: boolean) {
+    const { run } = this;
+    const config = run.configSnapshot;
+    const { workspaceId, source, model } = config;
+    const workspace = await getWorkspace(workspaceId);
+    if (!workspace) throw new Error("Workspace unavailable");
+    if (workspace.executionTargetRevision !== source.executionTargetRevision) throw new Error("The workspace target changed.");
+    if (!config.definition.model && model.modelID === "default" && config.definition.steps.some(s => s.kind === "agent" && !s.model)) {
+      const available = (await getModelsForWorkspace(workspaceId, workspace)).find(entry => entry.connected);
+      if (!available) throw new Error("No connected model is available for this workspace.");
+      config.model = { providerID: available.providerID, modelID: available.modelID, variant: available.variants?.[0] ?? "" };
+      await this.save();
+    }
+    this.files = await loadAutomationRunFiles(run.id);
+    if (source.kind !== "git" && source.kind !== "branch") return;
+    if (!config.useWorktree) {
+      if (source.dependencies?.length) throw new Error("Enable worktrees to run with pinned repository dependencies.");
+      if (source.repository) this.directory = joinExecutionPath(this.directory, source.repository);
+      const executor = await backendManager.getCommandExecutorAsync(workspaceId, this.directory);
+      const head = await executor.exec("git", ["rev-parse", "HEAD"], { cwd: this.directory });
+      const clean = await executor.exec("git", ["status", "--porcelain"], { cwd: this.directory });
+      if (!head.success || head.stdout.trim() !== source.commit || !clean.success || clean.stdout.trim()) {
+        throw new Error("The workspace checkout differs from the verified revision. Enable worktrees or restore that revision.");
       }
-      assertWorktreesAllowed(workspace);
-    }
-    const scheduledFor = options.scheduledFor ?? createTimestamp();
-    let run = createRunFromAutomation(automation, trigger, scheduledFor, options.attachments);
-    await saveAutomationRun(run, {
-      transcriptChanges: {
-        ...createTranscriptChangeSet(run),
-        revision: `${run.updatedAt}:0`,
-      },
-      beforePersist: options.attachments?.length
-        ? async (tx, userId) => {
-            const claimedAttachments = await attachmentUploadService.claimMessageAttachmentsInTransaction(tx, {
-              userId,
-              scopeKind: "automation",
-              scopeId: automation.config.id,
-              ownerKind: "automation_run",
-              ownerId: run.id,
-              attachments: options.attachments!,
-            });
-            run = {
-              ...run,
-              attachments: claimedAttachments,
-            };
-            return run;
-          }
-        : undefined,
-    });
-    automationEventEmitter.emit({
-      type: "automation.run.scheduled",
-      automationId: automation.config.id,
-      automationRunId: run.id,
-      run,
-      timestamp: createTimestamp(),
-    });
-
-    const execution = captureWorkspaceExecutionContext(automation.config.workspaceId);
-    const promise = runWithWorkspaceExecutionContext(execution, () => this.executeRun(automation, run));
-    this.trackRun(run.id, promise);
-    return {
-      ...run,
-      updatedAt: createTimestamp(),
-    };
-  }
-
-  async recordStartFailure(
-    automation: Automation,
-    trigger: AutomationRunTrigger,
-    options: { scheduledFor?: string } = {},
-    error: unknown,
-  ): Promise<AutomationRun> {
-    const scheduledFor = options.scheduledFor ?? createTimestamp();
-    const run = createRunFromAutomation(automation, trigger, scheduledFor);
-    const now = createTimestamp();
-    const runError = {
-      message: isDomainError(error) ? error.message : String(error),
-      timestamp: now,
-      code: isDomainError(error) ? error.code : "automation_run_start_failed",
-    };
-    const failedRun: AutomationRun = {
-      ...run,
-      status: "failed",
-      completedAt: now,
-      error: runError,
-      updatedAt: now,
-    };
-    await saveAutomationRun(failedRun, {
-      transcriptChanges: {
-        ...createTranscriptChangeSet(failedRun),
-        revision: `${failedRun.updatedAt}:0`,
-      },
-    });
-    emitRunOutcome(automation.config.id, failedRun, now);
-    await this.clearAutomationRunning(automation.config.id, failedRun);
-    return failedRun;
-  }
-
-  async interruptRun(run: AutomationRun, reason = "Automation run interrupted"): Promise<AutomationRun> {
-    this.activeRunControllers.get(run.id)?.controller.abort();
-    if (!run.chatId) {
-      if (this.activeRunControllers.has(run.id)) {
-        const now = createTimestamp();
-        const updated: AutomationRun = {
-          ...run,
-          status: "interrupted",
-          completedAt: now,
-          error: {
-            message: reason,
-            timestamp: now,
-            code: "interrupted",
-          },
-          updatedAt: now,
-        };
-        await saveAutomationRun(updated, {
-          transcriptChanges: createTranscriptChangeSet(updated),
-        });
-        return updated;
-      }
-      throw new DomainError(
-        "automation_run_not_ready",
-        "Automation run cannot be interrupted because its chat has not been created yet",
-        { details: { runId: run.id } },
-      );
-    }
-    const chat = await chatManager.interruptChat(run.chatId, reason);
-    if (!chat) {
-      throw new DomainError(
-        "automation_chat_not_found",
-        "Automation run chat was not found",
-        { details: { runId: run.id, chatId: run.chatId } },
-      );
-    }
-    const streamPersistence = this.activeRunPersistences.get(run.id);
-    const now = createTimestamp();
-    const updated: AutomationRun = {
-      ...run,
-      status: "interrupted",
-      completedAt: now,
-      error: {
-        message: reason,
-        timestamp: now,
-        code: "interrupted",
-      },
-      messages: chat?.state.messages ?? run.messages,
-      logs: isAutomationCodeEnabled(run.configSnapshot)
-        ? streamPersistence?.currentRun.logs ?? run.logs
-        : chat?.state.logs ?? run.logs,
-      toolCalls: chat?.state.toolCalls ?? run.toolCalls,
-      pendingPermissionRequests: chat?.state.pendingPermissionRequests ?? run.pendingPermissionRequests,
-      session: chat?.state.session ?? run.session,
-      worktree: chat?.state.worktree ?? run.worktree,
-      updatedAt: now,
-    };
-    if (streamPersistence) {
-      await streamPersistence.adoptRun(updated);
-    } else {
-      await saveAutomationRun(updated, {
-        transcriptChanges: createTranscriptChangeSet(updated),
-      });
-    }
-    return updated;
-  }
-
-  private async setAutomationRunning(automation: Automation, runId: string): Promise<void> {
-    const current = await loadAutomation(automation.config.id);
-    const source = current ?? automation;
-    await saveAutomation({
-      config: {
-        ...source.config,
-        updatedAt: createTimestamp(),
-      },
-      state: {
-        ...source.state,
-        status: "running",
-        activeRunId: runId,
-        lastRunAt: createTimestamp(),
-        lastError: undefined,
-      },
-    });
-  }
-
-  private async clearAutomationRunning(automationId: string, run: AutomationRun): Promise<void> {
-    const current = await loadAutomation(automationId);
-    if (!current) {
       return;
     }
-    const failed = run.status === "failed";
-    await saveAutomation({
-      config: {
-        ...current.config,
-        updatedAt: createTimestamp(),
-      },
-      state: {
-        ...current.state,
-        status: current.config.enabled ? (failed ? "error" : "enabled") : "paused",
-        activeRunId: current.state.activeRunId === run.id ? undefined : current.state.activeRunId,
-        lastError: failed ? run.error : undefined,
-      },
-    });
+    if (!recovery || !run.chatId) {
+      const pinnedRepositoryCommits = new Map<string, string>();
+      if (source.repository) {
+        if (!source.commit) throw new Error("Missing source repository commit.");
+        pinnedRepositoryCommits.set(source.repository, source.commit);
+        for (const { repository, commit } of source.dependencies ?? []) pinnedRepositoryCommits.set(repository, commit);
+      }
+      run.chatId = crypto.randomUUID();
+      await this.save();
+      const anchor = await chatManager.createAutomationRunChat({
+        chatId: run.chatId, workspaceId, name: `Automation: ${config.name}`, directory: config.directory,
+        modelProviderID: model.providerID, modelID: model.modelID, modelVariant: model.variant,
+        useWorktree: true, baseBranch: config.baseBranch, repositoryBases: config.repositoryBases,
+        pinnedRepositoryCommits: source.repository ? pinnedRepositoryCommits : undefined,
+        syncBaseBranch: false, prepareWorktreeOnCreate: true,
+      });
+      run.worktree = anchor.state.worktree;
+      await this.save();
+    }
+    const path = run.worktree?.worktreePath;
+    if (!path) throw new Error("The pinned worktree is unavailable.");
+    if (source.repository && run.worktree?.group?.repositories.find(r => r.name === source.repository)?.baseCommit !== source.commit) {
+      throw new Error("The repository changed before the worktree was prepared. Refresh the source.");
+    }
+    for (const { repository, commit } of source.dependencies ?? []) {
+      if (run.worktree?.group?.repositories.find(r => r.name === repository)?.baseCommit !== commit) {
+        throw new Error(`Repository ${repository} changed before the worktree was prepared. Refresh the source.`);
+      }
+    }
+    this.directory = source.repository ? joinExecutionPath(path, source.repository) : path;
   }
 
-  private async executeRun(automation: Automation, run: AutomationRun, recoveredChat?: Chat): Promise<AutomationRun> {
-    const abortController = new AbortController();
-    const observer = new AbortController();
-    this.activeRunControllers.set(run.id, { controller: abortController, observer, owner: requireExecutionOwnerUser() });
-    let currentRun = run;
-    let chatId: string | null = null;
-    let unsubscribeChatEvents: (() => void) | undefined;
-    let output: DeterministicAutomationOutput | undefined;
-    let streamPersistence: AutomationRunStreamPersistence | undefined;
+  private async agent(step: AutomationStep, row: AutomationStepRun, input: AutomationObject) {
+    const { run, controller: { signal } } = this;
+    const { workspaceId, name } = run.configSnapshot;
+    const model = step.model ?? run.configSnapshot.model;
+    const recovering = !!row.chatId;
+    const chatId = row.chatId ??= crypto.randomUUID();
+    run.chatId ??= chatId;
+    const dispose = step.output && registerAutomationResult(chatId, run.id, step.output, async value => {
+      signal.throwIfAborted();
+      if (row.submitted && !Bun.deepEquals(row.submitted, value)) throw new Error("Result already received");
+      row.submitted = value;
+      try {
+        await this.save();
+      } catch (error) {
+        delete row.submitted;
+        throw error;
+      }
+    });
+    const unsubscribe = chatEventEmitter.subscribe(event => {
+      if (event.chatId !== chatId) return;
+      switch (event.type) {
+        case "chat.message":
+        case "chat.message.delta":
+        case "chat.log":
+        case "chat.log.delta":
+        case "chat.tool_call":
+          this.stream.handleChatEvent(event);
+          break;
+        default:
+          return;
+      }
+      const base = {
+        automationId: run.automationId, automationRunId: run.id, timestamp: event.timestamp,
+        streamPosition: this.stream.streamPosition,
+      };
+      switch (event.type) {
+        case "chat.message":
+          automationEventEmitter.emit({ ...base, type: "automation.run.message", message: event.message,
+            streamPosition: event.removedMessageIds?.length ? undefined : base.streamPosition });
+          break;
+        case "chat.message.delta":
+          automationEventEmitter.emit({ ...event, ...base, type: "automation.run.message.delta" });
+          break;
+        case "chat.log":
+          automationEventEmitter.emit({ ...base, type: "automation.run.log", log: event.log });
+          break;
+        case "chat.log.delta":
+          automationEventEmitter.emit({ ...event, ...base, type: "automation.run.log.delta" });
+          break;
+        case "chat.tool_call":
+          automationEventEmitter.emit({ ...base, type: "automation.run.tool_call", tool: event.tool });
+          break;
+      }
+    });
     try {
-      if (!recoveredChat) {
-        await this.setAutomationRunning(automation, run.id);
-        currentRun = { ...run, status: "starting", startedAt: createTimestamp(), updatedAt: createTimestamp() };
-        await saveAutomationRun(currentRun, { transcriptChanges: createTranscriptChangeSet(currentRun) });
-      }
-      if (abortController.signal.aborted) {
-        throw new Error("Automation run interrupted");
-      }
-      const chat = recoveredChat ?? await chatManager.createAutomationRunChat({
-        name: `Automation: ${automation.config.name}`,
-        workspaceId: automation.config.workspaceId,
-        modelProviderID: automation.config.model.providerID,
-        modelID: automation.config.model.modelID,
-        modelVariant: automation.config.model.variant,
-        useWorktree: automation.config.useWorktree,
-        baseBranch: automation.config.baseBranch,
-        repositoryBases: automation.config.repositoryBases,
-        directory: automation.config.directory,
-        syncBaseBranch: true,
-        prepareWorktreeOnCreate: true,
-        onRetainedGroup: (retained) => {
-          chatId = retained.config.id;
-          currentRun = { ...currentRun, chatId, worktree: retained.state.worktree };
-        },
-      });
-      chatId = chat.config.id;
-      if (abortController.signal.aborted) {
-        await chatManager.deleteChat(chatId);
-        chatId = null;
-        throw new Error("Automation run interrupted");
-      }
-      unsubscribeChatEvents = chatEventEmitter.subscribe((event: ChatEvent) => {
-        if (event.chatId !== chatId || !isAutomationChatEvent(event)) {
-          return;
-        }
-        streamPersistence?.handleChatEvent(event);
-        if (event.type === "chat.interrupted") observer.abort(REMOTE_RUN_INTERRUPTED);
-        const streamPosition = streamPersistence?.streamPosition;
-        if (event.type === "chat.message") {
-          automationEventEmitter.emit({
-            // A message delta cannot remove merged segments. Refresh from the live snapshot instead.
-            streamPosition: event.removedMessageIds?.length ? undefined : streamPosition,
-            type: "automation.run.message",
-            automationId: automation.config.id,
-            automationRunId: currentRun.id,
-            message: event.message,
-            timestamp: event.timestamp,
-          });
-          return;
-        }
-        if (event.type === "chat.message.delta") {
-          automationEventEmitter.emit({
-            streamPosition,
-            type: "automation.run.message.delta",
-            automationId: automation.config.id,
-            automationRunId: currentRun.id,
-            messageId: event.messageId,
-            role: event.role,
-            delta: event.delta,
-            baseLength: event.baseLength,
-            contentLength: event.contentLength,
-            messageTimestamp: event.messageTimestamp,
-            timestamp: event.timestamp,
-          });
-          return;
-        }
-        if (event.type === "chat.log") {
-          automationEventEmitter.emit({
-            streamPosition,
-            type: "automation.run.log",
-            automationId: automation.config.id,
-            automationRunId: currentRun.id,
-            log: event.log,
-            timestamp: event.timestamp,
-          });
-          return;
-        }
-        if (event.type === "chat.log.delta") {
-          automationEventEmitter.emit({
-            streamPosition,
-            type: "automation.run.log.delta",
-            automationId: automation.config.id,
-            automationRunId: currentRun.id,
-            logId: event.logId,
-            level: event.level,
-            message: event.message,
-            logKind: event.logKind,
-            delta: event.delta,
-            baseLength: event.baseLength,
-            contentLength: event.contentLength,
-            logTimestamp: event.logTimestamp,
-            timestamp: event.timestamp,
-          });
-          return;
-        }
-        if (event.type === "chat.tool_call") {
-          automationEventEmitter.emit({
-            streamPosition,
-            type: "automation.run.tool_call",
-            automationId: automation.config.id,
-            automationRunId: currentRun.id,
-            tool: event.tool,
-            timestamp: event.timestamp,
-          });
-          return;
-        }
-      });
-      currentRun = {
-        ...currentRun,
-        ...(recoveredChat ? {
-          messages: chat.state.messages, logs: chat.state.logs, toolCalls: chat.state.toolCalls,
-          pendingPermissionRequests: chat.state.pendingPermissionRequests,
-        } : {}),
-        chatId,
-        status: "running",
-        session: chat.state.session,
-        worktree: chat.state.worktree,
-        updatedAt: createTimestamp(),
-      };
-      streamPersistence = new AutomationRunStreamPersistence(currentRun);
-      this.activeRunPersistences.set(currentRun.id, streamPersistence);
-      await streamPersistence.persist();
-      if (abortController.signal.aborted) {
-        throw new Error("Automation run interrupted");
-      }
-      if (!recoveredChat) {
-        automationEventEmitter.emit({
-          type: "automation.run.started",
-          automationId: automation.config.id,
-          automationRunId: currentRun.id,
-          run: currentRun,
-          timestamp: createTimestamp(),
-        });
+      await this.save();
+      signal.throwIfAborted();
+      if (recovering) {
+        const chat = await chatManager.getChatSummary(chatId);
+        if (!chat || !hasRemoteChatContinuity(chat)) throw new UnconfirmedExecution("Dispatch unconfirmed after restart; not repeated.");
+        remoteChatRecovery.recover(chat);
+        this.chats.add(chatId);
       } else {
-        automationEventEmitter.emit({
-          type: "automation.run.status",
-          automationId: automation.config.id,
-          automationRunId: currentRun.id,
-          status: currentRun.status,
-          timestamp: createTimestamp(),
+        await chatManager.createAutomationRunChat({
+          chatId, workspaceId, name: `${name}: ${row.name}`, directory: this.directory,
+          modelProviderID: model.providerID, modelID: model.modelID, modelVariant: model.variant,
+          useWorktree: false, prepareWorktreeOnCreate: false, syncBaseBranch: false,
         });
-      }
-
-      const codeMode = isAutomationCodeEnabled(currentRun.configSnapshot);
-      output = codeMode
-        ? new DeterministicAutomationOutput(currentRun, {
-          onAppend: (entry) => {
-            streamPersistence?.handleOutputLog(entry);
-            return streamPersistence?.streamPosition;
-          },
-        })
-        : undefined;
-      if (!recoveredChat && currentRun.attachments?.length) {
-        await attachmentUploadService.shareAttachments({
-          fromOwnerKind: "automation_run",
-          fromOwnerId: currentRun.id,
-          toOwnerKind: "chat",
-          toOwnerId: chatId,
-          attachments: currentRun.attachments,
-        });
-      }
-      if (!recoveredChat && abortController.signal.aborted) {
-        throw new Error("Automation run interrupted");
-      }
-      if (!recoveredChat && output) {
-        await executeDeterministicAutomation({
-          run: currentRun,
-          code: currentRun.configSnapshot.code!,
-          chatId,
-          workspaceId: automation.config.workspaceId,
-          directory: chat.state.worktree?.worktreePath ?? chat.config.directory,
-          signal: abortController.signal,
-          output,
-        });
-        currentRun = output.run;
-      } else if (!recoveredChat) {
+        if (run.attachments?.length) {
+          await attachmentUploadService.shareAttachments({
+            fromOwnerKind: "automation_run", fromOwnerId: run.id, toOwnerKind: "chat", toOwnerId: chatId,
+            attachments: run.attachments,
+          });
+        }
+        signal.throwIfAborted();
+        this.chats.add(chatId);
+        const instructions = step.output ? "\nSubmit the structured result with return_result before finishing." : "";
+        const data = Object.keys(input).length ? `\nInput data (JSON):\n${JSON.stringify(input)}` : "";
         await chatManager.sendMessage(chatId, {
-          message: automation.config.prompt,
-          attachments: currentRun.attachments,
+          message: `${step.prompt}${instructions}${data}`, attachments: run.attachments,
         });
       }
-      const observingRemote = hasRemoteChatContinuity(await chatManager.getChatSummary(chatId) ?? chat);
-      const completedChat = await chatManager.waitForChatIdle(
-        chatId, observingRemote ? Number.POSITIVE_INFINITY : undefined, observingRemote ? observer.signal : undefined,
-      ).catch(async (error: unknown) => {
-        if (!observingRemote || observer.signal.reason !== REMOTE_RUN_INTERRUPTED) throw error;
-        const interrupted = await chatManager.getChat(chat.config.id);
-        if (!interrupted) throw new DomainError("automation_chat_not_found", "The interrupted automation conversation is unavailable.");
-        return interrupted;
-      });
-      const interrupted = abortController.signal.aborted || completedChat.state.error?.code === "interrupted"
-        || observingRemote && observer.signal.reason === REMOTE_RUN_INTERRUPTED;
-      if (!interrupted && completedChat.state.harness?.remoteExecutionLost) {
-        throw new DomainError("automation_execution_lost", "The worker lost the automation's live execution. Cold history recovery does not establish successful completion; the prompt was not repeated.");
+      const chat = await chatManager.waitForChatIdle(chatId, Infinity, this.observer.signal);
+      signal.throwIfAborted();
+      if (chat.state.harness?.remoteExecutionLost || chat.state.harness?.inputs?.some(i => i.admission.status === "unknown")) {
+        throw new UnconfirmedExecution("The provider could not confirm execution. The step was not repeated.");
       }
-      if (!interrupted && recoveredChat && completedChat.state.harness?.inputs?.some((receipt) => receipt.admission.status === "unknown")) {
-        throw new DomainError("automation_input_unconfirmed", "The automation input has no authoritative delivery receipt and was not repeated.");
+      if (chat.state.error || !["idle", "done"].includes(chat.state.status)) {
+        throw new Error(chat.state.error?.message ?? `Chat ${chat.state.status}`);
       }
-      const now = createTimestamp();
-      const failed = !interrupted && (completedChat.state.status === "failed" || completedChat.state.error !== undefined);
-      const completedRun: AutomationRun = {
-        ...currentRun,
-        status: interrupted ? "interrupted" : failed ? "failed" : "completed",
-        completedAt: now,
-        error: completedChat.state.error
-          ? {
-              message: completedChat.state.error.message,
-              timestamp: completedChat.state.error.timestamp,
-              code: completedChat.state.error.code,
-            }
-          : undefined,
-        session: completedChat.state.session,
-        worktree: completedChat.state.worktree,
-        messages: completedChat.state.messages,
-        logs: codeMode ? mergeRunLogs(completedChat.state.logs, currentRun.logs) : completedChat.state.logs,
-        toolCalls: completedChat.state.toolCalls,
-        pendingPermissionRequests: completedChat.state.pendingPermissionRequests,
-        updatedAt: now,
-      };
-      await streamPersistence.adoptRun(completedRun);
-      emitRunOutcome(automation.config.id, completedRun, now);
-      await this.clearAutomationRunning(automation.config.id, completedRun);
-      return completedRun;
-    } catch (error) {
-      if (observer.signal.reason === REMOTE_RUN_SUSPENDED) {
-        await streamPersistence?.persist();
-        return streamPersistence?.currentRun ?? currentRun;
-      }
-      log.error("Automation run failed", {
-        automationId: automation.config.id,
-        runId: currentRun.id,
-        chatId,
-        error: String(error),
-      });
-      const now = createTimestamp();
-      if (output) {
-        currentRun = output.run;
-      }
-      const failedRun: AutomationRun = {
-        ...currentRun,
-        status: abortController.signal.aborted ? "interrupted" : "failed",
-        completedAt: now,
-        error: {
-          message: abortController.signal.aborted ? "Automation run interrupted" : String(error),
-          timestamp: now,
-          ...(abortController.signal.aborted ? { code: "interrupted" }
-            : error instanceof DomainError ? { code: error.code } : {}),
-        },
-        updatedAt: now,
-      };
-      if (streamPersistence) {
-        await streamPersistence.adoptRun(failedRun);
-      } else {
-        await saveAutomationRun(failedRun, {
-          transcriptChanges: createTranscriptChangeSet(failedRun),
-        });
-      }
-      emitRunOutcome(automation.config.id, failedRun, now);
-      await this.clearAutomationRunning(automation.config.id, failedRun);
-      return failedRun;
+      if (step.output && !row.submitted) throw new Error("result_missing: The chat finished without calling return_result.");
+      return row.submitted;
     } finally {
-      unsubscribeChatEvents?.();
-      this.activeRunControllers.delete(run.id);
-      this.activeRunPersistences.delete(run.id);
+      this.chats.delete(chatId);
+      unsubscribe();
+      dispose?.();
+    }
+  }
+
+  async execute(recovery: boolean) {
+    const { run, controller: { signal } } = this;
+    const running = new Set(run.trace.steps.filter(row => row.status === "running").map(row => row.key));
+    try {
+      run.startedAt ??= createTimestamp();
+      run.status = "starting";
+      if (run.trace.stopping) this.controller.abort();
+      signal.throwIfAborted();
+      await this.save();
+      await this.prepare(recovery);
+      run.status = "running";
+      await this.save();
+      await executeGraph(run, signal, () => this.save(), async (step, row, input) => {
+        if (running.has(row.key) && !row.chatId) throw new UnconfirmedExecution("Execution unconfirmed after restart; not repeated.");
+        if (step.kind === "agent") return this.agent(step, row, input);
+        return executeDeterministicAutomation({
+          run, stepKey: row.key, files: this.files, module: step.module!, input,
+          directory: this.directory, workspaceId: run.configSnapshot.workspaceId,
+          chatId: run.chatId ?? run.id, signal, output: this.output,
+        });
+      });
+      const failed = run.trace.steps.find(row => row.status === "unconfirmed")
+        ?? run.trace.steps.find(row => row.status === "failed" || row.status === "interrupted");
+      if (failed) throw new Error(`${failed.name}: ${failed.error}`);
+      signal.throwIfAborted();
+      run.status = "completed";
+    } catch (error) {
+      if (this.observer.signal.reason === shutdown) return;
+      run.status = signal.aborted ? "interrupted" : "failed";
+      run.error = {
+        message: signal.aborted ? "Automation stopped" : error instanceof Error ? error.message : String(error),
+        timestamp: createTimestamp(),
+      };
+      for (const row of run.trace.steps) {
+        if (row.status === "running" || row.status === "waiting") row.status = signal.aborted ? "interrupted" : "skipped";
+      }
+    }
+    run.completedAt = createTimestamp();
+    delete run.trace.stopping;
+    await this.save();
+    await finishCatalog(run);
+    const event = { automationId: run.automationId, automationRunId: run.id, timestamp: run.completedAt };
+    if (run.status === "failed") {
+      automationEventEmitter.emit({ ...event, type: "automation.run.failed", message: run.error!.message });
+    } else if (run.status === "interrupted") {
+      automationEventEmitter.emit({ ...event, type: "automation.run.interrupted" });
+    } else {
+      automationEventEmitter.emit({ ...event, type: "automation.run.completed", run });
     }
   }
 }
 
-export const automationRunner = new AutomationRunner();
+const active = new Map<string, { execution: Execution; done: Promise<void> }>();
+
+export const automationRunner = {
+  start(run: AutomationRun, recovery = false) {
+    if (active.has(run.id)) return;
+    const context = captureWorkspaceExecutionContext(run.configSnapshot.workspaceId);
+    const execution = new Execution(structuredClone(run));
+    const done = runWithWorkspaceExecutionContext(context, () => execution.execute(recovery))
+      .catch(error => { log.error("Failed to finalize automation", { runId: run.id, error: String(error) }); })
+      .finally(() => active.delete(run.id));
+    active.set(run.id, { execution, done });
+  },
+  getLiveTranscript(id: string) {
+    return active.get(id)?.execution.stream.liveTranscript;
+  },
+  async interruptRun(run: AutomationRun) {
+    const job = active.get(run.id);
+    if (!job) throw new DomainError("automation_run_not_ready", "No running execution");
+    await job.execution.stop();
+  },
+  async suspendRemoteRuns() {
+    await Promise.all([...active.values()].map(async ({ execution, done }) => {
+      execution.observer.abort(shutdown);
+      execution.controller.abort();
+      await done;
+    }));
+  },
+};

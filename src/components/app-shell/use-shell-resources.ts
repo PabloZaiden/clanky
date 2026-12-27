@@ -46,7 +46,7 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
     markChatDone,
     deleteChat,
   } = useChats(capabilities.controllerAdministration && privateItemsPreference.showPrivateItems);
-  const automations = useAutomations();
+  const automations = useAutomations(route);
   const {
     sessions: terminalSessions,
     loading: terminalSessionsLoading,
@@ -150,7 +150,7 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
     chats,
     workspaces,
     executionHosts: executionHosts.hosts,
-    automations: automations.automations,
+    automations: automations.routeItems,
   });
   const shellRouteResources = useMemo(() => ({
     chats: { items: chats, loading: chatsLoading, error: chatsError },
@@ -160,14 +160,14 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
       loading: executionHosts.loading,
       error: executionHosts.error,
     },
-    automations: { items: automations.automations, loading: automations.loading, error: automations.error },
+    automations: { items: automations.routeItems, loading: automations.loading, error: automations.error },
     terminalSessions: {
       items: terminalSessions,
       loading: terminalSessionsLoading,
       error: terminalSessionsError,
     },
   }), [
-    automations.automations,
+    automations.routeItems,
     automations.error,
     automations.loading,
     chats,

@@ -12,18 +12,16 @@ import { TerminalSessionComposer } from "./terminal-session-composer";
 import type { UseWorkspaceCreateResult } from "./use-workspace-create";
 import { ComposeChatView } from "./compose-chat-view";
 import { ComposeWorkspaceView } from "./compose-workspace-view";
-import { AutomationComposer } from "./automations-view";
-import type { UseAutomationsResult } from "../../hooks/useAutomations";
+import { automationBackRoute } from "./route-fields";
 import type { UseChatsResult } from "../../hooks/useChats";
 import { ExecutionHostChatComposer } from "./execution-host-chat-composer";
 import { ExecutionHostTerminalComposer } from "./execution-host-terminal-composer";
 
-type ComposeKind = "chat" | "automation" | "workspace" | "terminal-session" | "execution-host-chat" | "execution-host-terminal";
+type ComposeKind = "chat" | "workspace" | "terminal-session" | "execution-host-chat" | "execution-host-terminal";
 
 export function isComposeKind(value: string): value is ComposeKind {
   return [
     "chat",
-    "automation",
     "workspace",
     "terminal-session",
     "execution-host-chat",
@@ -45,9 +43,8 @@ interface ComposeViewProps {
   executionHostsLoading: boolean;
   executionHostsError: string | null;
   refreshExecutionHosts: () => Promise<void>;
-  startAutomationImport: (workspaceId: string) => void;
+  route: WebAppRoute;
   dashboardData: UseDashboardDataResult;
-  automations: UseAutomationsResult;
   workspaces: Workspace[];
   workspacesLoading: boolean;
   workspaceError: string | null;
@@ -70,7 +67,6 @@ export function ComposeView(props: ComposeViewProps) {
     executionHosts,
     executionHostsLoading,
     dashboardData,
-    automations,
     workspaces,
     workspacesLoading,
     workspaceError,
@@ -91,28 +87,15 @@ export function ComposeView(props: ComposeViewProps) {
     );
   }
 
-  if (kind === "automation") {
-    return (
-      <AutomationComposer
-        composeWorkspace={composeWorkspace}
-        workspaces={workspaces}
-        workspacesLoading={workspacesLoading}
-        workspaceError={workspaceError}
-        dashboardData={dashboardData}
-        onWorkspaceChange={dashboardData.handleWorkspaceChange}
-        onCreateAutomation={automations.createAutomation}
-        onImportAutomation={props.startAutomationImport}
-        onPrepareGenerateAutomationCode={automations.prepareGenerateAutomationCode}
-        onGenerateAutomationCode={automations.generateAutomationCode}
-        onTestAutomationCode={automations.testAutomationCode}
-        navigateWithinShell={navigateWithinShell}
-      />
-    );
-  }
-
   if (kind === "chat") {
+    const { runId, step, folder, ownerRepository } = props.route;
+    const back = automationBackRoute(props.route);
+    const context = runId ? { runId, step } : folder ? { folder, repository: ownerRepository } : undefined;
+    if (back && !composeWorkspace) return <ErrorState title="Workspace unavailable" />;
     return (
       <ComposeChatView
+        key={runId ?? props.route["automationId"] ?? "chat"}
+        automationLink={back && context ? { back, context } : undefined}
         composeWorkspace={composeWorkspace}
         returnToHome={props.returnToHome}
         chats={chats}

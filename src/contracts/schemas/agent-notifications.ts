@@ -73,6 +73,17 @@ export const AgentNotificationSchema = z.object({
   ),
 }).strict();
 
+export const AgentNotificationResultSchema = z.discriminatedUnion("ok", [
+  z.object({
+    ok: z.literal(true), completion: z.literal("completed"), status: z.literal("accepted"), message: z.string(),
+  }),
+  z.object({
+    ok: z.literal(false), completion: z.enum(["not_executed", "outcome_unknown"]), code: z.string(),
+    status: z.number().optional(), message: z.string(),
+  }),
+]);
+export type AgentNotificationResult = z.infer<typeof AgentNotificationResultSchema>;
+
 export type AgentNotificationSettings = z.infer<typeof AgentNotificationSettingsSchema>;
 export type SetAgentNotificationSettings = z.infer<typeof SetAgentNotificationSettingsSchema>;
 export type NotificationPreferences = z.infer<typeof NotificationPreferencesSchema>;

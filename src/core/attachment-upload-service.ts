@@ -271,6 +271,7 @@ export class AttachmentUploadService {
       userId: string;
       scopeKind: AttachmentBlobScopeKind;
       scopeId: string;
+      stagingWorkspaceId?: string;
       ownerKind: AttachmentBlobOwnerKind;
       ownerId: string;
       attachments: readonly MessageAttachment[];
@@ -284,6 +285,7 @@ export class AttachmentUploadService {
       userId: input.userId,
       scopeKind: input.scopeKind,
       scopeId: input.scopeId,
+      stagingWorkspaceId: input.stagingWorkspaceId,
       ownerKind: input.ownerKind,
       ownerId: input.ownerId,
       blobIds: blobAttachments.map((attachment) => attachment.blobId),
