@@ -843,10 +843,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       cleanupSteps.push({
         label: "managed credentials",
         run: async () => {
-          const identity = await managedContextIdentityResolver.forChatSnapshot(
-            chat,
-            getChatWorkspaceId(chat),
-          );
+          const identity = await managedContextIdentityResolver.forChatCleanup(chat);
           await managedCredentialService.revokeContextIfConfigured(identity);
         },
       });

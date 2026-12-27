@@ -215,7 +215,7 @@ export function AutomationsView({
     if (route.view === "automation-run") {
       const runId = getRouteString(route, "runId");
       return runId ? <AutomationRunDetail key={runId} automation={automation} runId={runId}
-        history={history} initialStep={getRouteString(route, "step")} onNavigate={onNavigate} />
+        history={history} historyOnly={catalog.historyOnly} initialStep={getRouteString(route, "step")} onNavigate={onNavigate} />
         : <ErrorState title="Run not found" />;
     }
     return <AutomationDetail key={id} automation={automation} history={history}

@@ -334,7 +334,22 @@ test("a worktree chat authors and runs a proof with workspace instructions befor
     });
     expect(preview.source).toMatchObject({ kind: "chat", chatId });
     await Bun.write(join(worktreeDir, ".clanky", "automations", "proof", "automation.d.ts"), preview.typescript);
-    const trace = await runAutomation(application, `${base}/run`, { ...source, inputs: { title: "Spring" } });
+    const upload = `${base}/attachments/upload`;
+    const { data: { uploadId } } = await application.json<{ uploadId: string }>(upload, {
+      method: "POST", body: JSON.stringify({ filename: "caption.txt", mimeType: "text/plain", size: 3 }),
+    }, 201);
+    await application.json(`${upload}/chunk?uploadId=${uploadId}&offset=0`, {
+      method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: new TextEncoder().encode("Art"),
+    });
+    const { data: { attachment } } = await application.json<{
+      attachment: { id: string; blobId: string; filename: string; mimeType: string; size: number };
+    }>(`${upload}/complete`, {
+      method: "POST", body: JSON.stringify({ uploadId }),
+    });
+    const trace = await runAutomation(application, `${base}/run`, {
+      ...source, inputs: { title: "Spring" }, attachments: [attachment],
+    });
+    expect(trace.attachments).toEqual([attachment]);
     const copy = trace.steps.find((step) => step.stepId === "copy");
     expect(copy?.output).toEqual({ caption: "Doors open Friday." });
     expect(await Bun.file(join(worktreeDir, "proof.txt")).text()).toBe("Spring: Doors open Friday.");
@@ -376,7 +391,9 @@ test("a worktree chat authors and runs a proof with workspace instructions befor
     expect(fromBranch.source).toMatchObject({ kind: "branch", commit });
     const branchRun = await runAutomation(application, `${base}/run`, {
       branch, folder: fromBranch.source.folder, expectedRevision: fromBranch.source.revision, inputs: { title: "Summer" },
+      attachments: trace.attachments,
     });
+    expect(branchRun.attachments).toEqual(trace.attachments);
     expect(branchRun.steps.at(-1)?.output).toEqual({ file: "proof.txt" });
     const saved = await application.json<{ configSnapshot: AutomationConfig }>(`/api/automation-runs/${branchRun.runId}`);
     expect(saved.data.configSnapshot.source).toMatchObject({ kind: "branch", ref: branch, commit });
@@ -393,12 +410,16 @@ test("a worktree chat authors and runs a proof with workspace instructions befor
     expect(unavailable.issues).toHaveLength(1);
     const published = `/api/automations/${active.id}`;
     const restart = { runId: trace.runId, step: "proof" };
-    const plan = (await application.json<{ token: string; reuse: string[]; execute: string[] }>(`${published}/plan`, {
-      method: "POST", body: JSON.stringify({ restart }),
+    const plan = (await application.json<{ token: string; reuse: string[]; execute: string[]; changed: string[] }>(`${published}/plan`, {
+      method: "POST", body: JSON.stringify({ restart, attachments: trace.attachments }),
     })).data;
     expect(plan.reuse).toEqual(["copy"]);
     expect(plan.execute).toEqual(["proof"]);
-    const request = { restart, planToken: plan.token, requestKey: crypto.randomUUID() };
+    expect(plan.changed).toEqual(["copy"]);
+    const request = {
+      restart: { ...restart, reuseChanged: plan.changed }, attachments: trace.attachments,
+      planToken: plan.token, requestKey: crypto.randomUUID(),
+    };
     await application.json(`${published}/run`, {
       method: "POST", body: JSON.stringify({ ...request, inputs: { title: "Summer" } }),
     }, 409);

@@ -206,7 +206,7 @@ export function compileAutomation(files: Record<string, string>): AutomationDefi
     };
     return { ...step, kind: module ? "code" : "agent", fingerprint: "" };
   });
-  const modules = automationDigest(Object.keys(files).filter(k => /\.[mc]?ts$/.test(k)).sort().map(k => [k, files[k]]));
+  const modules = automationDigest(Object.keys(files).filter(k => /\.(?:[mc]?ts|json)$/i.test(k)).sort().map(k => [k, files[k]]));
   const ordered: AutomationStep[] = [];
   const remaining = new Map(steps.map(s => [s.id, s]));
   while (remaining.size) {

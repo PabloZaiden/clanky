@@ -16,6 +16,13 @@ export type AttachmentBlobScopeKind = "chat" | "automation";
 export type AttachmentBlobOwnerKind = "chat" | "automation_run";
 export type AttachmentBlobState = "uploading" | "staged" | "attached";
 
+// A context-only automation has no catalog ID in storage until its first run.
+const WORKSPACE_UPLOAD_PREFIX = "workspace:";
+
+export function workspaceAutomationUploadScope(workspaceId: string): string {
+  return WORKSPACE_UPLOAD_PREFIX + workspaceId;
+}
+
 export interface AttachmentBlobRecord {
   id: string;
   userId: string;
@@ -380,6 +387,7 @@ export async function claimStagedAttachmentBlobsInTransaction(
     userId: string;
     scopeKind: AttachmentBlobScopeKind;
     scopeId: string;
+    stagingWorkspaceId?: string;
     ownerKind: AttachmentBlobOwnerKind;
     ownerId: string;
     blobIds: readonly string[];
@@ -403,9 +411,28 @@ export async function claimStagedAttachmentBlobsInTransaction(
         claimed.set(blobId, blob);
         continue;
       }
+      if (input.ownerKind === "automation_run" && input.scopeKind === "automation"
+        && blob.scopeKind === "automation" && blob.scopeId === input.scopeId) {
+        const shared = await tx.run(`
+          INSERT INTO attachment_blob_refs (blob_id, owner_kind, owner_id, created_at)
+          SELECT $1, 'automation_run', $2, $3
+          WHERE EXISTS (
+            SELECT 1 FROM attachment_blob_refs ref
+            JOIN automation_runs r ON r.id = ref.owner_id
+            WHERE ref.blob_id = $1 AND ref.owner_kind = 'automation_run'
+              AND r.user_id = $4 AND r.automation_id = $5 AND r.trace_json IS NOT NULL
+          )
+        `, [blobId, input.ownerId, now, input.userId, input.scopeId]);
+        if (shared.changes) {
+          claimed.set(blobId, blob);
+          continue;
+        }
+      }
       throw new DomainError("attachment_data_invalid", "Uploaded attachment has already been claimed.");
     }
-    if (blob.scopeKind !== input.scopeKind || blob.scopeId !== input.scopeId) {
+    const workspaceUpload = input.stagingWorkspaceId && input.scopeKind === "automation"
+      && blob.scopeId === workspaceAutomationUploadScope(input.stagingWorkspaceId);
+    if (blob.scopeKind !== input.scopeKind || (blob.scopeId !== input.scopeId && !workspaceUpload)) {
       throw new DomainError("attachment_data_invalid", "Uploaded attachment does not belong to this resource.");
     }
     if (blob.state !== "staged" || blob.bytesWritten !== blob.size) {
@@ -415,10 +442,10 @@ export async function claimStagedAttachmentBlobsInTransaction(
     const updated = await tx.run(
       `
         UPDATE attachment_blobs
-        SET state = 'attached', expires_at = NULL, updated_at = $1
+        SET state = 'attached', expires_at = NULL, updated_at = $1, scope_id = $4
         WHERE id = $2 AND user_id = $3 AND state = 'staged'
       `,
-      [now, blobId, input.userId],
+      [now, blobId, input.userId, input.scopeId],
     );
     if (updated.changes !== 1) {
       throw new DomainError("attachment_data_invalid", "Uploaded attachment has already been claimed.");
@@ -434,6 +461,7 @@ export async function claimStagedAttachmentBlobsInTransaction(
     newlyClaimedIds.push(blobId);
     claimed.set(blobId, {
       ...blob,
+      scopeId: input.scopeId,
       state: "attached",
       expiresAt: null,
       updatedAt: now,
@@ -632,7 +660,10 @@ export async function pruneOrphanedAttachmentBlobsInExecutor(
     DELETE FROM attachment_blobs
     WHERE state IN ('uploading', 'staged')
       AND ((scope_kind = 'chat' AND NOT EXISTS (SELECT 1 FROM chats WHERE chats.id = attachment_blobs.scope_id))
-        OR (scope_kind = 'automation' AND NOT EXISTS (SELECT 1 FROM automations WHERE automations.id = attachment_blobs.scope_id)))
+        OR (scope_kind = 'automation'
+          AND NOT EXISTS (SELECT 1 FROM automations WHERE automations.id = attachment_blobs.scope_id)
+          AND NOT EXISTS (SELECT 1 FROM workspaces WHERE workspaces.user_id = attachment_blobs.user_id
+            AND '${WORKSPACE_UPLOAD_PREFIX}' || workspaces.id = attachment_blobs.scope_id)))
   `);
   await executor.run(`
     DELETE FROM attachment_blobs

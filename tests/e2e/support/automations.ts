@@ -21,6 +21,7 @@ interface Run {
 }
 
 interface Trace {
+  attachments: Array<{ id: string; blobId?: string; filename: string }>;
   steps: Array<{ key: string; stepId: string; status: string; output?: unknown; chatId?: string; error?: string }>;
 }
 

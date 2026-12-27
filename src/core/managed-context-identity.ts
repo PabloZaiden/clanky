@@ -4,7 +4,7 @@
 
 import type { ManagedContextIdentity, ManagedContextType } from "@/shared/context-api-key";
 import { getChatWorkspaceId, type Chat } from "@/shared/chat";
-import { loadAutomationRunSummary, loadAutomationRunSummaryByChatId } from "../persistence/automations";
+import { automationRunIdForCleanup, loadAutomationRunSummary, loadAutomationRunSummaryByChatId } from "../persistence/automations";
 import { loadChatMetadata } from "../persistence/chats";
 import { getTerminalSession } from "../persistence/terminal-sessions";
 import { DomainError } from "../domain/domain-error";
@@ -65,6 +65,13 @@ export class ManagedContextIdentityResolver {
       chatId,
       ensureWorkspace("chat", chatId, getChatWorkspaceId(chat), expectedWorkspaceId),
     );
+  }
+
+  async forChatCleanup(chat: Pick<Chat, "config">): Promise<ManagedContextIdentity> {
+    const workspaceId = getChatWorkspaceId(chat);
+    const { id, scope } = chat.config;
+    const runId = scope === "automation" && await automationRunIdForCleanup(id, workspaceId);
+    return runId ? this.createIdentity("automation_run", runId, workspaceId) : this.createIdentity("chat", id, workspaceId);
   }
 
   async forAutomationRun(runId: string, expectedWorkspaceId?: string): Promise<ManagedContextIdentity> {

@@ -126,6 +126,11 @@ The automation owns idempotency and deduplication: a `requestKey` identifies
 a run request, not a notification or other action across runs. Check the
 receiving service before repeating an action whose outcome is uncertain.
 
+For chat or branch runs, stage new attachments under the workspace's
+`automations/attachments/upload` path, even before the first run. To keep
+original inputs, pass the `attachments` from that run's trace. These are
+not files produced by previous steps.
+
 Run with the same selection, inputs, attachments and restart, including
 `planToken`. Review stale plans again. Never retry an uncertain mutation.
 Compare the new trace against the original by step and item key.

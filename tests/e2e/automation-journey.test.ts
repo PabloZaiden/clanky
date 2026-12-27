@@ -47,7 +47,9 @@ test("repair one missing translation without regenerating the other or publishin
     const active = await discoverAutomation(app, id, "exhibition", async () => {
       await mkdir(folder);
       await Bun.write(prompt, "Translate the opening date. [exhibition-caption] [draft]");
-      await Bun.write(join(folder, "rights.ts"), 'export default () => ({ credit: "Demo Studio" });');
+      await Bun.write(join(folder, "rights.json"), '{"credit":"Demo Studio"}');
+      await Bun.write(join(folder, "rights.ts"), `import rights from "./rights.json" with { type: "json" };
+        export default () => rights;`);
       await Bun.write(join(folder, "proof.ts"), `import { writeFile } from "node:fs/promises";
         export default async function run(ctx, { captions, credit }) {
           const markdownContent = [...captions.map(c => c.caption), credit].join("\\n");
@@ -82,13 +84,14 @@ test("repair one missing translation without regenerating the other or publishin
     expect(notices).toEqual([]);
 
     await discoverAutomation(app, id, "exhibition", async () => {
+      await Bun.write(join(folder, "rights.json"), '{"credit":"New Studio"}');
       await Bun.write(prompt, "Translate and submit the opening date. [exhibition-caption]");
     }, current => current.source.revision !== active.source.revision);
     const restart = { runId: first.runId, step: "translate:it" };
     const { data: plan } = await app.json<{ changed: string[]; execute: string[]; token: string }>(`${path}/plan`, {
       method: "POST", body: JSON.stringify({ restart }),
     });
-    expect(plan.changed).toEqual(["translate:fr"]);
+    expect(plan.changed).toEqual(["rights", "translate:fr"]);
     expect(plan.execute).toEqual(["translate:it", "proof"]);
     const repaired = await runAutomation(app, `${path}/run`, {
       restart: { ...restart, reuseChanged: plan.changed }, planToken: plan.token,

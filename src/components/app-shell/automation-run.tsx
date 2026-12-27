@@ -49,10 +49,11 @@ function StepTiming({ step, run, now }: { step: AutomationStepRun; run: Automati
 
 type RunSnapshot = { run: AutomationRun; transcript: ChatTranscript };
 
-export function AutomationRunDetail({ automation, runId, history, initialStep, onNavigate }: {
+export function AutomationRunDetail({ automation, runId, history, historyOnly, initialStep, onNavigate }: {
   automation: Automation;
   runId: string;
   history: AutomationHistory;
+  historyOnly: boolean;
   initialStep?: string;
   onNavigate: (route: WebAppRoute) => void;
 }) {
@@ -100,7 +101,7 @@ export function AutomationRunDetail({ automation, runId, history, initialStep, o
   const graph = !list && run.configSnapshot.definition.steps.length > 1;
   const origin = run.configSnapshot.source.chatId;
   const completed = steps.filter((step) => step.status === "completed" || step.status === "reused").length;
-  const canStart = !readOnly && !config.issue && !config.retired;
+  const canStart = !readOnly && !historyOnly && !config.issue && !config.retired;
   const observed = stream.realtimeStatus === "open";
   const clock = active && observed ? now : Date.parse(run.updatedAt);
   const inspect = (id: string, step = selected) => onNavigate({
@@ -124,7 +125,9 @@ export function AutomationRunDetail({ automation, runId, history, initialStep, o
   }
   return (
     <div className="mx-auto max-w-[900px] space-y-5 [overflow-wrap:anywhere]">
-      <DestinationBack label="Back to automation" onBack={() => onNavigate({ view: "automation", automationId: config.id })} />
+      {historyOnly
+        ? <DestinationBack label="Workspace automations" onBack={() => onNavigate({ view: "automations" })} />
+        : <DestinationBack label="Back to automation" onBack={() => onNavigate({ view: "automation", automationId: config.id })} />}
       {(history.runs?.length ?? 0) > 1 && summary && (
         <SelectField label="Run" fieldWidth="full" value={runId} onChange={(event) => inspect(event.target.value)}>
           {history.runs?.map((item) => <option key={item.id} value={item.id}>{runLabel(item)} · {item.status}</option>)}
@@ -153,7 +156,7 @@ export function AutomationRunDetail({ automation, runId, history, initialStep, o
         </div>
         {detail.error && <ErrorState title="Unable to load run data" description={detail.error.message} />}
         {showInputs && trace && <DataValue label="Run inputs" value={trace.inputs} />}
-        {showInputs && run.attachments?.map((file) => <p key={file.id}>{file.filename}</p>)}
+        {showInputs && trace?.attachments?.map((file) => <p key={file.id}>{file.filename}</p>)}
         {(showInputs || restart !== undefined) && !trace && !detail.error && <LoadingState title="Loading run data" />}
       </div>
       {compare && <RunComparison run={run} trace={trace} onInspect={inspect} />}
@@ -222,7 +225,7 @@ export function AutomationRunDetail({ automation, runId, history, initialStep, o
         </DestinationSection>
       )}
       {restart !== undefined && trace && canStart && (
-        <AutomationRunForm key={config.source.revision} automation={automation} previous={{ ...run, trace }}
+        <AutomationRunForm key={config.source.revision} automation={automation} previous={{ ...run, trace, attachments: trace.attachments }}
           initialStep={restart} onClose={() => setRestart(undefined)} onNavigate={onNavigate} />
       )}
     </div>

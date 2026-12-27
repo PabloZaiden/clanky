@@ -4,7 +4,7 @@ import type { Automation, AutomationRun } from "@/shared";
 import type { AutomationPlan, AutomationStepRun } from "@/shared/automation-workflow";
 import type { ComposerAttachment } from "@/shared/message-attachments";
 import type { RunAutomationRequest } from "@/contracts/schemas";
-import { automationPath, planAutomation, runAutomation } from "../../hooks/useAutomations";
+import { automationExecutionPath, planAutomation, runAutomation } from "../../hooks/useAutomations";
 import { isApiErrorCode } from "../../lib/api-error";
 import { createRestoredComposerAttachments, uploadComposerAttachments } from "../../lib/image-attachments";
 import { ImageAttachmentControl, type ImageAttachmentControlHandle } from "../ImageAttachmentControl";
@@ -66,7 +66,7 @@ export function AutomationRunForm({ automation, previous, initialStep, onClose, 
     setFailure(undefined);
     try {
       const request = prepared.current ??= {
-        attachments: await uploadComposerAttachments(automationPath(id), attachments, { signal }),
+        attachments: await uploadComposerAttachments(automationExecutionPath(automation), attachments, { signal }),
         inputs, requestKey: crypto.randomUUID(),
         ...(step && previous ? { restart: { runId: previous.id, step } } : {}),
       };

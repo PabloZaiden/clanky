@@ -30,6 +30,10 @@ function workspacePath(id: string) {
   return `/api/workspaces/${encodeURIComponent(id)}/automations`;
 }
 
+export function automationExecutionPath({ config }: Automation) {
+  return isManualSource(config.source) ? workspacePath(config.workspaceId) : automationPath(config.id);
+}
+
 export function useAutomations(route: WebAppRoute) {
   const detail = route.view === "automation" || route.view === "automation-run";
   const { workspaceId, contextChatId: chatId, branch, repository } = route;
@@ -46,7 +50,8 @@ export function useAutomations(route: WebAppRoute) {
     },
   });
   const current = scoped && key === context.data?.key ? context.data : undefined;
-  const referencedId = detail && !scoped ? route["automationId"] : undefined;
+  const readStored = !scoped || route.view === "automation-run";
+  const referencedId = detail && readStored ? route["automationId"] : undefined;
   const { data, loading, error, refresh, mutate } = useLiveQuery({
     load: async (signal) => sortAutomations(await apiRequest<Automation[]>("/api/automations?includeChatHistory=1", {
       signal, action: "Fetch automations",
@@ -71,13 +76,18 @@ export function useAutomations(route: WebAppRoute) {
   const purgeRuns = useCallback((id: string) => mutate((signal) =>
     mutation(`${automationPath(id)}/runs`, "DELETE", "Purge automation runs", signal, {})), [mutate]);
   const automations = data?.filter(item => !isManualSource(item.config.source) && !item.config.retired) ?? [];
-  const routeItems = scoped ? current?.automations ?? [] : detail ? extra ? [...(data ?? []), extra] : data ?? [] : automations;
+  const stored = extra ?? (referencedId && data?.find(item => item.config.id === referencedId));
+  const live = current?.automations ?? [];
+  const historyOnly = scoped && stored && !live.some(item => item.config.id === referencedId);
+  const catalog = extra ? [...(data ?? []), extra] : data ?? [];
+  const routeItems = historyOnly ? [stored] : scoped ? live : detail ? catalog : automations;
+  const loadingStored = (data === undefined && loading) || Boolean(lookup && !extra && !referenced.error);
   return {
-    automations, routeItems,
+    automations, routeItems, historyOnly: Boolean(historyOnly),
     issues: current?.issues ?? [],
     refreshContext: context.refresh,
     hasHistoryRecord: !scoped || data?.some(item => item.config.id === route["automationId"]) || route.view === "automation-run",
-    loading: scoped ? !current && context.loading : (data === undefined && loading) || Boolean(lookup && !extra && !referenced.error),
+    loading: (scoped && !current && context.loading) || (readStored && loadingStored),
     error: scoped ? context.error?.message ?? null : error?.message ?? (lookup && referenced.error?.message) ?? null,
     refresh, updateAutomation, purgeRuns,
   };
@@ -123,7 +133,7 @@ export function useAutomationTrace(runId: string, enabled: boolean) {
   return useLiveQuery({
     enabled,
     deps: [runId],
-    load: (signal) => apiRequest<AutomationTrace>(`${automationRunPath(runId)}/trace`, {
+    load: (signal) => apiRequest<AutomationTrace & Pick<AutomationRun, "attachments">>(`${automationRunPath(runId)}/trace`, {
       signal, action: "Read automation steps",
     }),
     realtime: { resources: ["automation-runs"], ids: [runId] },
@@ -134,12 +144,11 @@ export function interruptAutomation(runId: string, signal: AbortSignal) {
   return mutation<AutomationRun>(`${automationRunPath(runId)}/interrupt`, "POST", "Stop run", signal, {});
 }
 
-function submit<T>({ config }: Automation, action: "plan" | "run", request: RunAutomationRequest, signal: AbortSignal) {
-  const { source } = config;
-  const manual = isManualSource(source);
-  const base = manual ? workspacePath(config.workspaceId) : automationPath(config.id);
+function submit<T>(automation: Automation, action: "plan" | "run", request: RunAutomationRequest, signal: AbortSignal) {
+  const { source } = automation.config;
+  const base = automationExecutionPath(automation);
   return mutation<T>(`${base}/${action}`, "POST", action === "run" ? "Start automation" : "Plan automation run", signal,
-    manual ? {
+    isManualSource(source) ? {
       ...request, folder: source.folder, repository: source.repository || undefined, expectedRevision: source.revision,
       ...(source.kind === "chat" ? { chatId: source.chatId } : { branch: source.ref }),
     } : request);

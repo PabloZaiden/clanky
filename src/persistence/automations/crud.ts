@@ -290,6 +290,21 @@ export async function loadAutomationRunSummary(runId: string): Promise<Automatio
   return rowToAutomationRun(row);
 }
 
+// Cleanup must also revoke pre-workflow run credentials without decoding old
+// snapshots or treating their chat IDs as authorization to execute.
+export async function automationRunIdForCleanup(chatId: string, workspaceId: string): Promise<string | undefined> {
+  const userId = await requireResourcePersistenceUserId("chat", chatId, workspaceId);
+  const row = await getSqlConnection().get<{ id: string }>(`
+    SELECT r.id FROM automation_runs r
+    JOIN automations a ON a.id = r.automation_id AND a.user_id = r.user_id
+    WHERE r.user_id = $1 AND a.workspace_id = $2 AND (
+      r.id = (SELECT run_id FROM automation_run_chats WHERE user_id = $1 AND chat_id = $3)
+      OR (r.trace_json IS NULL AND r.chat_id = $3)
+    )
+  `, [userId, workspaceId, chatId]);
+  return row?.id;
+}
+
 export async function loadAutomationRunSummaryByChatId(chatId: string): Promise<AutomationRun | null> {
   const userId = await requireResourcePersistenceUserId("chat", chatId);
   const row = await getSqlConnection().get<Record<string, unknown>>(`

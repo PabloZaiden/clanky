@@ -266,8 +266,13 @@ the declarations, or `?types=steps` and append the worker skill's
 `references/context.d.ts` from the same version.
 For the default branch or workspace directory POST `/api/automations/:id/run` instead. Both accept
 `inputs` and a `requestKey` for deduplication. A manual run has real effects.
-HTTP 202 identifies a durable run; inspect `/api/automation-runs/:id/trace`
-for step inputs, outputs, errors and chat references. Closing the caller
+For chat or branch runs, stage files under
+`/api/workspaces/:id/automations/attachments/upload` before admission. For
+default-branch or directory runs, use `/api/automations/:id/attachments/upload`.
+Pass the completed `attachments` to the run. HTTP 202 identifies a durable
+run; inspect `/api/automation-runs/:id/trace` for inputs, attachments, outputs,
+errors and chat references. A new run of the same automation can reuse the
+returned attachments while the original run still owns them. Closing the caller
 does not stop it. POST `interrupt` on that run to stop it.
 
 For a partial start, POST the same request to `plan` with

@@ -118,6 +118,7 @@ export async function startAutomation(target: Target, request: RunAutomationRequ
       beforePersist: request.attachments.length ? async (db, userId) => {
         run.attachments = await attachmentUploadService.claimMessageAttachmentsInTransaction(db, {
           userId, scopeKind: "automation", scopeId: id, ownerKind: "automation_run", ownerId: run.id,
+          stagingWorkspaceId: typeof target === "string" ? undefined : workspaceId,
           attachments: request.attachments,
         });
         return run;

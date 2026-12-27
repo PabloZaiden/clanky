@@ -88,9 +88,14 @@ export const runsRoutes = defineRoutes({
     },
   },
   "/api/automation-runs/:id/trace": {
-    ...run, description: "Inspect the run inputs, step states, typed results, errors, managed chats and reuse provenance.",
+    ...run, description: "Inspect the run inputs, attachments, step states, typed results, errors, managed chats and reuse provenance.",
     operations: { GET: { requestSchema: undefined, querySchema: undefined, automation: read } },
-    GET(_req, ctx) { return respond(async () => (await loadAutomationRun(ctx.params["id"]!))?.trace ?? missing()); },
+    GET(_req, ctx) {
+      return respond(async () => {
+        const current = await loadAutomationRun(ctx.params["id"]!);
+        return current ? { ...current.trace, attachments: current.attachments ?? [] } : missing();
+      });
+    },
   },
   "/api/automation-runs/:id/interrupt": {
     ...run, description: "Request cancellation of this run and its active steps.",

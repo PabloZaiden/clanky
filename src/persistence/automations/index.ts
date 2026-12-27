@@ -12,6 +12,7 @@ export {
   loadAutomationRunByRequestKey,
   loadAutomationRunSummary,
   loadAutomationRunSummaryByChatId,
+  automationRunIdForCleanup,
   listAutomationRuns,
   activeCatalogRunId,
   hasActiveChatAutomation,
