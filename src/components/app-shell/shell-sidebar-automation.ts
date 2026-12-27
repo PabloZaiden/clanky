@@ -6,7 +6,7 @@ import type {
 import type { Automation, Workspace } from "@/shared";
 import { isManualSource } from "@/shared/automation-workflow";
 import type { ShellSidebarActionHandlers } from "./shell-sidebar-types";
-import { EditIcon, PauseIcon, PlayIcon, formatStatusLabel, getAutomationStatusBadgeVariant } from "../common";
+import { EditIcon, PauseIcon, PlayIcon, formatStatusLabel } from "../common";
 import {
   getPrivateHidden,
   privateActions,
@@ -106,8 +106,6 @@ export function createAutomationSidebarNode(
     id: `automation:${automation.config.id}`,
     title: automation.config.name,
     subtitle: workspace.name,
-    badge: automationStatusLabel(automation),
-    badgeVariant: getAutomationStatusBadgeVariant(automation.state.status),
     route: { view: "automation", automationId: automation.config.id },
     actions,
     pinnable: true,
