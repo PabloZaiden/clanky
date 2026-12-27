@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { E2EApplication } from "./support/application";
@@ -56,6 +58,7 @@ test("an MCP client reads its project and a user approves a requested change", a
     const listedTools = await client.listTools(undefined, { timeout: OPERATION_TIMEOUT_MS });
     const toolNames = listedTools.tools.map((entry) => entry.name);
     expect(toolNames).toContain("clanky_exec_workspace");
+    expect(toolNames).toContain("clanky_read_tool_result");
     expect(toolNames).not.toContain("clanky_exec_server");
     const page = await call<{ items: Array<{ id: string }> }>("clanky_list_chats", {});
     expect(page.items.map((entry) => entry.id)).toContain(chat.config.id);
@@ -76,6 +79,167 @@ test("an MCP client reads its project and a user approves a requested change", a
         exitCode: 0,
       },
     });
+    // Concurrent workspace exec calls overlap in parallel (deterministic two-file rendezvous).
+    const barrierA = join(application.runDirectory, ".exec-barrier-a");
+    const barrierB = join(application.runDirectory, ".exec-barrier-b");
+    const rendezvousScript = (mine: string, peer: string, tag: string) =>
+      `const fs=require("node:fs");fs.writeFileSync(${JSON.stringify(mine)},"1");`
+      + `const deadline=Date.now()+4000;while(!fs.existsSync(${JSON.stringify(peer)})){`
+      + `if(Date.now()>deadline)process.exit(2);Bun.sleepSync(10);}console.log(${JSON.stringify(tag)});`;
+    const [parallelA, parallelB] = await Promise.all([
+      call<{ ok: boolean; data: { success: boolean; stdout: string; exitCode: number } }>("clanky_exec_workspace", {
+        workspace: workspace.id,
+        command: process.execPath,
+        args: ["-e", rendezvousScript(barrierA, barrierB, "parallel-a")],
+      }),
+      call<{ ok: boolean; data: { success: boolean; stdout: string; exitCode: number } }>("clanky_exec_workspace", {
+        workspace: workspace.id,
+        command: process.execPath,
+        args: ["-e", rendezvousScript(barrierB, barrierA, "parallel-b")],
+      }),
+    ]);
+    expect(parallelA).toMatchObject({ ok: true, data: { success: true, stdout: "parallel-a\n", exitCode: 0 } });
+    expect(parallelB).toMatchObject({ ok: true, data: { success: true, stdout: "parallel-b\n", exitCode: 0 } });
+    await Promise.all([rm(barrierA, { force: true }), rm(barrierB, { force: true })]);
+
+    // Aborting a workspace exec request terminates the running child process cleanly.
+    const cancelPidFile = join(application.runDirectory, ".exec-cancel.pid");
+    const cancelController = new AbortController();
+    const cancelledRequest = requestWithCookies(application, cookies, `/api/workspaces/${workspace.id}/exec`, {
+      method: "POST",
+      headers: { origin: application.baseUrl },
+      signal: cancelController.signal,
+      body: JSON.stringify({
+        command: process.execPath,
+        args: ["-e", `require("node:fs").writeFileSync(${JSON.stringify(cancelPidFile)}, String(process.pid)); setTimeout(() => {}, 30000);`],
+      }),
+    }).catch(() => null);
+    const spawnedPid = await pollUntil(
+      async () => {
+        const text = await readFile(cancelPidFile, "utf8").catch(() => "");
+        const parsed = Number.parseInt(text.trim(), 10);
+        return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+      },
+      (pid): pid is number => pid !== null,
+      { timeoutMs: OPERATION_TIMEOUT_MS, description: "cancelled workspace exec pid" },
+    );
+    cancelController.abort();
+    await cancelledRequest;
+    await pollUntil(
+      async () => {
+        try { process.kill(spawnedPid, 0); return true; } catch { return false; }
+      },
+      (alive) => !alive,
+      { timeoutMs: OPERATION_TIMEOUT_MS, description: "cancelled workspace exec process termination" },
+    );
+    await rm(cancelPidFile, { force: true });
+
+    // Large tool results spill to a session artifact and reconstruct losslessly via clanky_read_tool_result,
+    // including 4-byte emoji surrogate pairs straddling the 256 Ki-char write boundary.
+    const utf8Line = "línea-ñ-á-🚀-" + "x".repeat(160) + "\n";
+    const expectedLargeStdout = "a".repeat(261_700) + "🚀x".repeat(400) + utf8Line.repeat(300);
+    const spilled = await call<{
+      ok: boolean;
+      storedAsArtifact: boolean;
+      artifactId: string;
+      toolName: string;
+      totalBytes: number;
+      totalLines: number;
+      preview: string;
+      readTool: string;
+    }>("clanky_exec_workspace", {
+      workspace: workspace.id,
+      command: process.execPath,
+      args: ["-e", `process.stdout.write("a".repeat(261700) + "🚀x".repeat(400) + ${JSON.stringify(utf8Line)}.repeat(300));`],
+    });
+    expect(spilled).toMatchObject({
+      ok: true,
+      storedAsArtifact: true,
+      toolName: "clanky_exec_workspace",
+      readTool: "clanky_read_tool_result",
+    });
+    expect(spilled.totalBytes).toBeGreaterThan(300_000);
+    expect(spilled.preview.length).toBeGreaterThan(0);
+    let reconstructed = "";
+    let byteOffset: number | null = 0;
+    let chunks = 0;
+    while (byteOffset !== null) {
+      const part: {
+        ok: boolean;
+        content: string;
+        nextByteOffset: number | null;
+        eof: boolean;
+      } = await call("clanky_read_tool_result", {
+        artifactId: spilled.artifactId,
+        byteOffset,
+        maxBytes: 60_000,
+      });
+      expect(part.ok).toBe(true);
+      expect(part.content).not.toContain("\uFFFD");
+      reconstructed += part.content;
+      chunks += 1;
+      byteOffset = part.nextByteOffset;
+      if (part.eof) break;
+    }
+    expect(chunks).toBeGreaterThanOrEqual(5);
+    const parsedReconstructed = JSON.parse(reconstructed) as { ok: boolean; data: { stdout: string; exitCode: number } };
+    expect(parsedReconstructed.ok).toBe(true);
+    expect(parsedReconstructed.data.exitCode).toBe(0);
+    expect(parsedReconstructed.data.stdout).toBe(expectedLargeStdout);
+
+    // Reject mid-UTF-8 byteOffset and undersized maxBytes that cannot advance past a multibyte character.
+    const rocketByteOffset = Buffer.from(reconstructed, "utf8").indexOf(Buffer.from("🚀", "utf8"));
+    expect(rocketByteOffset).toBeGreaterThan(0);
+    const callError = async (args: Record<string, unknown>) => {
+      const result = await client.callTool(
+        { name: "clanky_read_tool_result", arguments: args },
+        undefined,
+        { timeout: OPERATION_TIMEOUT_MS },
+      );
+      expect(result.isError).toBe(true);
+      const text = (result.content as Array<{ type: string; text?: string }>).find((entry) => entry.type === "text")?.text;
+      return JSON.parse(text ?? "{}") as { ok: boolean; code: string };
+    };
+    expect(await callError({ artifactId: spilled.artifactId, byteOffset: rocketByteOffset + 1, maxBytes: 16 }))
+      .toMatchObject({ ok: false, code: "invalid_arguments" });
+    expect(await callError({ artifactId: spilled.artifactId, byteOffset: rocketByteOffset, maxBytes: 1 }))
+      .toMatchObject({ ok: false, code: "invalid_arguments" });
+
+    // Long single-line JSON accumulates across 64 KiB read buffers, aligns UTF-8, and directs continuation to nextByteOffset.
+    const linePart = await call<{
+      ok: boolean;
+      lineStart: number;
+      returnedLines: number;
+      returnedBytes: number;
+      nextLine: number | null;
+      nextByteOffset: number | null;
+      lineTruncated: boolean;
+      hint?: string;
+      content: string;
+    }>("clanky_read_tool_result", {
+      artifactId: spilled.artifactId,
+      lineStart: 1,
+      maxLines: 5,
+      maxBytes: 120_000,
+    });
+    expect(linePart.ok).toBe(true);
+    expect(linePart.lineStart).toBe(1);
+    expect(linePart.lineTruncated).toBe(true);
+    expect(linePart.nextLine).toBeNull();
+    expect(linePart.returnedBytes).toBeGreaterThan(65_536);
+    expect(linePart.returnedBytes).toBeLessThanOrEqual(120_000);
+    expect(linePart.nextByteOffset).toBe(linePart.returnedBytes);
+    expect(linePart.hint).toContain("nextByteOffset");
+    expect(linePart.content).not.toContain("\uFFFD");
+    const lineTail = await call<{ ok: boolean; content: string }>("clanky_read_tool_result", {
+      artifactId: spilled.artifactId,
+      byteOffset: linePart.nextByteOffset,
+      maxBytes: 180_000,
+    });
+    expect(reconstructed.startsWith(linePart.content + lineTail.content)).toBe(true);
+
+    expect(await callError({ artifactId: "non-existent-artifact-id" }))
+      .toMatchObject({ ok: false, code: "control_artifact_unavailable" });
     expect(await human<{ requireApproval: boolean }>("/api/control/approval-policy")).toEqual({ requireApproval: false });
     expect(await human<{ requireApproval: boolean }>("/api/control/approval-policy", "PUT", { requireApproval: true }))
       .toEqual({ requireApproval: true });

@@ -1,7 +1,7 @@
 import { DomainError } from "../domain/domain-error";
 import type { OperationResult } from "../core/clanky-operation-service";
 
-const MAX_RESPONSE_BYTES = 200_000;
+const VOICE_MAX_RESPONSE_BYTES = 200_000;
 
 export async function readOperationResponse(
   response: Response | undefined, prefix: "voice" | "control",
@@ -14,6 +14,7 @@ export async function readOperationResponse(
   }
   const reader = response.body?.getReader();
   if (!reader) throw new DomainError(`${prefix}_operation_response`, "The operation returned an empty response.");
+  const maxResponseBytes = prefix === "voice" ? VOICE_MAX_RESPONSE_BYTES : Number.POSITIVE_INFINITY;
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
@@ -21,10 +22,10 @@ export async function readOperationResponse(
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > MAX_RESPONSE_BYTES) {
+      if (size > maxResponseBytes) {
         await reader.cancel();
         return { ok: false, status: response.status, code: `${prefix}_operation_response_too_large`,
-          message: `The response exceeds ${MAX_RESPONSE_BYTES} bytes. Use paging or a targeted read. A successful mutation may already have taken effect; do not repeat it.` };
+          message: `The response exceeds ${maxResponseBytes} bytes. Use paging or a targeted read. A successful mutation may already have taken effect; do not repeat it.` };
       }
       chunks.push(value);
     }

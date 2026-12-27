@@ -19,6 +19,10 @@ import { agentNotificationService } from "./agent-notification-service";
 import type { ManagedContextIdentity } from "@/shared/context-api-key";
 
 const MAX_PENDING = 16;
+const CONCURRENT_CONFIRM_OPERATIONS = new Set([
+  "POST /api/workspaces/:id/exec",
+  "POST /api/execution-hosts/:kind/:id/exec",
+]);
 const log = createLogger("core:control-actions");
 
 export type ConfirmedWriteExecutor = (input: ExecuteOperationInput, maxBytes?: number) => Promise<OperationResult>;
@@ -129,11 +133,20 @@ export class ControlActions {
     afterConfirmed?: ConfirmationContinuation;
   }): Promise<OperationResult | Record<string, unknown>> {
     const { requestId, confirmationDescription, maxBytes } = options;
-    const prepared = await this.options.service.prepareWithFiles(this.authority, input, { signal: this.signal, bounded: true, maxBytes });
+    const prepared = await this.options.service.prepareWithFiles(this.authority, input, {
+      signal: this.signal,
+      bounded: !CONCURRENT_CONFIRM_OPERATIONS.has(input.operationId),
+      maxBytes,
+    });
     let retained = false;
     try {
       await this.authority.validate?.(prepared, this.signal);
       if (prepared.metadata.automation!.policy === "read") return await this.perform(prepared);
+      if (prepared.metadata.automation!.policy === "confirm"
+        && CONCURRENT_CONFIRM_OPERATIONS.has(prepared.id)
+        && !await this.options.requiresConfirmation()) {
+        return await this.performWithContinuation(prepared, options.afterConfirmed);
+      }
       return await this.serial(async () => {
         if (prepared.metadata.automation!.policy !== "confirm") return await this.perform(prepared);
         if (!await this.options.requiresConfirmation()) {
@@ -191,6 +204,19 @@ export class ControlActions {
     try {
       if (!approved) {
         return { ok: true, code: "confirmation_rejected", completion: "not_executed" };
+      }
+      if (CONCURRENT_CONFIRM_OPERATIONS.has(pending.operation.id)) {
+        const mismatch = await this.serial<OperationResult | null>(async () => {
+          await this.authority.validate?.(pending.operation, this.signal);
+          const revision = await this.options.service.targetRevision(this.authority, pending.operation, this.signal);
+          if (revision !== pending.revision) {
+            return { ok: false, operationId: pending.operation.id, code: "confirmation_target_changed", completion: "not_executed",
+              message: "The target changed since the dialog opened. Read it again and request a new confirmation." };
+          }
+          return null;
+        });
+        if (mismatch) return mismatch;
+        return await this.performWithContinuation(pending.operation, pending.afterConfirmed);
       }
       const result = await this.serial<OperationResult>(async () => {
         await this.authority.validate?.(pending.operation, this.signal);

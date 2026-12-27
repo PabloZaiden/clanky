@@ -9,7 +9,6 @@
 
 import { z } from "zod";
 import type { AutomationValue } from "@/shared/automation-workflow";
-import { CONTROL_REQUEST_MAX_BYTES } from "@/contracts/schemas/control";
 import type { CommandExecutor } from "./command-executor";
 import type { DeterministicAutomationRuntimeOptions } from "./deterministic-automation-runtime";
 import { joinExecutionPath, normalizeExecutionRoot } from "./execution-path";
@@ -58,9 +57,6 @@ const execFileAsync = promisify(execFile);
 const CONTROL_MODE = process.argv[2] !== "--worker";
 const directory = import.meta.dirname;
 const MAX_EXPLICIT_OUTPUT_CHUNK = 16 * 1024;
-const MAX_CONTROL_INPUT_BYTES = ${CONTROL_REQUEST_MAX_BYTES};
-const MAX_CONTROL_RESULT_BYTES = 1024 * 1024;
-const CONTROL_REQUEST_TIMEOUT_MS = 30_000;
 const CONTROL_TOOLS = new Map(${JSON.stringify(Object.keys(controlToolSchemas).map(name => [name, toolMethod(name)]))});
 const OPERATION_GROUPS = ${JSON.stringify(automationSdk().namespaces)};
 
@@ -103,10 +99,7 @@ function controlRequestBody(message) {
   if (!isRecord(message.input) || Array.isArray(message.input)) {
     throw new Error("Clanky control input must be an object");
   }
-  const body = JSON.stringify({ input: message.input });
-  if (Buffer.byteLength(body, "utf8") > MAX_CONTROL_INPUT_BYTES) {
-    throw new Error("Clanky control input exceeds 256 KiB");
-  }
+  JSON.stringify({ input: message.input });
 }
 
 class ControlRequestError extends Error {}
@@ -116,10 +109,7 @@ async function executeControllerRequest(message, signal) {
   if (signal.aborted) throw new Error("Aborted");
   const id = crypto.randomUUID();
   const filename = "response-" + id + ".json";
-  const controller = new AbortController();
-  const requestSignal = AbortSignal.any([signal, controller.signal]);
-  const changes = watch(directory, { signal: requestSignal });
-  const timer = setTimeout(() => controller.abort(), CONTROL_REQUEST_TIMEOUT_MS);
+  const changes = watch(directory, { signal });
   let completed = false;
   try {
     const first = changes.next();
@@ -128,9 +118,6 @@ async function executeControllerRequest(message, signal) {
     while (!change.done) {
       if (change.value.filename === filename) {
         const content = await readFile(join(directory, filename), "utf8");
-        if (Buffer.byteLength(content) > MAX_CONTROL_RESULT_BYTES + 8192) {
-          throw new ControlRequestError("Clanky control result exceeds 1 MiB; inspect current state before retrying");
-        }
         const response = JSON.parse(content);
         await unlink(join(directory, filename));
         if (!isRecord(response) || typeof response.ok !== "boolean") {
@@ -145,15 +132,11 @@ async function executeControllerRequest(message, signal) {
     throw new ControlRequestError("The execution response channel closed.");
   } catch (error) {
     if (signal.aborted) throw new Error("Aborted");
-    if (controller.signal.aborted) {
-      throw new Error("Clanky control request timed out; outcome may be unknown, inspect current state before retrying");
-    }
     if (error instanceof ControlRequestError) throw error;
     throw new Error("Execution response failed; outcome may be unknown, inspect current state before retrying");
   } finally {
     if (!completed) sendControl({ type: "request.cancel", id });
     await changes.return();
-    clearTimeout(timer);
   }
 }
 
@@ -613,7 +596,10 @@ export async function launchDeterministicAutomationOnHost(
       throw new Error("Failed to write runner script to workspace host");
     }
     const written = executor.writeFileStream
-      ? (await executor.writeFileStream(stepPath, new Blob([payload]).stream(), { signal })).success
+      ? (await executor.writeFileStream(stepPath, new Blob([payload]).stream(), {
+        signal,
+        createRetryStream: () => new Blob([payload]).stream(),
+      })).success
       : await executor.writeFile(stepPath, payload);
     signal.throwIfAborted();
     if (!written) throw new Error("Failed to send the frozen automation step to the workspace host");
@@ -659,7 +645,14 @@ export async function launchDeterministicAutomationOnHost(
               if (requestSignal.aborted) return;
               const responsePath = `${tempDir}/response-${message.id}.json`;
               const stagingPath = `${responsePath}.pending`;
-              if (!await executor.writeFile(stagingPath, JSON.stringify({ ok: true, value }))) {
+              const serializedResponse = JSON.stringify({ ok: true, value });
+              const responseWritten = executor.writeFileStream
+                ? (await executor.writeFileStream(stagingPath, new Blob([serializedResponse]).stream(), {
+                  signal: requestSignal,
+                  createRetryStream: () => new Blob([serializedResponse]).stream(),
+                })).success
+                : await executor.writeFile(stagingPath, serializedResponse);
+              if (!responseWritten) {
                 throw new Error("Failed to write the runner control result on its execution host.");
               }
               const moved = await executor.movePath(stagingPath, responsePath);

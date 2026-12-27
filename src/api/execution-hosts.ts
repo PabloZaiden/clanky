@@ -165,6 +165,7 @@ export const executionHostRoutes = defineRoutes({
       },
     },
     async POST(req, ctx): Promise<Response> {
+      ctx.server?.timeout(req, 0);
       const validation = await parseAndValidate(ExecutionHostExecRequestSchema, req);
       if (!validation.success) {
         return validation.response;

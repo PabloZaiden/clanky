@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createPublicKey } from "node:crypto";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { publishBackgroundResult } from "./providers/background-work";
@@ -400,6 +400,122 @@ test.concurrent("users enroll a worker, iterate on a plan and implement it in on
     expect(report).toContain("Updated exhibition instructions");
     expect(report).toContain("exhibition-reminder");
     expect(await gitStatus(git)).toBe("");
+
+    // Restarting only the worker invalidates the controller's cached Mesh execution session;
+    // the next workspace exec must transparently open a fresh session and succeed.
+    await restartMeshNode(worker);
+    const recoveredExec = await pollUntil(
+      async () => await meshJsonRequest<{ success: boolean; stdout: string; exitCode: number }>(
+        controller,
+        `/api/workspaces/${encodeURIComponent(workspace.body.id)}/exec`,
+        { method: "POST", body: { command: "echo", args: ["mesh-session-recovered"] } },
+      ),
+      (result) => result.status === 200 && result.body.stdout === "mesh-session-recovered\n",
+      { timeoutMs: MESH_OPERATION_TIMEOUT_MS, description: "transparent Mesh session recovery after worker restart" },
+    );
+    expect(recoveredExec.body).toMatchObject({ success: true, stdout: "mesh-session-recovered\n", exitCode: 0 });
+
+    // Concurrent Mesh workspace exec calls overlap and stream >300 KB output without hitting output caps.
+    const meshBarrierA = join(fixtureDirectory, ".mesh-exec-barrier-a");
+    const meshBarrierB = join(fixtureDirectory, ".mesh-exec-barrier-b");
+    const meshRendezvous = (mine: string, peer: string, tag: string) =>
+      `const fs=require("node:fs");fs.writeFileSync(${JSON.stringify(mine)},"1");`
+      + `const deadline=Date.now()+4000;while(!fs.existsSync(${JSON.stringify(peer)})){`
+      + `if(Date.now()>deadline)process.exit(2);Bun.sleepSync(10);}console.log(${JSON.stringify(tag)});`;
+    const [meshParallelA, meshParallelB, meshLarge] = await Promise.all([
+      meshJsonRequest<{ success: boolean; stdout: string; exitCode: number }>(
+        controller,
+        `/api/workspaces/${encodeURIComponent(workspace.body.id)}/exec`,
+        { method: "POST", body: { command: process.execPath, args: ["-e", meshRendezvous(meshBarrierA, meshBarrierB, "mesh-a")] } },
+      ),
+      meshJsonRequest<{ success: boolean; stdout: string; exitCode: number }>(
+        controller,
+        `/api/workspaces/${encodeURIComponent(workspace.body.id)}/exec`,
+        { method: "POST", body: { command: process.execPath, args: ["-e", meshRendezvous(meshBarrierB, meshBarrierA, "mesh-b")] } },
+      ),
+      meshJsonRequest<{ success: boolean; stdout: string; exitCode: number }>(
+        controller,
+        `/api/workspaces/${encodeURIComponent(workspace.body.id)}/exec`,
+        { method: "POST", body: { command: process.execPath, args: ["-e", `process.stdout.write("M".repeat(350_000));`] } },
+      ),
+    ]);
+    expect(meshParallelA.status).toBe(200);
+    expect(meshParallelA.body).toMatchObject({ success: true, stdout: "mesh-a\n", exitCode: 0 });
+    expect(meshParallelB.status).toBe(200);
+    expect(meshParallelB.body).toMatchObject({ success: true, stdout: "mesh-b\n", exitCode: 0 });
+    expect(meshLarge.status).toBe(200);
+    expect(meshLarge.body.success).toBe(true);
+    expect(meshLarge.body.stdout).toHaveLength(350_000);
+
+    // Aborting a Mesh workspace exec propagates through Mesh Relay and terminates the worker child process.
+    const meshCancelPidFile = join(fixtureDirectory, ".mesh-exec-cancel.pid");
+    const meshAbort = new AbortController();
+    const meshCancelled = meshJsonRequest(
+      controller,
+      `/api/workspaces/${encodeURIComponent(workspace.body.id)}/exec`,
+      {
+        method: "POST",
+        signal: meshAbort.signal,
+        body: {
+          command: process.execPath,
+          args: ["-e", `require("node:fs").writeFileSync(${JSON.stringify(meshCancelPidFile)}, String(process.pid)); setTimeout(() => {}, 30000);`],
+        },
+      },
+    ).catch(() => null);
+    const meshSpawnedPid = await pollUntil(
+      async () => {
+        const text = await readFile(meshCancelPidFile, "utf8").catch(() => "");
+        const parsed = Number.parseInt(text.trim(), 10);
+        return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+      },
+      (pid): pid is number => pid !== null,
+      { timeoutMs: MESH_OPERATION_TIMEOUT_MS, description: "cancelled Mesh workspace exec pid" },
+    );
+    meshAbort.abort();
+    await meshCancelled;
+    await pollUntil(
+      async () => {
+        try { process.kill(meshSpawnedPid, 0); return true; } catch { return false; }
+      },
+      (alive) => !alive,
+      { timeoutMs: MESH_OPERATION_TIMEOUT_MS, description: "cancelled Mesh workspace exec process termination" },
+    );
+
+    // Unauthenticated callers cannot force unbounded allocations on /api/mesh/internal/harness/rpc.
+    const { request: httpRequest } = await import("node:http");
+    const unauthOversizedStatus = await new Promise<number>((resolve, reject) => {
+      const target = new URL(`${worker.baseUrl}/api/mesh/internal/harness/rpc`);
+      const req = httpRequest(
+        {
+          hostname: target.hostname,
+          port: Number(target.port),
+          path: target.pathname,
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "content-length": String(90 * 1024 * 1024),
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on("error", reject);
+      req.write("{}");
+      req.end();
+    });
+    expect(unauthOversizedStatus).toBe(413);
+    const forgedLease = await fetch(`${worker.baseUrl}/api/mesh/internal/harness/rpc`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-clanky-mesh-session-id": "non-existent-lease",
+        "x-clanky-mesh-session-token": "forged-token",
+      },
+      body: JSON.stringify({ pad: "x".repeat(1_024) }),
+    });
+    expect(forgedLease.status).toBe(401);
   } catch (error) {
     failure = error;
     for (const node of nodes) console.error(meshNodeDiagnostics(node));

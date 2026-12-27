@@ -3,7 +3,6 @@ import {
   MESH_EXECUTION_CHANNEL,
   MESH_HARNESS_CHANNEL,
   MESH_EXECUTION_OPERATIONS,
-  MESH_EXECUTION_MAX_RPC_TIMEOUT_MS,
   MESH_EXECUTION_MAX_RESULT_BYTES,
   MESH_EXECUTION_CONTROL_VERSION,
   type MeshExecutionOperation,
@@ -90,8 +89,8 @@ const commandFields = {
   command: z.string().min(1).max(4_096).optional(),
   args: z.array(z.string().max(16_384)).max(256).optional(),
   cwd: MeshExecutionPathSchema.optional(),
-  timeout: z.number().int().min(1).max(MESH_EXECUTION_MAX_RPC_TIMEOUT_MS).nullable().optional(),
-  maxOutputBytes: z.number().int().min(1).max(MESH_EXECUTION_MAX_RESULT_BYTES).optional(),
+  timeout: z.number().int().min(1).nullable().optional(),
+  maxOutputBytes: z.number().int().min(1).nullable().optional(),
   env: z.record(z.string().max(1_024), z.string().max(32_768)).optional(),
 };
 
@@ -207,8 +206,8 @@ export const MeshExecutionAsyncCommandRequestSchema = z.object({
   requestId: z.string().trim().min(1).max(200),
   jobId: z.string().trim().min(1).max(200).optional(),
   ...commandFields,
-  stdoutOffset: z.number().int().min(0).max(MESH_EXECUTION_MAX_RESULT_BYTES).optional(),
-  stderrOffset: z.number().int().min(0).max(MESH_EXECUTION_MAX_RESULT_BYTES).optional(),
+  stdoutOffset: z.number().int().min(0).optional(),
+  stderrOffset: z.number().int().min(0).optional(),
 }).superRefine((value, context) => {
   if (value.action === "start" && !value.command) {
     context.addIssue({

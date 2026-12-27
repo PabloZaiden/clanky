@@ -61,6 +61,16 @@ require Copilot with tool inventory support; unsupported steps fail before
 prompting. These lists restrict the agent's tool calls, not the actions of
 trusted code or other tools. Inspect tool inputs and results in run history.
 
+Keep custom tool and agent-facing step outputs compact: never return more
+than ~64 KB inline. When a tool or code step can produce larger data,
+write the full payload to a file in the workspace or run directory and
+return a compact reference (path, size and summary or index) so the agent
+can inspect slices with file tools. If the agent uses a closed
+`tools.allow` list without filesystem tools, provide paginated or
+filtered custom tool queries instead of returning the whole file, and
+include `clanky:clanky_read_tool_result` when the agent may need to read
+spilled Clanky tool artifacts by byte or line range.
+
 ## Type a code step
 
 Use the workspace validation operation with the same chat or branch and

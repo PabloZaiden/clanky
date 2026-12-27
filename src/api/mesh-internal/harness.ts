@@ -29,20 +29,41 @@ export const meshHarnessRoutes = defineRoutes({
     tags: ["mesh", "internal", "harness"],
     async POST(req, ctx): Promise<Response> {
       ctx.server?.timeout(req, 0);
-      const parsed = await parseAndValidate(MeshHarnessEnvelopeSchema, req, {
-        maxBodyBytes: MESH_HARNESS_MAX_REQUEST_BYTES,
-      });
+      const headerSessionId = req.headers.get("x-clanky-mesh-session-id");
+      const headerSessionToken = req.headers.get("x-clanky-mesh-session-token");
+      let headerLeaseAuthenticated = false;
+      if (headerSessionToken !== null) {
+        if (!headerSessionId) {
+          return errorResponse("mesh_peer_headers_invalid", "Native Mesh headers do not match the lease.", 400);
+        }
+        try {
+          assertMeshExecutionTransport(req, { sessionId: headerSessionId, sessionToken: headerSessionToken });
+          await meshExecutionGateway.requireHarnessSession(headerSessionId, headerSessionToken);
+          headerLeaseAuthenticated = true;
+        } catch (error) {
+          return internalMeshErrorResponse(error);
+        }
+      }
+      const parsed = await parseAndValidate(
+        MeshHarnessEnvelopeSchema,
+        req,
+        headerLeaseAuthenticated ? undefined : { maxBodyBytes: MESH_HARNESS_MAX_REQUEST_BYTES },
+      );
       if (!parsed.success) return parsed.response;
       const envelope = parsed.data;
       const headerError = validateMeshSessionHeaders(req, envelope.sessionId, envelope.requestId, "Native Mesh headers do not match the lease.");
       if (headerError) return headerError;
+      if (headerLeaseAuthenticated && headerSessionToken !== envelope.sessionToken) {
+        return errorResponse("mesh_peer_headers_invalid", "Native Mesh headers do not match the lease.", 400);
+      }
       let release: (() => void) | undefined;
       try {
         assertMeshExecutionTransport(req, envelope);
         const controlReply = envelope.payload.operation === "control.result";
         release = await meshExecutionGateway.claimHarnessRequest(envelope.sessionId, envelope.sessionToken, envelope.requestId, controlReply);
-        const maxBytes = controlReply ? 1024 * 1024 + 8192 : MESH_HARNESS_MAX_OPERATION_BYTES;
-        if (Buffer.byteLength(JSON.stringify(envelope.payload)) > maxBytes) throw new DomainError("mesh_execution_request_too_large", "The native Mesh harness request exceeds the supported size limit.");
+        if (!controlReply && Buffer.byteLength(JSON.stringify(envelope.payload)) > MESH_HARNESS_MAX_OPERATION_BYTES) {
+          throw new DomainError("mesh_execution_request_too_large", "The native Mesh harness request exceeds the supported size limit.");
+        }
         const result = await meshHarnessGateway.execute(envelope.sessionId, envelope.sessionToken, envelope.payload, req.signal);
         return Response.json({
           protocolVersion: envelope.protocolVersion, requestId: envelope.requestId,

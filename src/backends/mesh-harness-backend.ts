@@ -203,7 +203,13 @@ export class MeshHarnessBackend implements Backend {
     try {
       const request = {
         method: "POST", signal: controller.signal,
-        headers: { "content-type": "application/json", "x-clanky-mesh-protocol-version": String(connection.protocolVersion), "x-clanky-mesh-session-id": connection.sessionId, "x-clanky-mesh-request-id": requestId },
+        headers: {
+          "content-type": "application/json",
+          "x-clanky-mesh-protocol-version": String(connection.protocolVersion),
+          "x-clanky-mesh-session-id": connection.sessionId,
+          "x-clanky-mesh-session-token": connection.sessionToken,
+          "x-clanky-mesh-request-id": requestId,
+        },
         body: JSON.stringify({
           protocolVersion: connection.protocolVersion, sessionId: connection.sessionId, sessionToken: connection.sessionToken, requestId,
           payload: operation,

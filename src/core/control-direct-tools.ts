@@ -77,7 +77,6 @@ export async function executeDirectControlTool(context: ControlToolContext, name
         parameters,
         body,
         confirmationDescription: input.confirmationDescription,
-        maxBytes: 16_384,
       });
     }
     case "clanky_list_servers":

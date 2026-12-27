@@ -128,6 +128,7 @@ test("ticket agents can extend or replace their tools without sharing permission
       await mkdir(folder);
       await Bun.write(join(folder, "quote.ts"), `export default function quote(ctx, { tickets }) {
         if (ctx.stepKey === "bad") return 123;
+        if (ctx.stepKey === "large") return "E".repeat(820_000);
         return ctx.stepKey + ": " + tickets * 12;
       }`);
       await Bun.write(join(folder, "automation.json"), JSON.stringify({
@@ -145,6 +146,7 @@ test("ticket agents can extend or replace their tools without sharing permission
           { ...agent, id: "only", tools: { allow: ["custom:quote", "native:view", "clanky:clanky_list_chats"], deny: ["native:view"] } },
           { ...agent, id: "closed", tools: { allow: [] } },
           { ...agent, id: "bad", tools: { allow: ["custom:quote"] } },
+          { ...agent, id: "large", tools: { allow: ["custom:quote"] } },
           { ...agent, id: "default" },
         ],
       }));
@@ -154,6 +156,8 @@ test("ticket agents can extend or replace their tools without sharing permission
     expect(outputs.get("only")).toEqual({ names: ["clanky_list_chats", "custom_quote", "return_result"], value: "only: 36" });
     expect(outputs.get("closed")).toEqual({ names: ["return_result"], value: "none" });
     expect(outputs.get("bad")?.value).toBe("invalid_tool_output");
+    expect(outputs.get("large")?.names).toEqual(["custom_quote", "return_result"]);
+    expect(outputs.get("large")?.value).toBe("E".repeat(820_000));
     expect(outputs.get("default")?.names).not.toContain("custom_quote");
     expect(outputs.get("default")?.names).toContain("bash");
     expect(outputs.get("extend")?.value).toBe("extend: 36");
@@ -172,7 +176,7 @@ test("ticket agents can extend or replace their tools without sharing permission
     const plan = await app.json<{ changed: string[] }>(`/api/automations/${active.id}/plan`, {
       method: "POST", body: JSON.stringify({ restart: { runId: run.runId, step: "bad" } }),
     });
-    expect(plan.data.changed.sort()).toEqual(["extend", "only"]);
+    expect(plan.data.changed.sort()).toEqual(["extend", "large", "only"]);
   } finally {
     await app.cleanup();
   }

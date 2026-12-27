@@ -1,16 +1,17 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { z } from "zod";
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { ClankyControlContext, ControlUiAction } from "@/shared/clanky-control";
 import type { ControlRequestSnapshot, ControlRequestSummary } from "@/contracts/schemas/control";
 import { requireCurrentUserId, runWithExecutionOwner } from "../context/user-context";
 import { DomainError, isDomainError } from "../domain/domain-error";
-import { readBytes, isReadRecord } from "../client-sdk/collaboration/resource-read";
+import { isReadRecord } from "../client-sdk/collaboration/resource-read";
 import { ControlActions, type ControlInteractionOutcome } from "./control-actions";
 import type { ControlGrant, ControlOperationAuthority } from "./control-authority";
 import type { ClankyOperationService, PreparedOperation } from "./clanky-operation-service";
 import { controlRequestPrivate } from "./control-request-privacy";
 import { preferencesManager } from "./preferences-manager";
-import { controlToolDefinitions, isControlToolName } from "./control-tool-contracts";
+import { controlToolDefinitions, controlToolSchemas, isControlToolName } from "./control-tool-contracts";
 import { controlUiToolDefinitions, isControlUiToolName } from "./control-ui-tools";
 import { executeControlTool } from "./control-tools";
 import { callAutomationTool } from "./automation-agent-tools";
@@ -22,16 +23,19 @@ import { chatEventEmitter, resourcePrivacyEventEmitter } from "./event-emitter";
 import { KeyedOperationQueue } from "../utils/keyed-operation-queue";
 import { CONTROL_IMAGE_RESULT_MAX_BYTES, readControlImageResult } from "@/shared/control-tool-result";
 import { isHtmlToolName } from "@/shared/html-render";
+import {
+  CONTROL_INLINE_RESULT_MAX_BYTES,
+  ControlToolResultStore,
+} from "./control-tool-result-store";
 
 const log = createLogger("core:control-sessions");
 const SESSION_TTL_MS = 10 * 60_000;
 const CONFIRMATION_TTL_MS = 60 * 60_000;
 const RESULT_TTL_MS = 60_000;
-const EXECUTION_TIMEOUT_MS = 90_000;
 const MAX_SESSIONS = 128;
 const MAX_REQUESTS = 256;
 const MAX_IN_FLIGHT = 16;
-const MAX_RESULT_BYTES = 200_000;
+const READ_TOOL_RESULT_NAME = "clanky_read_tool_result";
 const GENERAL_TOOLS = new Set(["clanky_list_servers", "clanky_create_workspace", "clanky_exec_server"]);
 
 export interface ControlAccess {
@@ -45,13 +49,13 @@ interface ControlRun {
   requests: Set<string>;
   work?: Promise<unknown>;
   detach: () => void;
-  timer: ReturnType<typeof setTimeout>;
 }
 
 interface ControlSession {
   access: ControlAccess;
   authority: ControlOperationAuthority;
   actions: ControlActions;
+  artifacts: ControlToolResultStore;
   expiresAt: number;
   runs: Set<ControlRun>;
 }
@@ -147,15 +151,41 @@ export class ControlSessionService {
     if (isControlUiToolName(input.name) && input.name !== "clanky_get_ui_state" && !input.browser?.clientId) {
       throw new DomainError("control_client_unavailable", "This operation needs the real originating browser tab.");
     }
+    if (input.name === READ_TOOL_RESULT_NAME) {
+      return await this.start(session, input.name, input.signal, input.browser, async () => {
+        try {
+          const parsed = controlToolSchemas.clanky_read_tool_result.parse(input.input);
+          return await session.artifacts.read(parsed);
+        } catch (error) {
+          if (error instanceof z.ZodError) {
+            return {
+              ok: false,
+              code: "invalid_arguments",
+              message: "Use the exact documented contract.",
+              completion: "not_executed",
+            };
+          }
+          if (isDomainError(error)) {
+            return {
+              ok: false,
+              code: error.code,
+              message: error.message,
+              completion: "not_executed",
+            };
+          }
+          throw error;
+        }
+      });
+    }
     const origin = await resolveControlOrigin(access.grant, input.browser);
     if (agentTool) {
-      return await this.start(session, input.signal, input.browser, async () => {
+      return await this.start(session, input.name, input.signal, input.browser, async () => {
         const grant = await access.revalidate();
         session.actions.signal.throwIfAborted();
         return await callAutomationTool(grant, input.name, input.input, session.actions.signal);
       });
     }
-    return await this.start(session, input.signal, input.browser, async () => await executeControlTool({
+    return await this.start(session, input.name, input.signal, input.browser, async () => await executeControlTool({
       service: this.options.service, actions: session.actions, requestId: crypto.randomUUID(),
       name: input.name, input: input.input, origin,
     }));
@@ -185,8 +215,14 @@ export class ControlSessionService {
     const request = this.requireRequest(id);
     this.requirePending(request, "confirmation");
     await request.session.access.revalidate();
-    return await this.start(request.session, signal, request.browser,
-      async () => await request.session.actions.confirm(id, approved), request);
+    return await this.start(
+      request.session,
+      request.operation?.input.operationId ?? "control_confirmation",
+      signal,
+      request.browser,
+      async () => await request.session.actions.confirm(id, approved),
+      request,
+    );
   }
 
   private async session(access: ControlAccess): Promise<ControlSession> {
@@ -221,13 +257,48 @@ export class ControlSessionService {
       notificationOrigin: access.grant.managedContext,
       interact: async (action, _requestId, signal) => await this.interact(action, signal),
     });
-    session = { access, authority, actions, expiresAt: Date.now() + SESSION_TTL_MS, runs: new Set() };
+    session = {
+      access,
+      authority,
+      actions,
+      artifacts: new ControlToolResultStore(),
+      expiresAt: Date.now() + SESSION_TTL_MS,
+      runs: new Set(),
+    };
     this.sessions.set(id, session);
     return session;
   }
 
+  private canSpillLargeResult(session: ControlSession, toolName: string): boolean {
+    if (toolName === READ_TOOL_RESULT_NAME) return false;
+    const grant = session.access.grant;
+    // Programmatic automation code steps expect raw structured tool results directly over the stream.
+    if (grant.managedContext?.contextType === "automation_run"
+      && !grant.managedContext.automationChatId
+      && !grant.automationAgent) {
+      return false;
+    }
+    const policy = grant.automationAgent?.policy;
+    if (policy && !permitsTool(policy, `clanky:${READ_TOOL_RESULT_NAME}`)) {
+      return false;
+    }
+    return true;
+  }
+
+  private async finalizeResult(session: ControlSession, toolName: string, result: unknown): Promise<unknown> {
+    if (!this.canSpillLargeResult(session, toolName)) return result;
+    const serialized = JSON.stringify(result);
+    if (serialized === undefined) return result;
+    const totalBytes = Buffer.byteLength(serialized, "utf8");
+    const inlineLimit = readControlImageResult(result)
+      ? CONTROL_IMAGE_RESULT_MAX_BYTES
+      : CONTROL_INLINE_RESULT_MAX_BYTES;
+    if (totalBytes <= inlineLimit) return result;
+    return await session.artifacts.spillSerialized(toolName, serialized, totalBytes);
+  }
+
   private async start(
-    session: ControlSession, callerSignal: AbortSignal, browser: ClankyControlContext | undefined,
+    session: ControlSession, toolName: string, callerSignal: AbortSignal, browser: ClankyControlContext | undefined,
     invoke: () => Promise<unknown>, parent?: HumanRequest,
   ): Promise<unknown> {
     if (callerSignal.aborted) throw new DomainError("control_cancelled", "The originating request was cancelled.");
@@ -235,7 +306,7 @@ export class ControlSessionService {
     if (parent) {
       this.requirePending(parent, "confirmation");
       parent.snapshot.status = "running";
-      parent.removeAt = Date.now() + EXECUTION_TIMEOUT_MS + RESULT_TTL_MS;
+      parent.removeAt = Number.POSITIVE_INFINITY;
       clearTimeout(parent.timer);
       this.changed(parent);
     }
@@ -244,7 +315,6 @@ export class ControlSessionService {
     const run: ControlRun = {
       controller, browser, requests: new Set(parent ? [parent.snapshot.id] : []),
       detach: () => callerSignal.removeEventListener("abort", onAbort),
-      timer: setTimeout(() => controller.abort(), EXECUTION_TIMEOUT_MS),
     };
     session.runs.add(run);
     callerSignal.addEventListener("abort", onAbort, { once: true });
@@ -253,11 +323,7 @@ export class ControlSessionService {
       signal: controller.signal, ...(browser?.clientId ? { clientId: browser.clientId } : {}),
     }, invoke)));
     run.work = work.then(
-      (result) => this.finish(session, run, readBytes(result) <= (readControlImageResult(result)
-        ? CONTROL_IMAGE_RESULT_MAX_BYTES : MAX_RESULT_BYTES) ? result : {
-        ok: false, code: "control_result_too_large", completion: "outcome_unknown",
-        message: "The result exceeded the transport bound. Read the affected resource before deciding what to do next.",
-      }),
+      async (result) => this.finish(session, run, await this.finalizeResult(session, toolName, result)),
     ).catch((error: unknown) => {
         log[isDomainError(error) ? "warn" : "error"]("Control execution failed", {
           code: isDomainError(error) ? error.code : "unexpected_error",
@@ -273,9 +339,9 @@ export class ControlSessionService {
 
   private finish(session: ControlSession, run: ControlRun, result: unknown): unknown {
     run.detach();
-    clearTimeout(run.timer);
     run.controller.abort();
     session.runs.delete(run);
+    session.expiresAt = Date.now() + SESSION_TTL_MS;
     for (const id of run.requests) {
       const request = this.requests.get(id);
       if (!request) continue;
@@ -424,10 +490,11 @@ export class ControlSessionService {
       }
     }
     for (const [id, session] of this.sessions) {
-      if (session.expiresAt > now || waitingSessions.has(session)) continue;
+      if (session.expiresAt > now || session.runs.size > 0 || waitingSessions.has(session)) continue;
       for (const run of session.runs) { run.detach(); run.controller.abort(); }
       session.actions.dispose();
       session.authority.release();
+      void session.artifacts.dispose();
       this.sessions.delete(id);
     }
   }
@@ -439,10 +506,11 @@ export class ControlSessionService {
     await this.privacyUpdates.drain();
     const pending: Promise<unknown>[] = [];
     const actions = [...this.sessions.values()].map((session) => session.actions);
+    const artifactStores = [...this.sessions.values()].map((session) => session.artifacts);
     for (const request of this.requests.values()) clearTimeout(request.timer);
     for (const session of this.sessions.values()) {
       for (const run of session.runs) {
-        run.detach(); clearTimeout(run.timer); run.controller.abort();
+        run.detach(); run.controller.abort();
         if (run.work) pending.push(run.work);
       }
       session.actions.dispose();
@@ -451,6 +519,9 @@ export class ControlSessionService {
     this.requests.clear();
     this.sessions.clear();
     await Promise.all(pending);
-    await Promise.all(actions.map((action) => action.drainFiles()));
+    await Promise.all([
+      ...actions.map((action) => action.drainFiles()),
+      ...artifactStores.map((store) => store.dispose()),
+    ]);
   }
 }
