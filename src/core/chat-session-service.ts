@@ -210,6 +210,8 @@ export class ChatSessionService implements ChatSessionPort {
 
   prewarmChatBackend(chat: Chat, workingDirectory?: ChatDirectoryResolution): void {
     const chatId = chat.config.id;
+    // Automation control discovery must wait for the runner to bind the step and its result tool.
+    if (chat.config.scope === "automation") return;
     if (this.shuttingDown || this.activeBackgroundPrewarms >= MAX_CONCURRENT_PREWARMS) {
       return;
     }
@@ -472,6 +474,7 @@ export class ChatSessionService implements ChatSessionPort {
           }
           const control = controlTools ? await createExecutionControlConnection(
             await managedContextIdentityResolver.forChat(stagedWorking.chat.config.id, workspaceId),
+            stagedWorking.chat.config.id,
           ) : undefined;
           const workspaceSettings = await this.backendManager.getWorkspaceSettings(workspaceId);
           let localProxy: WorkerMcpProxy | undefined;

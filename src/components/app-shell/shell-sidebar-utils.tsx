@@ -204,14 +204,13 @@ export function sidebarNodeMatchesRoute(node: SidebarNode, route: WebAppRoute): 
   return [...keys].every((key) => node.route![key] === route[key]);
 }
 
-export function getSidebarNodePrimaryAction(node: SidebarNode, editingAutomationId: string | null) {
+export function getSidebarNodePrimaryAction(node: SidebarNode) {
   switch (node.route?.view) {
     case "workspace":
     case "execution-host":
       return node.actions?.find((action) => action.id === "new-chat");
     case "automation":
-      return node.route["automationId"] === editingAutomationId ? undefined
-        : node.actions?.find((action) => action.id === "run-automation" || action.id === "interrupt-automation");
+      return node.actions?.find((action) => action.id === "run-automation");
     default:
       return undefined;
   }
@@ -249,6 +248,7 @@ export function getHeaderOwnerRoute(route: WebAppRoute): WebAppRoute | null {
         : null;
     case "automation":
     case "automation-run":
+      if (route["branch"] || route["contextChatId"]) return null;
       return getRouteString(route, "automationId")
         ? { view: "automation", automationId: getRouteString(route, "automationId")! }
         : null;

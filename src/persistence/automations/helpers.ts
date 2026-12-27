@@ -1,21 +1,26 @@
-import type { Automation, AutomationConfig, AutomationConfigSnapshot, AutomationRun, AutomationState } from "@/shared/automation";
+import { z } from "zod";
+import type { Automation, AutomationConfig, AutomationRun } from "@/shared/automation";
+import type { AutomationTrace } from "@/shared/automation-workflow";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { requireResourcePersistenceUserId } from "../ownership";
 import type { SqlExecutor } from "../sql-connection";
 import { parseStoredTokenUsage } from "../harness-usage";
-import { ChatWorktreeGroupSchema, RepositoryBasesSchema } from "@/contracts/schemas/repository-group";
+import { ChatWorktreeGroupSchema } from "@/contracts/schemas/repository-group";
+import { MessageAttachmentsSchema } from "@/contracts/schemas/conversation";
+import {
+  AutomationConfigSnapshotSchema, AutomationPermissionSchema, AutomationStateSchema,
+  AutomationTraceSchema, StoredAutomationSourceSchema,
+} from "@/contracts/schemas/automation-storage";
 
 const log = createLogger("persistence:automations");
 
-export const ALLOWED_AUTOMATION_COLUMNS = new Set([
+const AUTOMATION_COLUMNS = [
   "id",
   "user_id",
   "name",
   "workspace_id",
   "directory",
-  "prompt",
-  "code",
-  "generation_chat_id",
+  "source_json",
   "model_provider_id",
   "model_model_id",
   "model_variant",
@@ -40,7 +45,10 @@ export const ALLOWED_AUTOMATION_COLUMNS = new Set([
   "last_error_timestamp",
   "last_error_code",
   "active_run_id",
-]);
+];
+
+const ALLOWED_AUTOMATION_COLUMNS = new Set([...AUTOMATION_COLUMNS, "prompt", "source_kind", "snapshot_id"]);
+export const AUTOMATION_METADATA_COLUMNS = AUTOMATION_COLUMNS.join(", ");
 
 const AUTOMATION_RUN_COLUMNS = [
   "id",
@@ -64,12 +72,17 @@ const AUTOMATION_RUN_COLUMNS = [
   "worktree_group_json",
   "pending_permission_requests",
   "config_snapshot",
+  "request_key",
   "created_at",
   "updated_at",
 ];
 
-export const ALLOWED_AUTOMATION_RUN_COLUMNS = new Set([...AUTOMATION_RUN_COLUMNS, "attachments"]);
-export const AUTOMATION_RUN_METADATA_COLUMNS = [...AUTOMATION_RUN_COLUMNS, "usage_json"].join(", ");
+const ALLOWED_AUTOMATION_RUN_COLUMNS = new Set([
+  ...AUTOMATION_RUN_COLUMNS, "attachments", "source_kind", "trace_json", "trace_summary_json", "snapshot_id",
+]);
+const RUN_COLUMNS = [...AUTOMATION_RUN_COLUMNS, "usage_json"].join(", ");
+export const AUTOMATION_RUN_METADATA_COLUMNS = `${RUN_COLUMNS}, trace_summary_json AS trace_json`;
+export const AUTOMATION_RUN_LOAD_COLUMNS = `${RUN_COLUMNS}, trace_json, attachments`;
 
 export function validateAutomationColumnNames(columns: string[]): void {
   for (const column of columns) {
@@ -87,46 +100,60 @@ export function validateAutomationRunColumnNames(columns: string[]): void {
   }
 }
 
-export function safeJsonParse<T>(json: string, fallback: T, fieldName: string, rowId: unknown): T {
-  try {
-    return JSON.parse(json) as T;
-  } catch (error) {
-    log.warn(`Failed to parse JSON in field "${fieldName}" for automation row ${String(rowId)}: ${String(error)}`);
-    return fallback;
+class InvalidAutomationRow extends Error {}
+
+export function readCatalogRows<T>(
+  rows: Record<string, unknown>[],
+  decode: (row: Record<string, unknown>) => T,
+): T[] {
+  const result: T[] = [];
+  for (const row of rows) {
+    try {
+      result.push(decode(row));
+    } catch (error) {
+      if (!(error instanceof z.ZodError || error instanceof SyntaxError || error instanceof InvalidAutomationRow)) throw error;
+      log.warn("Invalid automation record", {
+        id: row["id"],
+        fields: error instanceof z.ZodError ? error.issues.map(issue => issue.path.join(".")) : [error.name],
+      });
+    }
   }
+  return result;
 }
 
 function requireString(row: Record<string, unknown>, columnName: string, rowId: unknown): string {
   const value = row[columnName];
   if (typeof value !== "string" || value.length === 0) {
-    throw new Error(`Invalid automation row ${String(rowId)}: ${columnName} is required`);
+    throw new InvalidAutomationRow(`Invalid automation row ${String(rowId)}: ${columnName} is required`);
   }
   return value;
 }
 
 export async function automationToRow(automation: Automation, db: SqlExecutor): Promise<Record<string, unknown>> {
   const { config, state } = automation;
-  if (config.generationChatId) await requireResourcePersistenceUserId("chat", config.generationChatId, undefined, db);
+  const { definition, source, paused, issue, retired } = config;
+  if (source.chatId) await requireResourcePersistenceUserId("chat", source.chatId, config.workspaceId, db);
   return {
     id: config.id,
     user_id: await requireResourcePersistenceUserId("automation", config.id, config.workspaceId, db),
     name: config.name,
     workspace_id: config.workspaceId,
     directory: config.directory,
-    prompt: config.prompt,
-    code: config.code ?? null,
-    generation_chat_id: config.generationChatId ?? null,
+    source_kind: source.kind,
+    source_json: JSON.stringify(StoredAutomationSourceSchema.parse({ definition, source, paused, issue, retired })),
+    // The original physical table requires prompt and schedule columns even for manual code jobs.
+    prompt: "",
     model_provider_id: config.model.providerID,
     model_model_id: config.model.modelID,
     model_variant: config.model.variant ?? null,
     base_branch: config.baseBranch ?? null,
     repository_bases_json: config.repositoryBases ? JSON.stringify(config.repositoryBases) : null,
     use_worktree: config.useWorktree ? 1 : 0,
-    schedule_start_at_local: config.schedule.startAtLocal,
-    schedule_timezone: config.schedule.timezone,
-    schedule_interval_value: config.schedule.interval.value,
-    schedule_interval_unit: config.schedule.interval.unit,
-    schedule_next_run_at: config.schedule.nextRunAt,
+    schedule_start_at_local: config.schedule?.startAtLocal ?? "",
+    schedule_timezone: config.schedule?.timezone ?? "",
+    schedule_interval_value: config.schedule?.interval.value ?? 0,
+    schedule_interval_unit: config.schedule?.interval.unit ?? "",
+    schedule_next_run_at: config.schedule?.nextRunAt ?? "",
     enabled: config.enabled ? 1 : 0,
     mode: config.mode,
     created_at: config.createdAt,
@@ -145,32 +172,37 @@ export async function automationToRow(automation: Automation, db: SqlExecutor): 
 
 export function rowToAutomation(row: Record<string, unknown>): Automation {
   const rowId = row["id"];
-  const config: AutomationConfig = {
-    id: requireString(row, "id", rowId),
-    name: requireString(row, "name", rowId),
-    workspaceId: requireString(row, "workspace_id", rowId),
-    directory: requireString(row, "directory", rowId),
-    prompt: requireString(row, "prompt", rowId),
-    code: typeof row["code"] === "string" && row["code"].trim().length > 0 ? row["code"] : undefined,
-    generationChatId: (row["generation_chat_id"] as string | null) ?? undefined,
+  const { paused, retired, issue, ...source } = StoredAutomationSourceSchema.parse(
+    JSON.parse(requireString(row, "source_json", rowId)),
+  );
+  const snapshot = AutomationConfigSnapshotSchema.parse({
+    ...source,
+    name: row["name"],
+    workspaceId: row["workspace_id"],
+    directory: row["directory"],
     model: {
-      providerID: requireString(row, "model_provider_id", rowId),
-      modelID: requireString(row, "model_model_id", rowId),
-      variant: (row["model_variant"] as string | null) ?? "",
+      providerID: row["model_provider_id"],
+      modelID: row["model_model_id"],
+      variant: row["model_variant"] ?? "",
     },
-    baseBranch: (row["base_branch"] as string | null) ?? undefined,
+    baseBranch: row["base_branch"] ?? undefined,
     ...(typeof row["repository_bases_json"] === "string"
-      ? { repositoryBases: RepositoryBasesSchema.parse(JSON.parse(row["repository_bases_json"])) } : {}),
+      ? { repositoryBases: JSON.parse(row["repository_bases_json"]) } : {}),
     useWorktree: row["use_worktree"] === 1,
-    schedule: {
-      startAtLocal: requireString(row, "schedule_start_at_local", rowId),
-      timezone: requireString(row, "schedule_timezone", rowId),
+    schedule: row["schedule_next_run_at"] === "" ? undefined : {
+      startAtLocal: row["schedule_start_at_local"],
+      timezone: row["schedule_timezone"],
       interval: {
-        value: row["schedule_interval_value"] as number,
-        unit: row["schedule_interval_unit"] as AutomationConfig["schedule"]["interval"]["unit"],
+        value: row["schedule_interval_value"],
+        unit: row["schedule_interval_unit"],
       },
-      nextRunAt: requireString(row, "schedule_next_run_at", rowId),
+      nextRunAt: row["schedule_next_run_at"],
     },
+  });
+  const config: AutomationConfig = {
+    ...snapshot,
+    id: requireString(row, "id", rowId),
+    paused, issue, retired,
     enabled: row["enabled"] === 1,
     createdAt: requireString(row, "created_at", rowId),
     updatedAt: requireString(row, "updated_at", rowId),
@@ -178,33 +210,43 @@ export function rowToAutomation(row: Record<string, unknown>): Automation {
     mode: "automation",
   };
 
-  const state: AutomationState = {
+  const state = AutomationStateSchema.parse({
     id: config.id,
-    status: row["status"] as AutomationState["status"],
-    lastRunAt: (row["last_run_at"] as string | null) ?? undefined,
-    nextRunAt: (row["next_run_at"] as string | null) ?? undefined,
-    lastSkippedAt: (row["last_skipped_at"] as string | null) ?? undefined,
-    activeRunId: (row["active_run_id"] as string | null) ?? undefined,
-  };
-
-  if (row["last_error_message"] !== null && row["last_error_message"] !== undefined) {
-    state.lastError = {
-      message: row["last_error_message"] as string,
-      timestamp: (row["last_error_timestamp"] as string | null) ?? new Date(0).toISOString(),
-      code: (row["last_error_code"] as string | null) ?? undefined,
-    };
-  }
+    status: row["status"],
+    lastRunAt: row["last_run_at"] ?? undefined,
+    nextRunAt: row["next_run_at"] ?? undefined,
+    lastSkippedAt: row["last_skipped_at"] ?? undefined,
+    activeRunId: row["active_run_id"] ?? undefined,
+    lastError: row["last_error_message"] === null ? undefined : {
+      message: row["last_error_message"],
+      timestamp: row["last_error_timestamp"],
+      code: row["last_error_code"] ?? undefined,
+    },
+  });
 
   return { config, state };
 }
 
+function traceSummary(trace: AutomationTrace): AutomationTrace {
+  return {
+    inputs: {},
+    previousRunId: trace.previousRunId,
+    requestKey: trace.requestKey,
+    requestDigest: trace.requestDigest,
+    stopping: trace.stopping,
+    steps: trace.steps.map(({ key, stepId, name, status, startedAt, completedAt, chatId, error, reusedFrom }) =>
+      ({ key, stepId, name, status, startedAt, completedAt, chatId, error, reusedFrom })),
+  };
+}
+
 export async function automationRunToRow(run: AutomationRun, db: SqlExecutor): Promise<Record<string, unknown>> {
   await requireResourcePersistenceUserId("automation-run", run.id, undefined, db);
-  if (run.chatId) await requireResourcePersistenceUserId("chat", run.chatId, undefined, db);
+  const trace = run.trace;
   return {
     id: run.id,
     user_id: await requireResourcePersistenceUserId("automation", run.automationId, run.configSnapshot.workspaceId, db),
     automation_id: run.automationId,
+    source_kind: run.configSnapshot.source.kind,
     chat_id: run.chatId ?? null,
     status: run.status,
     trigger: run.trigger,
@@ -223,44 +265,28 @@ export async function automationRunToRow(run: AutomationRun, db: SqlExecutor): P
     worktree_group_json: run.worktree?.group ? JSON.stringify(run.worktree.group) : null,
     pending_permission_requests: JSON.stringify(run.pendingPermissionRequests ?? []),
     attachments: JSON.stringify(run.attachments ?? []),
-    config_snapshot: JSON.stringify(run.configSnapshot),
+    config_snapshot: JSON.stringify(AutomationConfigSnapshotSchema.parse(run.configSnapshot)),
+    trace_json: JSON.stringify(trace),
+    trace_summary_json: JSON.stringify(traceSummary(trace)),
+    request_key: trace.requestKey ?? null,
     created_at: run.createdAt,
     updated_at: run.updatedAt,
   };
 }
 
+const PermissionRequests = z.array(AutomationPermissionSchema);
+const RunStatus = z.enum(["scheduled", "starting", "running", "completed", "failed", "skipped", "cancelled", "interrupted"]);
+const RunTrigger = z.enum(["schedule", "manual"]);
+
 export function rowToAutomationRun(row: Record<string, unknown>): AutomationRun {
   const rowId = row["id"];
-  const snapshotFallback: AutomationConfigSnapshot = {
-    name: "Unknown automation",
-    workspaceId: "",
-    directory: "",
-    prompt: "",
-    code: undefined,
-    model: {
-      providerID: "unknown",
-      modelID: "not-configured",
-      variant: "",
-    },
-    useWorktree: true,
-    schedule: {
-      startAtLocal: new Date(0).toISOString(),
-      timezone: "UTC",
-      interval: {
-        value: 1,
-        unit: "hours",
-      },
-      nextRunAt: new Date(0).toISOString(),
-    },
-  };
-
   const run: AutomationRun = {
     id: requireString(row, "id", rowId),
     automationId: requireString(row, "automation_id", rowId),
     chatId: (row["chat_id"] as string | null) ?? undefined,
     usage: parseStoredTokenUsage(row["usage_json"], String(rowId)),
-    status: row["status"] as AutomationRun["status"],
-    trigger: row["trigger"] as AutomationRun["trigger"],
+    status: RunStatus.parse(row["status"]),
+    trigger: RunTrigger.parse(row["trigger"]),
     scheduledFor: requireString(row, "scheduled_for", rowId),
     startedAt: (row["started_at"] as string | null) ?? undefined,
     completedAt: (row["completed_at"] as string | null) ?? undefined,
@@ -268,13 +294,11 @@ export function rowToAutomationRun(row: Record<string, unknown>): AutomationRun 
     messages: [],
     logs: [],
     toolCalls: [],
-    pendingPermissionRequests: row["pending_permission_requests"]
-      ? safeJsonParse(row["pending_permission_requests"] as string, [], "pending_permission_requests", rowId)
-      : [],
-    attachments: row["attachments"] ? safeJsonParse(row["attachments"] as string, [], "attachments", rowId) : [],
-    configSnapshot: row["config_snapshot"]
-      ? safeJsonParse(row["config_snapshot"] as string, snapshotFallback, "config_snapshot", rowId)
-      : snapshotFallback,
+    pendingPermissionRequests: PermissionRequests.parse(JSON.parse(requireString(row, "pending_permission_requests", rowId))),
+    attachments: row["attachments"] === undefined ? [] :
+      MessageAttachmentsSchema.parse(JSON.parse(requireString(row, "attachments", rowId))),
+    configSnapshot: AutomationConfigSnapshotSchema.parse(JSON.parse(requireString(row, "config_snapshot", rowId))),
+    trace: AutomationTraceSchema.parse(JSON.parse(requireString(row, "trace_json", rowId))),
     createdAt: requireString(row, "created_at", rowId),
     updatedAt: requireString(row, "updated_at", rowId),
   };

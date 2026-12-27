@@ -1,185 +1,143 @@
-import { workspaceOperation } from "../workspace-delegation";
 import { defineRoutes } from "@/platform/server";
-import { createLogger } from "@pablozaiden/webapp/server";
-import { CreateAutomationRequestSchema, UpdateAutomationRequestSchema } from "@/contracts/schemas";
-import { automationManager } from "../../core/automation-manager";
-import { workspaceSupportsWorktrees } from "../../core/workspace-capabilities";
-import { errorResponse, internalErrorResponse, requireWorkspace, successResponse } from "../helpers";
-import { parseAndValidate } from "../validation";
-import { automationWriteErrorResponse, validateAutomationModel } from "./helpers";
+import { z } from "zod";
+import {
+  AutomationContextSchema, AutomationPackageSchema, AutomationSettingsSchema, ContextAutomationRunSchema, UpdateAutomationRequestSchema,
+} from "@/contracts/schemas/automation";
+import { contextPackage, listContextAutomations, refreshSources, settings, updateAutomation, validatePackage } from "../../core/automation-catalog";
+import { planAutomation, startAutomation } from "../../core/automation-manager";
+import { automationTypes } from "../../core/automation-sdk";
+import { listAutomations, listAutomationsByWorkspace, loadAutomation } from "../../persistence/automations";
+import { workspaceAdministrationOperation, workspaceOperation } from "../workspace-delegation";
+import { errorResponse, requireWorkspace } from "../helpers";
 import { WorkspaceFilterQuerySchema } from "../route-schemas";
+import { validateRequest } from "../validation";
+import { authenticated, read, respond, start, withBody } from "./helpers";
 
-const log = createLogger("api:automations");
+const workspace = { ...authenticated, delegation: workspaceOperation("workspace") };
+const automation = { ...authenticated, delegation: workspaceOperation("automation") };
+const contextRun = { requestSchema: ContextAutomationRunSchema, querySchema: undefined };
+const empty = { requestSchema: undefined, querySchema: undefined };
+const validationQuery = z.object({ types: z.enum(["steps", "all"]).optional() });
 
 export const crudRoutes = defineRoutes({
   "/api/automations": {
-    delegation: workspaceOperation("automation", { collection: true }),
+    ...authenticated, delegation: workspaceOperation("automation", { collection: true }),
     partialResults: { header: "X-Clanky-Partial" },
-    auth: "user",
-    sameOrigin: "mutations",
-    description: "List or create scheduled automations.",
-    operations: {
-      GET: {
-        description: "List scheduled automations, optionally filtered by workspace.",
-        requestSchema: undefined,
-        querySchema: WorkspaceFilterQuerySchema,
-        automation: { policy: "read" },
-      },
-      POST: {
-        description: "Create a scheduled automation.",
-        requestSchema: CreateAutomationRequestSchema,
-        querySchema: undefined,
-        automation: { policy: "confirm", reason: "Enables recurring headless prompts or executable deterministic code." },
-      },
-    },
-    async GET(req: Request, _ctx): Promise<Response> {
-      const url = new URL(req.url);
-      const workspaceId = url.searchParams.get("workspaceId") ?? undefined;
-      const automations = await automationManager.getAutomations(workspaceId);
-      return Response.json(automations);
-    },
-
-    async POST(req: Request, _ctx): Promise<Response> {
-      const validation = await parseAndValidate(CreateAutomationRequestSchema, req);
-      if (!validation.success) {
-        return validation.response;
-      }
-
-      const body = validation.data;
-      const workspace = await requireWorkspace(body.workspaceId);
-      if (workspace instanceof Response) {
-        return workspace;
-      }
-      if (
-        !workspaceSupportsWorktrees(workspace)
-        && (body.useWorktree || body.baseBranch !== undefined)
-      ) {
-        return errorResponse(
-          "workspace_git_required",
-          "Directory workspaces do not support branches or worktrees.",
-          409,
-        );
-      }
-      const modelValidation = await validateAutomationModel(body.workspaceId, body.model);
-      if (modelValidation) {
-        return modelValidation;
-      }
-
-      try {
-        const automation = await automationManager.createAutomation(body);
-        return Response.json(automation, { status: 201 });
-      } catch (error) {
-        return automationWriteErrorResponse(error, { workspaceId: body.workspaceId }, {
-          error: "create_automation_failed",
-          message: "Failed to create automation",
-          rejected: "Rejected automation creation",
-        });
-      }
+    description: "List discovered automations, optionally by workspace.",
+    operations: { GET: {
+      requestSchema: undefined,
+      querySchema: WorkspaceFilterQuerySchema.extend({ includeChatHistory: z.literal("1").optional() }),
+      automation: read,
+    } },
+    GET(req: Request) {
+      const query = new URL(req.url).searchParams;
+      const id = query.get("workspaceId");
+      const history = query.get("includeChatHistory") === "1";
+      return respond(() => id ? listAutomationsByWorkspace(id, history) : listAutomations(history));
     },
   },
-
   "/api/automations/:id": {
-    delegation: workspaceOperation("automation"),
-    auth: "user",
-    sameOrigin: "mutations",
-    description: "Read, update, or delete a scheduled automation.",
+    ...automation, description: "Read a file-backed automation or update its local privacy.",
     operations: {
-      GET: {
-        description: "Read scheduled automation configuration and current state.",
-        requestSchema: undefined,
-        querySchema: undefined,
-        automation: { policy: "read" },
-      },
-      PATCH: {
-        description: "Update a scheduled automation.",
-        requestSchema: UpdateAutomationRequestSchema,
-        querySchema: undefined,
-        automation: { policy: "confirm", reason: "May enable recurring execution or replace executable automation code." },
-      },
-      DELETE: {
-        description: "Delete a scheduled automation.",
-        requestSchema: undefined,
-        querySchema: undefined,
-        automation: { policy: "confirm", reason: "Permanently deletes the automation and its execution history.", completion: "admission" },
-      },
+      GET: { ...empty, automation: read },
+      PATCH: { requestSchema: UpdateAutomationRequestSchema, querySchema: undefined, automation: { policy: "write" } },
     },
-    async GET(_req: Request, ctx): Promise<Response> {
-      const automation = await automationManager.getAutomation(ctx.params["id"]!);
-      if (!automation) {
-        return errorResponse("automation_not_found", "Automation not found", 404);
-      }
-      return Response.json(automation);
+    GET(_req, ctx) {
+      return respond(async () => await loadAutomation(ctx.params["id"]!) ?? errorResponse("automation_not_found", "Automation not found", 404));
     },
-
-    async PATCH(req: Request, ctx): Promise<Response> {
-      const validation = await parseAndValidate(UpdateAutomationRequestSchema, req);
-      if (!validation.success) {
-        return validation.response;
-      }
-
-      const existing = await automationManager.getAutomation(ctx.params["id"]!);
-      if (!existing) {
-        return errorResponse("automation_not_found", "Automation not found", 404);
-      }
-      const body = validation.data;
-      if (body.model) {
-        const modelValidation = await validateAutomationModel(existing.config.workspaceId, body.model);
-        if (modelValidation) {
-          return modelValidation;
-        }
-      }
-
-      try {
-        const automation = await automationManager.updateAutomation(ctx.params["id"]!, body);
-        if (!automation) {
-          return errorResponse("automation_not_found", "Automation not found", 404);
-        }
-        return Response.json(automation);
-      } catch (error) {
-        return automationWriteErrorResponse(error, { automationId: ctx.params["id"]! }, {
-          error: "update_automation_failed",
-          message: "Failed to update automation",
-          rejected: "Rejected automation update",
-        });
-      }
-    },
-
-    async DELETE(_req: Request, ctx): Promise<Response> {
-      try {
-        const deleted = await automationManager.deleteAutomation(ctx.params["id"]!);
-        if (!deleted) {
-          return errorResponse("automation_not_found", "Automation not found", 404);
-        }
-        return successResponse();
-      } catch (error) {
-        log.error("Failed to delete automation", {
-          automationId: ctx.params["id"]!,
-          error: String(error),
-        });
-        return internalErrorResponse(error, {
-          error: "delete_automation_failed",
-          message: "Failed to delete automation",
-          status: 500,
-        }, undefined, "automations");
-      }
+    PATCH(req, ctx) {
+      return withBody(req, UpdateAutomationRequestSchema, body => updateAutomation(ctx.params["id"]!, body));
     },
   },
-
-  "/api/automations/:id/code/draft": {
-    delegation: workspaceOperation("automation"),
-    auth: "user",
-    sameOrigin: "mutations",
-    description: "Read the current generated deterministic automation draft.",
+  "/api/automations/:id/pause": {
+    ...automation, description: "Pause future scheduled starts locally.",
+    operations: { POST: { ...empty, automation: { policy: "write" } } },
+    POST(_req, ctx) { return respond(() => updateAutomation(ctx.params["id"]!, { paused: true })); },
+  },
+  "/api/automations/:id/resume": {
+    ...automation, description: "Resume future scheduled starts.",
+    operations: { POST: { ...empty, automation: { policy: "confirm", reason: "Resumes unattended execution." } } },
+    POST(_req, ctx) { return respond(() => updateAutomation(ctx.params["id"]!, { paused: false })); },
+  },
+  "/api/workspaces/:id/automations/settings": {
+    ...workspace,
+    description: "Read discovery issues or enable scheduled automations from this workspace.",
     operations: {
-      GET: { requestSchema: undefined, querySchema: undefined, automation: { policy: "read" } },
+      GET: { ...empty, automation: read },
+      PUT: { delegation: workspaceAdministrationOperation(), requestSchema: AutomationSettingsSchema, querySchema: undefined, automation: {
+        policy: "confirm", reason: "Changes trust in current and future workspace automations for unattended runs.",
+      } },
     },
-    async GET(_req: Request, ctx): Promise<Response> {
-      const automation = await automationManager.getAutomation(ctx.params["id"]!);
-      if (!automation) {
-        return errorResponse("automation_not_found", "Automation not found", 404);
-      }
-      const code = await automationManager.getGenerationDraft(automation);
-      return Response.json({ code: code ?? "" });
+    GET(_req, ctx) {
+      return respond(async () => {
+        const current = await requireWorkspace(ctx.params["id"]!);
+        return current instanceof Response ? current : settings(current);
+      });
+    },
+    PUT(req, ctx) {
+      return withBody(req, AutomationSettingsSchema, async body => {
+        const current = await requireWorkspace(ctx.params["id"]!);
+        return current instanceof Response ? current : settings(current, body.enabled);
+      });
+    },
+  },
+  "/api/workspaces/:id/automations/refresh": {
+    ...workspace, description: "Refresh workspace automation sources in the background.",
+    operations: { POST: { ...empty, automation: { policy: "write", completion: "admission" } } },
+    POST(_req, ctx) {
+      return respond(async () => {
+        const current = await requireWorkspace(ctx.params["id"]!);
+        if (current instanceof Response) return current;
+        refreshSources(current, true);
+        return { refreshing: true };
+      }, 202);
+    },
+  },
+  "/api/workspaces/:id/automations/context": {
+    ...workspace, description: "List automations from a chat's files (including uncommitted changes) or a local or remote-tracking branch ref. For a branch in a multi-repo workspace specify repository.",
+    operations: { POST: { requestSchema: AutomationContextSchema, querySchema: undefined, automation: read } },
+    POST(req, ctx) {
+      return withBody(req, AutomationContextSchema, async body => {
+        const current = await requireWorkspace(ctx.params["id"]!);
+        return current instanceof Response ? current : listContextAutomations(current, body);
+      });
+    },
+  },
+  "/api/workspaces/:id/automations/validate": {
+    ...workspace, description: "Validate a package without executing it. Use types=steps for just package declarations or types=all for the standalone SDK and package declarations.",
+    operations: { POST: { requestSchema: AutomationPackageSchema, querySchema: validationQuery, automation: read } },
+    POST(req, ctx) {
+      return withBody(req, AutomationPackageSchema, async body => {
+        const current = await requireWorkspace(ctx.params["id"]!);
+        if (current instanceof Response) return current;
+        const query = validateRequest(validationQuery, Object.fromEntries(new URL(req.url).searchParams));
+        if (!query.success) return query.response;
+        const config = await validatePackage(current, body, req.signal);
+        const typescript = automationTypes(config.definition, query.data.types === "steps");
+        return query.data.types ? { typescript } : { ...config, typescript };
+      });
+    },
+  },
+  "/api/workspaces/:id/automations/plan": {
+    ...workspace, description: "Plan a manual run using a chat's files or a Git branch.",
+    operations: { POST: { ...contextRun, automation: read } },
+    POST(req, ctx) {
+      return withBody(req, ContextAutomationRunSchema, async body => {
+        const current = await requireWorkspace(ctx.params["id"]!);
+        if (current instanceof Response) return current;
+        return planAutomation(await contextPackage(current, body), body);
+      });
+    },
+  },
+  "/api/workspaces/:id/automations/run": {
+    ...workspace, description: "Manually run from a chat's files or a Git branch without changing schedules. Inspect the returned run ID for completion.",
+    operations: { POST: { ...contextRun, automation: start } },
+    POST(req, ctx) {
+      return withBody(req, ContextAutomationRunSchema, async body => {
+        const current = await requireWorkspace(ctx.params["id"]!);
+        if (current instanceof Response) return current;
+        return startAutomation(await contextPackage(current, body), body);
+      }, 202);
     },
   },
 });

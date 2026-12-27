@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { parseJsonRpcMessage, type JsonRpcId, type JsonRpcMessage } from "./codex-json-rpc";
 import { E2E_IMAGE_DATA, readCopilotImageReceipts } from "./image-input";
 import { inspectAttachedFiles } from "./file-input";
+import { instructionReport } from "./native-instructions";
 import {
   LIST_SECRETS_TOOL,
   SECRET_TOOL,
@@ -26,9 +27,13 @@ interface Session {
   id: string;
   directory: string;
   model: string;
-  tools: Array<{ name: string }>;
+  tools: Array<{
+    name: string;
+    parameters?: { required?: string[]; properties?: Record<string, { type: string }> };
+  }>;
   mcpServerKeys: string[];
   systemMessageContent?: string;
+  skillRoots?: string[];
   metadata: Record<string, string>;
   processing: boolean;
   prompt: string;
@@ -181,8 +186,29 @@ function extractMcpServerKeys(params: Record<string, unknown>): string[] {
 }
 
 function execute(session: Session): void {
-  if (session.prompt.includes("[agent-instructions-check]")) {
-    finish(session, `Agent instructions: ${JSON.stringify(session.systemMessageContent ?? null)}`);
+  if (session.prompt.includes("[exhibition-caption]")) {
+    const tool = session.tools.find(({ name }) => name === "return_result");
+    if (tool?.parameters?.properties?.["caption"]?.type !== "string" || !tool.parameters.required?.includes("caption")) {
+      finish(session, "Missing a return tool with the required caption field.");
+      return;
+    }
+    const { locale } = JSON.parse(session.prompt.split("\n").at(-1)!) as { locale?: string };
+    if (locale === "it" && session.prompt.includes("[draft]")) {
+      finish(session, '{"caption":"Only narration"}');
+      return;
+    }
+    if (locale === "fr") {
+      event(session, "assistant.message", { messageId: crypto.randomUUID(), content: '{"caption":"Not the result"}' });
+      requestTool(session, tool.name, {}, (response) => {
+        if (!JSON.stringify(response).includes("caption")) {
+          finish(session, "Missing field error.");
+          return;
+        }
+        requestTool(session, tool.name, { caption: "Ouverture vendredi." });
+      });
+      return;
+    }
+    requestTool(session, tool.name, { caption: locale === "it" ? "Apertura venerdi." : "Doors open Friday." });
     return;
   }
   if (session.prompt.includes("[mcp-check]")) {
@@ -237,6 +263,10 @@ async function toolResult(params: Record<string, unknown>): Promise<void> {
   event(session, "external_tool.completed", { requestId: id });
   if (request.resolve) {
     request.resolve(params["error"] ? { ok: false, error: params["error"], result } : result);
+    return;
+  }
+  if (name === "return_result") {
+    finish(session, await instructionReport(session.systemMessageContent ?? null, session.skillRoots));
     return;
   }
   if (name === LIST_SECRETS_TOOL) {
@@ -343,6 +373,53 @@ async function sendInput(session: Session | undefined, params: Record<string, un
 }
 
 async function handleProjectInput(session: Session): Promise<boolean> {
+  if (session.prompt.includes("[agent-instructions-check]")) {
+    finish(session, await instructionReport(session.systemMessageContent ?? null, session.skillRoots));
+    return true;
+  }
+  if (session.prompt.includes("[author-skill-example]")) {
+    const root = session.skillRoots?.[0];
+    if (!root) throw new Error("Missing automation skill directory.");
+    const skill = join(root, "clanky-automations");
+    const guide = await Bun.file(join(skill, "SKILL.md")).text();
+    const references = join(skill, "references");
+    const [schema, examples] = await Promise.all([
+      Bun.file(join(references, "manifest.schema.json")).json(),
+      Bun.file(join(references, "examples.json")).json(),
+    ]);
+    if (!schema.properties.steps || !guide.includes("planToken")) throw new Error("Incomplete automation skill.");
+    const sample = join(session.directory, ".clanky", "automations", "sample");
+    await Promise.all(Object.entries(examples.workflow).map(([file, content]) =>
+      Bun.write(join(sample, file), typeof content === "string" ? content : JSON.stringify(content))));
+    await Bun.write(join(sample, "automation.d.ts"), await Bun.file(join(references, "context.d.ts")).text());
+    finish(session, `Prepared ${examples.workflow["automation.json"].id} from the skill.`);
+    return true;
+  }
+  if (session.prompt.includes("[author-exhibition-proof]")) {
+    const directory = join(session.directory, ".clanky", "automations", "proof");
+    await mkdir(directory, { recursive: true });
+    await Bun.write(join(directory, "proof.ts"), `import { writeFile } from "node:fs/promises";
+import type { AutomationContext, AutomationSteps } from "./automation.d.ts";
+export default async function run(ctx: AutomationContext, input: AutomationSteps["proof"]["input"]) {
+  ctx.signal.throwIfAborted();
+  await writeFile("proof.txt", input.title + ": " + input.caption);
+  return { file: "proof.txt" };
+}`);
+    await Bun.write(join(directory, "automation.json"), JSON.stringify({
+      id: "exhibition-proof", name: "Exhibition proof",
+      model: { providerID: "copilot", modelID: session.model, variant: "" },
+      input: { type: "object", required: ["title"], properties: { title: { type: "string" } } },
+      steps: [
+        {
+          id: "copy", prompt: "Write a caption announcing the Friday opening. [exhibition-caption]",
+          output: { type: "object", required: ["caption"], properties: { caption: { type: "string" } } },
+        },
+        { id: "proof", module: "./proof.ts", in: { title: "$input.title", caption: "$copy.caption" } },
+      ],
+    }));
+    finish(session, "The proof workflow is ready.");
+    return true;
+  }
   const planningDirectory = join(session.directory, ".clanky-planning");
   if (session.prompt.includes("[plan-first]") && session.prompt.includes(".clanky-planning/plan.md")) {
     await mkdir(planningDirectory, { recursive: true });
@@ -517,6 +594,7 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
         model: String(params["model"] ?? "e2e-copilot-model"),
         tools: tools?.definitions ?? [],
         mcpServerKeys: extractMcpServerKeys(params),
+        skillRoots: (params["skills"] as { directories?: string[] } | undefined)?.directories,
         systemMessageContent: typeof systemMessage?.content === "string" ? systemMessage.content : undefined,
         metadata: {}, processing: false, prompt: "", events: [], usage: {},
       });
@@ -535,6 +613,7 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
       const systemMessage = params["systemMessage"] as { content?: unknown } | undefined;
       session.tools = tools?.definitions ?? session.tools;
       session.mcpServerKeys = extractMcpServerKeys(params);
+      session.skillRoots = (params["skills"] as { directories?: string[] } | undefined)?.directories;
       session.systemMessageContent = typeof systemMessage?.content === "string" ? systemMessage.content : undefined;
       await save();
       result = { sessionId: session.id, capabilities: {} };

@@ -285,6 +285,9 @@ export function publishClankyDomainEvent(
       publisher.publishStream(owner, event, { clientId: event.clientId });
       return;
 
+    case "automation.sources":
+      publishChanged(publisher, owner, CLANKY_REALTIME_RESOURCES.automations, undefined, event.workspaceId);
+      return;
     case "automation.created":
     case "automation.updated":
       publishChanged(publisher, owner, CLANKY_REALTIME_RESOURCES.automations, event.automationId);

@@ -10,6 +10,12 @@ import { ModelConfigSchema } from "./model";
 import { EntityNameSchema, MessageAttachmentsSchema } from "./conversation";
 import { AgentProviderSchema } from "./workspace";
 import { ChatRepositoryBasesSchema, RepositoryNameSchema } from "./repository-group";
+import { CollaborationResourceIdSchema } from "./collaboration";
+
+export const ChatAutomationContextSchema = z.union([
+  z.strictObject({ runId: CollaborationResourceIdSchema, step: z.string().min(1).optional() }),
+  z.strictObject({ folder: z.string().min(1).regex(/^[^/\\]+$/), repository: RepositoryNameSchema.optional() }),
+]);
 
 export const ChatDiffFileQuerySchema = z.object({
   path: z.string().min(1).refine((value) => !value.includes("\0"), "Invalid file path."),
@@ -18,6 +24,7 @@ export const ChatDiffFileQuerySchema = z.object({
 }).strict();
 
 export const CreateChatRequestSchema = z.object({
+  automationContext: ChatAutomationContextSchema.optional(),
   name: z.string().trim().max(100, "name cannot exceed 100 characters").optional(),
   workspaceId: z.string().min(1, "workspaceId is required"),
   parentChatId: z.string().trim().min(1, "parentChatId must be non-empty when provided").max(500).optional(),

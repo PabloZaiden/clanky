@@ -4,7 +4,7 @@
 
 import type { ManagedContextIdentity, ManagedContextType } from "@/shared/context-api-key";
 import { getChatWorkspaceId, type Chat } from "@/shared/chat";
-import { loadAutomationRunSummary, loadAutomationRunSummaryByChatId } from "../persistence/automations";
+import { automationRunIdForCleanup, loadAutomationRunSummary, loadAutomationRunSummaryByChatId } from "../persistence/automations";
 import { loadChatMetadata } from "../persistence/chats";
 import { getTerminalSession } from "../persistence/terminal-sessions";
 import { DomainError } from "../domain/domain-error";
@@ -57,8 +57,7 @@ export class ManagedContextIdentityResolver {
           ensureWorkspace("automation_run", run.id, run.configSnapshot.workspaceId, expectedWorkspaceId),
         );
       }
-      // Persistent automation-generation chats use the automation scope without an
-      // AutomationRun, so their lifecycle is managed like a standalone chat.
+      throw missingContext("chat", chatId);
     }
 
     return this.createIdentity(
@@ -66,6 +65,13 @@ export class ManagedContextIdentityResolver {
       chatId,
       ensureWorkspace("chat", chatId, getChatWorkspaceId(chat), expectedWorkspaceId),
     );
+  }
+
+  async forChatCleanup(chat: Pick<Chat, "config">): Promise<ManagedContextIdentity> {
+    const workspaceId = getChatWorkspaceId(chat);
+    const { id, scope } = chat.config;
+    const runId = scope === "automation" && await automationRunIdForCleanup(id, workspaceId);
+    return runId ? this.createIdentity("automation_run", runId, workspaceId) : this.createIdentity("chat", id, workspaceId);
   }
 
   async forAutomationRun(runId: string, expectedWorkspaceId?: string): Promise<ManagedContextIdentity> {
@@ -98,7 +104,7 @@ export class ManagedContextIdentityResolver {
     );
   }
 
-  async isActive(identity: ManagedContextIdentity): Promise<boolean> {
+  async isActive(identity: ManagedContextIdentity, automationChatId?: string): Promise<boolean> {
     if (identity.userId !== requireExecutionOwnerUserId() || !await getWorkspace(identity.workspaceId)) return false;
     switch (identity.contextType) {
       case "chat": {
@@ -107,7 +113,8 @@ export class ManagedContextIdentityResolver {
       }
       case "automation_run": {
         const run = await loadAutomationRunSummary(identity.contextId);
-        return run?.configSnapshot.workspaceId === identity.workspaceId && isAutomationRunActiveStatus(run.status);
+        return run?.configSnapshot.workspaceId === identity.workspaceId && isAutomationRunActiveStatus(run.status)
+          && (!automationChatId || run.trace.steps.some(step => step.chatId === automationChatId && step.status === "running"));
       }
       case "terminal_session": {
         const session = await getTerminalSession(identity.contextId);

@@ -107,8 +107,8 @@ do not introduce general API forwarding or an independent return route.
 See [Mesh control and rollout](../mesh-worker.md#execution-owned-control-tools).
 
 Deterministic `ctx.clanky.call` adapts the same controller-owned authority.
-Current-conversation `ctx.workspace.prompt` reuses Core send/wait/interrupt
-behavior through the runner request protocol, not an HTTP credential bridge.
+Agent steps reuse Core chat dispatch and cancellation. Typed results use a
+step-specific `return_result` tool installed before the provider session.
 The selected executor exposes command output and file operations, not ongoing
 process stdin: atomic response mailboxes are a host IPC adapter only, never
 the control API or its authority. Cleanup owns requests, runner processes and

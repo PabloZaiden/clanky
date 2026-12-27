@@ -3,7 +3,7 @@
  */
 import { DomainError } from "../domain/domain-error";
 import { directItems, directRecord, ControlToolContext } from "./control-tool-context";
-import type { DirectToolInput } from "./control-tool-contracts";
+import { ControlChatPageSchema, type DirectToolInput } from "./control-tool-contracts";
 import { isReadRecord, readBytes } from "../client-sdk/collaboration/resource-read";
 import type { ChatStatus } from "@/shared/chat";
 
@@ -121,7 +121,9 @@ export async function directList(
     },
     maxBytes: pageOptions.maxBytes,
   }));
-  return fitVoiceStatusPage(page, context.options.maxBytes);
+  const result = fitVoiceStatusPage(page, context.options.maxBytes);
+  ControlChatPageSchema.parse(result);
+  return result;
 }
 
 export async function directRead(
@@ -143,7 +145,9 @@ export async function directRead(
   });
   const interactions = target["needsInput"]
     ? pendingInteractions(await context.readExact("GET /api/chats/:id", { id })) : [];
-  return context.bounded({ target, interactions, section, content });
+  const origin = context.options.origin;
+  const automationContext = origin?.current.chat === id ? origin.automationContext : undefined;
+  return context.bounded({ target, interactions, section, content, ...(automationContext && { automationContext }) });
 }
 
 type OverviewCursor = { chat: string | null; scope: string; completed: string[] };

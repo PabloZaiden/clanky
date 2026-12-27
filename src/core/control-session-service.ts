@@ -13,6 +13,7 @@ import { preferencesManager } from "./preferences-manager";
 import { controlToolDefinitions, isControlToolName } from "./control-tool-contracts";
 import { controlUiToolDefinitions, isControlUiToolName } from "./control-ui-tools";
 import { executeControlTool } from "./control-tools";
+import { submitAutomationResult } from "./automation-result";
 import { requireControlChat, resolveControlOrigin } from "./control-origin";
 import { controlUiActionService } from "./control-ui-action-service";
 import { chatEventEmitter, resourcePrivacyEventEmitter } from "./event-emitter";
@@ -108,6 +109,7 @@ export class ControlSessionService {
       ...controlToolDefinitions.filter(({ name }) => (session.authority.general || !GENERAL_TOOLS.has(name))
         && (!isHtmlToolName(name) || !!chatId && access.grant.htmlArtifacts === 1)),
       ...(chatId ? controlUiToolDefinitions : []),
+      ...(access.grant.automationResult ? [access.grant.automationResult] : []),
     ];
   }
 
@@ -115,7 +117,8 @@ export class ControlSessionService {
     name: string; input: unknown; browser?: ClankyControlContext; signal: AbortSignal;
   }): Promise<unknown> {
     const session = await this.session(access);
-    if ((!isControlToolName(input.name) && !isControlUiToolName(input.name))
+    const resultTool = access.grant.automationResult?.name === input.name;
+    if ((!isControlToolName(input.name) && !isControlUiToolName(input.name) && !resultTool)
       || GENERAL_TOOLS.has(input.name) && !session.authority.general) {
       throw new DomainError("control_tool_unavailable", "This tool is outside the authorized catalog.");
     }
@@ -123,6 +126,13 @@ export class ControlSessionService {
       throw new DomainError("control_client_unavailable", "This operation needs the real originating browser tab.");
     }
     const origin = await resolveControlOrigin(access.grant, input.browser);
+    if (resultTool) {
+      return await this.start(session, input.signal, input.browser, async () => {
+        const grant = await access.revalidate();
+        session.actions.signal.throwIfAborted();
+        return await submitAutomationResult(grant, input.input);
+      });
+    }
     return await this.start(session, input.signal, input.browser, async () => await executeControlTool({
       service: this.options.service, actions: session.actions, requestId: crypto.randomUUID(),
       name: input.name, input: input.input, origin,

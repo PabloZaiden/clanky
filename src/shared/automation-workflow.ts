@@ -1,0 +1,86 @@
+import type { ModelConfig } from "./model";
+import type { AutomationSchedule } from "./automation";
+
+export type AutomationValue = null | boolean | number | string | AutomationValue[] | { [key: string]: AutomationValue };
+export type AutomationObject = Record<string, AutomationValue>;
+
+export interface AutomationSource {
+  kind: "git" | "folder" | "chat" | "branch";
+  repository: string;
+  folder: string;
+  revision: string;
+  executionTargetRevision: number;
+  chatId?: string;
+  chatName?: string;
+  ref?: string;
+  commit?: string;
+  dependencies?: Array<{ repository: string; ref: string; commit: string }>;
+}
+
+export function isManualSource(source: AutomationSource) {
+  return source.kind === "chat" || source.kind === "branch";
+}
+
+export interface AutomationStep {
+  id: string;
+  name: string;
+  kind: "code" | "agent";
+  module?: string;
+  prompt?: string;
+  model?: ModelConfig;
+  dependsOn: string[];
+  in?: Record<string, string>;
+  each?: { from: string; key: string };
+  input?: AutomationObject;
+  output?: AutomationObject;
+  fingerprint: string;
+}
+
+export interface AutomationDefinition {
+  id: string;
+  name: string;
+  repositories?: string[];
+  model?: ModelConfig;
+  input?: AutomationObject;
+  schedule?: Omit<AutomationSchedule, "nextRunAt"> & { inputs?: AutomationObject };
+  steps: AutomationStep[];
+}
+
+export interface AutomationStepRun {
+  key: string;
+  stepId: string;
+  name: string;
+  status: "waiting" | "running" | "completed" | "failed" | "skipped" | "interrupted" | "unconfirmed" | "reused";
+  startedAt?: string;
+  completedAt?: string;
+  input?: AutomationObject;
+  output?: AutomationValue;
+  submitted?: AutomationObject;
+  chatId?: string;
+  error?: string;
+  reusedFrom?: string;
+}
+
+export interface AutomationTrace {
+  inputs: AutomationObject;
+  steps: AutomationStepRun[];
+  previousRunId?: string;
+  requestKey?: string;
+  requestDigest?: string;
+  stopping?: boolean;
+}
+
+export interface AutomationRestart {
+  runId: string;
+  step: string;
+  reuseChanged?: string[];
+}
+
+export interface AutomationPlan {
+  revision: string;
+  execute: string[];
+  reuse: string[];
+  changed: string[];
+  unavailable: string[];
+  token: string;
+}

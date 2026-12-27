@@ -7,20 +7,20 @@
  * makes only ctx.stdout.write()/ctx.stderr.write() visible to Clanky.
  */
 
-import type { AutomationRun } from "@/shared/automation";
+import { z } from "zod";
+import type { AutomationValue } from "@/shared/automation-workflow";
 import { CONTROL_REQUEST_MAX_BYTES } from "@/contracts/schemas/control";
 import type { CommandExecutor } from "./command-executor";
-import type { DeterministicAutomationOutput } from "./deterministic-automation-output";
-import { controlToolSchemas } from "./control-tool-contracts";
+import type { DeterministicAutomationRuntimeOptions } from "./deterministic-automation-runtime";
+import { joinExecutionPath, normalizeExecutionRoot } from "./execution-path";
+import { controlToolSchemas, toolMethod } from "./control-tool-contracts";
+import { automationSdk } from "./automation-sdk";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { requestControlTool, controlToolTransportFailure, type ExecutionControlConnection } from "./control-tool-transport";
-import { promptDeterministicAutomation } from "./deterministic-automation-prompt";
 
 const log = createLogger("deterministic-automation-runner");
 
 const MIN_NODE_MAJOR_VERSION = 24;
-const RUNNER_CLEANUP_TIMEOUT_MS = 10_000;
-const HOST_TEMP_DIRECTORY_PATTERN = /^\/tmp\/clanky-automation\.[A-Za-z0-9_-]+$/;
 
 /** Runner control-message types emitted by the workspace-side Node.js process. */
 export type RunnerMessage =
@@ -30,7 +30,6 @@ export type RunnerMessage =
   | { type: "error"; message: string }
   | { type: "aborted" }
   | { type: "control"; id: string; name: string; input: unknown }
-  | { type: "prompt"; id: string; message: string }
   | { type: "request.cancel"; id: string };
 
 // ---------------------------------------------------------------------------
@@ -41,31 +40,29 @@ export type RunnerMessage =
  * Plain Node.js 24+ ESM runner.
  *
  * The controller owns execution authority; the host adapts exec and typed
- * prompt/control requests. User code runs in a forked worker with inherited
+ * control requests. User code runs in a forked worker with inherited
  * CLI credentials removed. The worker's direct stdout/stderr are drained
  * and intentionally ignored; only explicit context output is forwarded.
  */
-export const DETERMINISTIC_AUTOMATION_RUNNER_SCRIPT = `
+const runnerScript = () => `
 // Clanky deterministic automation runner — Node.js 24+
 // This generated file is executed on the workspace host.
-import { execFile } from "node:child_process";
-import { fork } from "node:child_process";
+import { execFile, fork } from "node:child_process";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
-import { watch, readFile, unlink } from "node:fs/promises";
+import { mkdir, watch, readFile, writeFile, unlink } from "node:fs/promises";
+import { registerHooks } from "node:module";
 import { dirname, join } from "node:path";
 
 const execFileAsync = promisify(execFile);
 const CONTROL_MODE = process.argv[2] !== "--worker";
-const codeFilePath = CONTROL_MODE ? process.argv[2] : process.argv[3];
-const MAX_BUFFER = 16 * 1024 * 1024;
-const MAX_EXPLICIT_OUTPUT_BYTES = 16 * 1024 * 1024;
+const directory = import.meta.dirname;
 const MAX_EXPLICIT_OUTPUT_CHUNK = 16 * 1024;
-const MAX_PENDING_OUTPUT_BYTES = 256 * 1024;
 const MAX_CONTROL_INPUT_BYTES = ${CONTROL_REQUEST_MAX_BYTES};
 const MAX_CONTROL_RESULT_BYTES = 1024 * 1024;
 const CONTROL_REQUEST_TIMEOUT_MS = 30_000;
-const CONTROL_TOOL_NAMES = new Set(${JSON.stringify(Object.keys(controlToolSchemas))});
+const CONTROL_TOOLS = new Map(${JSON.stringify(Object.keys(controlToolSchemas).map(name => [name, toolMethod(name)]))});
+const OPERATION_GROUPS = ${JSON.stringify(automationSdk().namespaces)};
 
 function sendControl(message) {
   process.stdout.write(JSON.stringify(message) + "\\n");
@@ -100,7 +97,7 @@ function userEnvironment() {
 }
 
 function controlRequestBody(message) {
-  if (typeof message.name !== "string" || !CONTROL_TOOL_NAMES.has(message.name)) {
+  if (typeof message.name !== "string" || !CONTROL_TOOLS.has(message.name)) {
     throw new Error("Unknown Clanky control tool");
   }
   if (!isRecord(message.input) || Array.isArray(message.input)) {
@@ -115,30 +112,23 @@ function controlRequestBody(message) {
 class ControlRequestError extends Error {}
 
 async function executeControllerRequest(message, signal) {
-  if (message.action === "control") controlRequestBody(message);
-  else if (typeof message.message !== "string" || message.message.length === 0) {
-    throw new Error("workspace.prompt requires a message");
-  }
+  controlRequestBody(message);
   if (signal.aborted) throw new Error("Aborted");
   const id = crypto.randomUUID();
   const filename = "response-" + id + ".json";
-  const directory = dirname(codeFilePath);
   const controller = new AbortController();
   const requestSignal = AbortSignal.any([signal, controller.signal]);
   const changes = watch(directory, { signal: requestSignal });
-  const timer = message.action === "control"
-    ? setTimeout(() => controller.abort(), CONTROL_REQUEST_TIMEOUT_MS) : undefined;
+  const timer = setTimeout(() => controller.abort(), CONTROL_REQUEST_TIMEOUT_MS);
   let completed = false;
   try {
     const first = changes.next();
-    sendControl(message.action === "control"
-      ? { type: "control", id, name: message.name, input: message.input }
-      : { type: "prompt", id, message: message.message });
+    sendControl({ type: "control", id, name: message.name, input: message.input });
     let change = await first;
     while (!change.done) {
       if (change.value.filename === filename) {
         const content = await readFile(join(directory, filename), "utf8");
-        if (message.action === "control" && Buffer.byteLength(content) > MAX_CONTROL_RESULT_BYTES + 8192) {
+        if (Buffer.byteLength(content) > MAX_CONTROL_RESULT_BYTES + 8192) {
           throw new ControlRequestError("Clanky control result exceeds 1 MiB; inspect current state before retrying");
         }
         const response = JSON.parse(content);
@@ -189,7 +179,7 @@ async function executeWorkspaceCommand(message, signal) {
     const result = await execFileAsync(command, args, {
       cwd: typeof options.cwd === "string" ? options.cwd : process.cwd(),
       timeout: typeof options.timeout === "number" ? options.timeout : undefined,
-      maxBuffer: MAX_BUFFER,
+      maxBuffer: Infinity,
       signal,
       env: userEnvironment(),
     });
@@ -219,14 +209,65 @@ async function executeWorkspaceCommand(message, signal) {
   }
 }
 
+async function loadStep(signal) {
+  const step = JSON.parse(await readFile(join(directory, "step.json"), { encoding: "utf8", signal }));
+  const root = join(directory, "package");
+  await writeFile(join(directory, "package.json"), '{"type":"module"}', { flag: "wx", signal });
+  for (const [path, source] of Object.entries(step.files)) {
+    signal.throwIfAborted();
+    const target = join(root, path);
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, source, { flag: "wx", signal });
+  }
+
+  // Keep relative imports in the frozen package. Resolve bare imports as if
+  // requested from the workspace, including hoisted dependencies.
+  const packageURL = pathToFileURL(root + "/").href;
+  const workspaceURL = pathToFileURL(join(process.cwd(), "automation.mjs")).href;
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL?.startsWith(packageURL) && !/^(?:[./#]|[a-z][\\w+.-]*:)/i.test(specifier)) {
+        return nextResolve(specifier, { ...context, parentURL: workspaceURL });
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  signal.throwIfAborted();
+  const entry = await import(pathToFileURL(join(root, step.module)).href);
+  if (typeof entry.default !== "function") {
+    throw new Error("The step module must export a default function");
+  }
+  return { execute: entry.default, run: step.run, stepKey: step.stepKey, input: step.input };
+}
+
+// Do not let JSON.stringify silently drop values, run conversions or replace
+// unsupported numbers with null before the controller validates the schema.
+function serializeJson(result, subject) {
+  return JSON.stringify(result, function(key, value) {
+    if (this[key] === value) {
+      if (value === null || typeof value === "boolean" || typeof value === "string" || Number.isFinite(value)) {
+        return value;
+      }
+      if (typeof value === "object") {
+        const keys = Reflect.ownKeys(value);
+        if (Array.isArray(value)) {
+          if (keys.length === value.length + 1) return value;
+        } else if ((Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
+          && keys.length === Object.keys(value).length) {
+          return value;
+        }
+      }
+    }
+    throw new Error(subject + " must be a JSON value");
+  });
+}
+
 async function runWorker() {
   const abortController = new AbortController();
   const pending = new Map();
   let requestId = 0;
-  const outputQueue = [];
-  let outputQueueBytes = 0;
-  let outputDrainPromise;
-  let outputBytes = 0;
+  let writes = Promise.resolve();
+  let writeError;
 
   abortController.signal.addEventListener("abort", () => {
     for (const [id, request] of pending) {
@@ -255,9 +296,6 @@ async function runWorker() {
     if (abortController.signal.aborted) {
       return Promise.reject(new Error("Aborted"));
     }
-    if (pending.size >= 128) {
-      return Promise.reject(new Error("Too many concurrent workspace context requests"));
-    }
     const id = ++requestId;
     return new Promise((resolve, reject) => {
       pending.set(id, { action, resolve, reject });
@@ -268,55 +306,40 @@ async function runWorker() {
     });
   };
 
-  const drainOutputQueue = () => {
-    if (outputDrainPromise) return outputDrainPromise;
-    outputDrainPromise = (async () => {
-      try {
-        while (outputQueue.length > 0) {
-          const item = outputQueue.shift();
-          outputQueueBytes -= item.text.length;
-          await sendIpc({ type: "output", stream: item.stream, text: item.text });
-        }
-      } catch {
-        // The controller owns the output pipe and may exit during cancellation.
-        outputQueue.length = 0;
-        outputQueueBytes = 0;
-      }
-    })().finally(() => {
-      outputDrainPromise = undefined;
-    });
-    return outputDrainPromise;
-  };
-
-  const sendOutput = (type, text) => {
-    if (text.length === 0 || outputBytes >= MAX_EXPLICIT_OUTPUT_BYTES) {
-      return;
-    }
-    const limit = Math.min(
-      text.length,
-      MAX_EXPLICIT_OUTPUT_BYTES - outputBytes,
-      MAX_PENDING_OUTPUT_BYTES - outputQueueBytes,
-    );
-    for (let offset = 0; offset < limit;) {
-      let end = Math.min(offset + MAX_EXPLICIT_OUTPUT_CHUNK, limit);
+  const sendOutput = (stream, text) => {
+    for (let offset = 0; offset < text.length;) {
+      let end = Math.min(offset + MAX_EXPLICIT_OUTPUT_CHUNK, text.length);
       // Each chunk becomes a separate log entry. Keep surrogate pairs together.
       if (text.codePointAt(end - 1) > 0xffff) end--;
-      if (end === offset) break;
       const chunk = text.slice(offset, end);
-      outputBytes += chunk.length;
-      outputQueueBytes += chunk.length;
-      outputQueue.push({ stream: type, text: chunk });
+      writes = writes.then(() => sendIpc({ type: "output", stream, text: chunk }))
+        .catch(error => { writeError = error; });
       offset = end;
     }
-    if (outputQueue.length) void drainOutputQueue();
   };
 
+  const call = async (name, input) => {
+    controlRequestBody({ name, input });
+    return await request("control", { name, input });
+  };
+  const namedValues = (values) => Object.entries(values ?? {})
+    .filter(([, value]) => value !== undefined)
+    .map(([name, value]) => ({ name, value: String(value) }));
+  const execute = async (operationId, { parameters, query, body, bodyFile, headersFile, responseFile, confirmationDescription, ...other }) => {
+    if (Object.keys(other).length) throw new Error("Unknown operation options: " + Object.keys(other).join(", "));
+    return await call("clanky_execute_operation", {
+      operationId, parameters: namedValues(parameters), query: namedValues(query),
+      bodyJson: body === undefined ? null : serializeJson(body, "The operation body"),
+      bodyFile, headersFile, responseFile, confirmationDescription: confirmationDescription ?? null,
+    });
+  };
   const context = {
     clanky: {
-      async call(name, input) {
-        controlRequestBody({ name, input });
-        return await request("control", { name, input });
-      },
+      ...Object.fromEntries(OPERATION_GROUPS.map(([group, methods]) => [
+        group, Object.fromEntries(methods.map(([method, id]) => [method, input => execute(id, input)])),
+      ])),
+      ...Object.fromEntries(Array.from(CONTROL_TOOLS, ([name, method]) => [method, input => call(name, input)])),
+      call, execute,
     },
     workspace: {
       async exec(command, args, options) {
@@ -325,9 +348,6 @@ async function runWorker() {
           args: args ?? [],
           options: options ?? {},
         });
-      },
-      async prompt(message) {
-        return await request("prompt", { message });
       },
     },
     stdout: {
@@ -344,23 +364,16 @@ async function runWorker() {
   };
 
   try {
-    if (!codeFilePath) {
-      throw new Error("No user code file path specified");
-    }
-    const moduleUrl = pathToFileURL(codeFilePath).href;
-    const module = await import(moduleUrl);
-    if (typeof module.default !== "function") {
-      throw new Error("User code must export a default function");
-    }
-    await module.default(context);
-    await drainOutputQueue();
-    if (abortController.signal.aborted) {
-      await sendIpc({ type: "aborted" });
-    } else {
-      await sendIpc({ type: "done" });
-    }
+    const { execute, run, stepKey, input } = await loadStep(context.signal);
+    context.signal.throwIfAborted();
+    const result = await execute({ ...context, run, stepKey }, input);
+    context.signal.throwIfAborted();
+    await writeFile(join(directory, "result.json"), serializeJson(result, "The step result"), { flag: "wx", signal: context.signal });
+    await writes;
+    if (writeError) throw writeError;
+    await sendIpc({ type: context.signal.aborted ? "aborted" : "done" });
   } catch (error) {
-    await drainOutputQueue();
+    await writes;
     if (abortController.signal.aborted) {
       await sendIpc({ type: "aborted" });
     } else {
@@ -375,21 +388,13 @@ async function runWorker() {
 }
 
 async function runController() {
-  if (!codeFilePath) {
-    sendControl({ type: "error", message: "No user code file path specified" });
-    process.exitCode = 1;
-    return;
-  }
-
   const abortController = new AbortController();
   const requestAbortController = new AbortController();
   let terminalMessageSeen = false;
   let workerStderr = "";
   let abortTimer;
-  let promptQueue = Promise.resolve();
-  let pendingControlRequests = 0;
 
-  const worker = fork(new URL(import.meta.url), ["--worker", codeFilePath], {
+  const worker = fork(new URL(import.meta.url), ["--worker"], {
     env: userEnvironment(),
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
@@ -403,11 +408,6 @@ async function runController() {
     if (terminalMessageSeen) return;
     terminalMessageSeen = true;
     sendControl({ type: "error", message });
-  };
-  const executePromptSerially = (message) => {
-    const current = promptQueue.then(() => executeControllerRequest(message, requestAbortController.signal));
-    promptQueue = current.then(() => undefined, () => undefined);
-    return current;
   };
 
   worker.stdout?.on("data", () => {
@@ -443,24 +443,11 @@ async function runController() {
     }
     if (message.type !== "request" || !Number.isSafeInteger(message.id) || message.id <= 0) return;
 
-    const executeControl = async () => {
-      if (pendingControlRequests >= 128) {
-        throw new Error("Too many concurrent Clanky control requests");
-      }
-      pendingControlRequests += 1;
-      try {
-        return await executeControllerRequest(message, requestAbortController.signal);
-      } finally {
-        pendingControlRequests -= 1;
-      }
-    };
     const operation = message.action === "control"
-      ? executeControl()
-      : message.action === "prompt"
-        ? executePromptSerially(message)
-        : message.action === "exec"
-          ? executeWorkspaceCommand(message, requestAbortController.signal)
-          : Promise.reject(new Error("Unknown runner request"));
+      ? executeControllerRequest(message, requestAbortController.signal)
+      : message.action === "exec"
+        ? executeWorkspaceCommand(message, requestAbortController.signal)
+        : Promise.reject(new Error("Unknown runner request"));
     void operation.then(
       (value) => sendWorker({ type: "response", id: message.id, ok: true, value }),
       (error) => sendWorker({
@@ -477,16 +464,18 @@ async function runController() {
   worker.on("disconnect", () => requestAbortController.abort());
 
   const onAbort = () => {
+    if (abortController.signal.aborted) return;
     abortController.abort();
     requestAbortController.abort();
     sendWorker({ type: "abort" });
+    // Stop an unresponsive worker before the executor force-stops this controller.
     abortTimer = setTimeout(() => {
       try {
-        worker.kill("SIGTERM");
+        worker.kill("SIGKILL");
       } catch {
         // The worker may already have exited.
       }
-    }, 2000);
+    }, 125);
   };
   process.on("SIGTERM", onAbort);
   process.on("SIGINT", onAbort);
@@ -522,8 +511,9 @@ if (CONTROL_MODE) {
  * Verify that the workspace host has Node.js >= MIN_NODE_MAJOR_VERSION.
  * Throws if Node.js is absent or too old.
  */
-export async function assertNodeVersionOnHost(executor: CommandExecutor): Promise<void> {
-  const result = await executor.exec("node", ["--version"], { logFailures: false });
+export async function assertNodeVersionOnHost(executor: CommandExecutor, signal?: AbortSignal): Promise<void> {
+  const result = await executor.exec("node", ["--version"], { logFailures: false, signal });
+  signal?.throwIfAborted();
   if (!result.success) {
     throw new Error(
       `Node.js ${MIN_NODE_MAJOR_VERSION} or newer is required on the workspace host, but 'node --version' failed: ${result.stderr || result.stdout || `exit code ${result.exitCode}`}`,
@@ -539,101 +529,69 @@ export async function assertNodeVersionOnHost(executor: CommandExecutor): Promis
   }
 }
 
-export interface LaunchRunnerOptions {
-  run: AutomationRun;
-  /** TypeScript source for the user module, executed by Node.js type stripping. */
-  sourceCode: string;
-  chatId: string;
+export interface LaunchRunnerOptions extends DeterministicAutomationRuntimeOptions {
   control: ExecutionControlConnection;
-  directory: string;
-  signal: AbortSignal;
-  output: DeterministicAutomationOutput;
   executor: CommandExecutor;
 }
 
-async function removeHostTempDirectory(executor: CommandExecutor, tempDir: string, cwd?: string): Promise<void> {
-  const result = await executor.exec("rm", ["-rf", tempDir], {
-    ...(cwd !== undefined ? { cwd } : {}),
-    timeout: RUNNER_CLEANUP_TIMEOUT_MS,
-    logFailures: false,
-  });
-  if (!result.success) {
-    throw new Error(result.stderr || result.stdout || `exit code ${result.exitCode}`);
+function stepPayload({ files, module, run, stepKey, input }: LaunchRunnerOptions): string {
+  const entry = module.replace(/^\.\//, "");
+  if (!Object.hasOwn(files, entry)) throw new Error(`Missing automation module: ${entry}`);
+  for (const [path, source] of Object.entries(files)) {
+    if (typeof source !== "string" || /[\\\0]/.test(path)
+      || path.split("/").some(part => !part || part === "." || part === "..")) {
+      throw new Error(`Invalid automation package file: ${path}`);
+    }
   }
+  return JSON.stringify({
+    files, module: entry, stepKey, input,
+    run: { id: run.id, trigger: run.trigger, scheduledFor: run.scheduledFor },
+  });
 }
 
-async function createHostTempDirectory(
-  executor: CommandExecutor,
-  directory: string,
-  signal: AbortSignal,
-): Promise<string> {
-  const result = await executor.exec(
-    "mktemp",
-    ["-d", "/tmp/clanky-automation.XXXXXX"],
-    {
-      cwd: directory,
-      timeout: RUNNER_CLEANUP_TIMEOUT_MS,
-      logFailures: false,
-      signal,
+async function createRunnerDirectory(executor: CommandExecutor, signal: AbortSignal): Promise<string> {
+  // Keep private inputs and IPC out of the checkout, even when the step runs Git.
+  const home = await executor.getEnvironmentVariable("HOME");
+  if (!home) throw new Error("The workspace host has no home directory for the automation runner");
+  const root = joinExecutionPath(normalizeExecutionRoot(home), `.automation-${crypto.randomUUID()}`);
+  signal.throwIfAborted();
+  const result = await executor.exec("mkdir", ["-m", "700", root], { logFailures: false });
+  if (!result.success) throw new Error(`Failed to create the automation runner directory: ${result.stderr}`);
+  return root;
+}
+
+export async function checkAutomationModules(executor: CommandExecutor, files: Record<string, string>, signal: AbortSignal) {
+  await assertNodeVersionOnHost(executor, signal);
+  const root = await createRunnerDirectory(executor, signal);
+  await using directory = {
+    root,
+    async [Symbol.asyncDispose]() {
+      if (!await executor.deletePath(root, { kind: "directory", recursive: true })) {
+        throw new Error("Could not remove the automation validation directory.");
+      }
     },
-  );
-  if (!result.success) {
-    throw new Error(
-      `Failed to create runner temp directory on workspace host: ${result.stderr || result.stdout || result.exitCode}`,
-    );
-  }
-
-  const tempDir = result.stdout.trim();
-  if (!HOST_TEMP_DIRECTORY_PATTERN.test(tempDir)) {
-    throw new Error("Workspace host returned an invalid deterministic runner temp directory");
-  }
-
-  try {
-    const chmodResult = await executor.exec(
-      "chmod",
-      ["700", tempDir],
-      {
-        cwd: directory,
-        timeout: RUNNER_CLEANUP_TIMEOUT_MS,
-        logFailures: false,
-        signal,
-      },
-    );
-    if (!chmodResult.success) {
-      throw new Error(
-        `Failed to secure runner temp directory on workspace host: ${chmodResult.stderr || chmodResult.stdout || chmodResult.exitCode}`,
-      );
-    }
-  } catch (error) {
-    try {
-      await removeHostTempDirectory(executor, tempDir, directory);
-    } catch (cleanupError) {
-      log.error("Failed to clean up deterministic runner directory after setup failure", {
-        tempDir,
-        error: String(cleanupError),
-      });
-      throw new AggregateError(
-        [error, cleanupError],
-        "Deterministic automation runner setup and workspace cleanup failed",
-      );
-    }
-    throw error;
-  }
-  return tempDir;
+  };
+  const sources = Object.entries(files).filter(([path]) => /\.(m?ts)$/.test(path) && !path.endsWith(".d.ts"));
+  const results = await Promise.allSettled(sources.map(async ([name, text], index) => {
+    const path = joinExecutionPath(directory.root, `${index}.mts`);
+    if (!await executor.writeFile(path, text)) throw new Error(`Could not check ${name} on the workspace host.`);
+    const check = await executor.exec("node", ["--check", path], { logFailures: false, signal });
+    if (!check.success) throw new Error(`${name}: ${check.stderr.replaceAll(path, name)}`);
+  }));
+  const failed = results.find(result => result.status === "rejected");
+  if (failed) throw failed.reason;
 }
 
 /**
- * Writes the runner and user code to a temporary directory on the workspace
- * host, launches Node.js through transport-owned long-running execution without
- * an execution timeout, and streams explicit output from the control protocol.
+ * The worker owns result.json. Only read it after both a completion frame and
+ * successful process exit. No console output or control frame contains a result.
  */
 export async function launchDeterministicAutomationOnHost(
   options: LaunchRunnerOptions,
-): Promise<AutomationRun> {
+): Promise<AutomationValue> {
   const {
     run,
-    sourceCode,
-    chatId,
+    stepKey,
     control,
     directory,
     signal,
@@ -641,33 +599,29 @@ export async function launchDeterministicAutomationOnHost(
     executor,
   } = options;
 
-  let tempDir: string | undefined;
-  let completedRun: AutomationRun | undefined;
-  let executionError: unknown;
-  let hasExecutionError = false;
-  let cleanupError: unknown;
+  const payload = stepPayload(options);
+  const tempDir = await createRunnerDirectory(executor, signal);
+  let outcome: { ok: true; value: AutomationValue } | { ok: false; error: unknown };
   const controlLifetime = new AbortController();
   const executionSignal = AbortSignal.any([signal, controlLifetime.signal]);
   const controlRequests = new Map<string, { abort: AbortController; operation: Promise<void> }>();
   try {
-    tempDir = await createHostTempDirectory(executor, directory, signal);
+    signal.throwIfAborted();
     const runnerPath = `${tempDir}/runner.mjs`;
-    const codePath = `${tempDir}/code.ts`;
-
-    const [runnerOk, codeOk] = await Promise.all([
-      executor.writeFile(runnerPath, DETERMINISTIC_AUTOMATION_RUNNER_SCRIPT),
-      executor.writeFile(codePath, sourceCode),
-    ]);
-    if (!runnerOk) {
+    const stepPath = `${tempDir}/step.json`;
+    if (!await executor.writeFile(runnerPath, runnerScript())) {
       throw new Error("Failed to write runner script to workspace host");
     }
-    if (!codeOk) {
-      throw new Error("Failed to write user code to workspace host");
-    }
+    const written = executor.writeFileStream
+      ? (await executor.writeFileStream(stepPath, new Blob([payload]).stream(), { signal })).success
+      : await executor.writeFile(stepPath, payload);
+    signal.throwIfAborted();
+    if (!written) throw new Error("Failed to send the frozen automation step to the workspace host");
 
     let lineBuffer = "";
     let runnerError: string | undefined;
     let runnerAborted = false;
+    let runnerDone = false;
 
     const handleChunk = (chunk: string): void => {
       lineBuffer += chunk;
@@ -684,40 +638,28 @@ export async function launchDeterministicAutomationOnHost(
           continue;
         }
         switch (message.type) {
-          case "control":
-          case "prompt": {
+          case "control": {
             if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(message.id)
-              || controlRequests.has(message.id) || controlRequests.size >= 128) {
-              runnerError = "Invalid or excessive runner control requests";
+              || controlRequests.has(message.id)) {
+              runnerError = "Invalid runner control request";
               controlLifetime.abort();
               break;
             }
             const abort = new AbortController();
             const requestSignal = AbortSignal.any([executionSignal, abort.signal]);
             const operation = (async () => {
-              let response: { ok: true; value: unknown } | { ok: false; error: string };
+              let value: unknown;
               try {
-                if (message.type === "control") {
-                  let result: unknown;
-                  try {
-                    result = await requestControlTool(control, {
-                      operation: "call", name: message.name, input: message.input,
-                    }, requestSignal);
-                  } catch (error) {
-                    result = controlToolTransportFailure(error);
-                  }
-                  response = { ok: true, value: result };
-                } else {
-                  response = { ok: true, value: await promptDeterministicAutomation(control.access, chatId, message.message, requestSignal) };
-                }
+                value = await requestControlTool(control, {
+                  operation: "call", name: message.name, input: message.input,
+                }, requestSignal);
               } catch (error) {
-                log.error("Runner execution request failed", { runId: run.id, type: message.type, error: String(error) });
-                response = { ok: false, error: error instanceof Error ? error.message : "The execution request failed." };
+                value = controlToolTransportFailure(error);
               }
               if (requestSignal.aborted) return;
               const responsePath = `${tempDir}/response-${message.id}.json`;
               const stagingPath = `${responsePath}.pending`;
-              if (!await executor.writeFile(stagingPath, JSON.stringify(response))) {
+              if (!await executor.writeFile(stagingPath, JSON.stringify({ ok: true, value }))) {
                 throw new Error("Failed to write the runner control result on its execution host.");
               }
               const moved = await executor.movePath(stagingPath, responsePath);
@@ -734,10 +676,8 @@ export async function launchDeterministicAutomationOnHost(
             controlRequests.get(message.id)?.abort.abort();
             break;
           case "stdout":
-            output.append("stdout", message.text);
-            break;
           case "stderr":
-            output.append("stderr", message.text);
+            output.append(message.type, message.text, stepKey);
             break;
           case "error":
             runnerError = message.message;
@@ -746,6 +686,7 @@ export async function launchDeterministicAutomationOnHost(
             runnerAborted = true;
             break;
           case "done":
+            runnerDone = true;
             break;
         }
       }
@@ -753,12 +694,13 @@ export async function launchDeterministicAutomationOnHost(
 
     const execResult = await executor.exec(
       "node",
-      [runnerPath, codePath],
+      [runnerPath],
       {
         cwd: directory,
         signal: executionSignal,
         timeout: null,
         longRunning: true,
+        retryStart: false,
         logFailures: false,
         onStdoutChunk: handleChunk,
       },
@@ -772,10 +714,11 @@ export async function launchDeterministicAutomationOnHost(
       }
     }
 
-    if (signal.aborted) {
-      throw Object.assign(new Error("Deterministic automation run interrupted"), { cause: "aborted" });
+    if (execResult.termination === "failed") {
+      throw new Error("Automation runner termination could not be confirmed");
     }
-    if (runnerError) {
+    signal.throwIfAborted();
+    if (runnerError !== undefined) {
       throw new Error(runnerError);
     }
     if (runnerAborted) {
@@ -783,43 +726,38 @@ export async function launchDeterministicAutomationOnHost(
     }
     if (!execResult.success) {
       const detail = execResult.stderr?.trim()
-        || execResult.stdout?.trim()
         || `exit code ${execResult.exitCode}`;
       throw new Error(`Runner process failed: ${detail}`);
     }
-    completedRun = output.run;
+    if (!runnerDone) throw new Error("The automation runner did not confirm completion");
+    const stream = await executor.streamFile(`${tempDir}/result.json`, { signal });
+    if (!stream) throw new Error("The automation step did not provide a result");
+    const value = z.json().parse(JSON.parse(await Bun.readableStreamToText(stream)));
+    signal.throwIfAborted();
+    outcome = { ok: true, value };
   } catch (error) {
-    executionError = error;
-    hasExecutionError = true;
-  } finally {
-    controlLifetime.abort();
-    await Promise.allSettled([...controlRequests.values()].map((request) => request.operation));
-    if (tempDir) {
-      try {
-        await removeHostTempDirectory(executor, tempDir);
-      } catch (error) {
-        cleanupError = error;
-      }
-      if (cleanupError !== undefined) {
-        log.error("Failed to clean up deterministic automation runner directory", {
-          runId: run.id,
-          tempDir,
-          error: String(cleanupError),
-        });
-      }
-    }
+    outcome = { ok: false, error };
   }
-  if (cleanupError !== undefined) {
-    if (hasExecutionError) {
+
+  controlLifetime.abort();
+  await Promise.allSettled([...controlRequests.values()].map((request) => request.operation));
+  try {
+    if (!await executor.deletePath(tempDir, { kind: "directory", recursive: true })) {
+      throw new Error("The workspace host could not remove the automation runner directory");
+    }
+  } catch (error) {
+    log.error("Failed to clean up deterministic automation runner directory", {
+      runId: run.id, tempDir, error: String(error),
+    });
+    if (!outcome.ok) {
       throw new AggregateError(
-        [executionError, cleanupError],
+        [outcome.error, error],
         "Deterministic automation execution and workspace cleanup failed",
+        { cause: error },
       );
     }
-    throw cleanupError;
+    throw error;
   }
-  if (hasExecutionError) {
-    throw executionError;
-  }
-  return completedRun!;
+  if (!outcome.ok) throw outcome.error;
+  return outcome.value;
 }

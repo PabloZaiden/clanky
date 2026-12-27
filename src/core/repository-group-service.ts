@@ -46,7 +46,7 @@ async function repositoryIdentity(executor: CommandExecutor, directory: string):
   return directoryIdentity(executor, commonDirectory, directory);
 }
 
-async function discover(executor: CommandExecutor, directory: string) {
+export async function discoverRepositorySources(executor: CommandExecutor, directory: string, selected?: ReadonlySet<string>) {
   const configured = await resolveCommandExecutorDirectory(executor, directory);
   const physical = await executor.exec("pwd", ["-P"], { cwd: configured, logFailures: false });
   if (!physical.success) throw failure("Could not resolve the workspace directory on its host.");
@@ -56,26 +56,44 @@ async function discover(executor: CommandExecutor, directory: string) {
     throw failure("A multirepository workspace must be outside a Git working tree.");
   }
   const entries = await executor.listDirectoryEntries(root, { includeHidden: true });
-  const repositories: SourceRepository[] = [];
-  const identities = new Set<string>();
-  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-    if (entry.kind !== "directory" || entry.isSymbolicLink || entry.name === MANAGED_WORKTREE_DIRECTORY_NAME) continue;
+  const candidates = entries.filter((entry) =>
+    entry.kind === "directory" && !entry.isSymbolicLink && entry.name !== MANAGED_WORKTREE_DIRECTORY_NAME
+      && (!selected || selected.has(entry.name)),
+  ).sort((a, b) => a.name.localeCompare(b.name));
+  const sources = await Promise.all(candidates.map(async (entry) => {
     const directory = child(root, entry.name);
     try {
-      if (!await executor.getFileMetadata(child(directory, ".git"), { includeContentHash: false })) continue;
+      if (!await executor.getFileMetadata(child(directory, ".git"), { includeContentHash: false })) return null;
       const topLevel = await gitRoot(executor, directory);
-      if (!topLevel || !executionPathsEqual(topLevel, directory)) continue;
+      if (!topLevel || !executionPathsEqual(topLevel, directory)) return null;
       const name = RepositoryNameSchema.parse(entry.name);
       const identity = await repositoryIdentity(executor, directory);
-      if (identities.has(identity)) {
-        throw failure("Two child directories use the same underlying Git repository.");
-      }
-      identities.add(identity);
-      repositories.push({ name, directory, identity });
+      return { name, directory, identity };
     } catch (error) {
-      throw failure(`Could not discover repository "${entry.name}": ${String(error)}`, error);
+      return { name: entry.name, directory, error: failure(`Could not discover repository "${entry.name}": ${String(error)}`, error) };
+    }
+  }));
+  const repositories: SourceRepository[] = [];
+  const failures: Array<{ name: string; directory: string; error: DomainError }> = [];
+  const identities = new Map<string, number>();
+  for (const source of sources) {
+    if (source?.identity) identities.set(source.identity, (identities.get(source.identity) ?? 0) + 1);
+  }
+  for (const source of sources) {
+    if (!source) continue;
+    if (source.error) failures.push({ name: source.name, directory: source.directory, error: source.error });
+    else if (identities.get(source.identity)! > 1) {
+      failures.push({ ...source, error: failure("Two child directories use the same underlying Git repository.") });
+    } else {
+      repositories.push(source);
     }
   }
+  return { root, repositories, failures };
+}
+
+async function discover(executor: CommandExecutor, directory: string, selected?: ReadonlySet<string>) {
+  const { root, repositories, failures } = await discoverRepositorySources(executor, directory, selected);
+  if (failures.length) throw failures[0]!.error;
   return { root, repositories };
 }
 
@@ -185,16 +203,14 @@ export async function resolveRepositoryDefaultBranch(
 
 export async function listWorkspaceRepositories(executor: CommandExecutor, directory: string): Promise<WorkspaceRepository[]> {
   const { repositories } = await discover(executor, directory);
-  const results: WorkspaceRepository[] = [];
-  for (const { name, identity, directory } of repositories) {
+  return Promise.all(repositories.map(async ({ name, identity, directory }) => {
     try {
       const { refs, defaultRef } = await readBranches(executor, directory);
-      results.push({ name, identity, refs, defaultRef });
+      return { name, identity, refs, defaultRef };
     } catch (error) {
       throw failure(`Could not read branches for "${name}".`, error);
     }
-  }
-  return results;
+  }));
 }
 
 export async function bindWorkspaceRepositoryBases(
@@ -226,9 +242,15 @@ export async function planRepositoryGroup(
   executor: CommandExecutor,
   directory: string,
   chatId: string,
-  options: { bases?: ChatRepositoryBaseSelection[]; defaults?: RepositoryBaseSelection[]; refresh: boolean },
+  options: {
+    bases?: ChatRepositoryBaseSelection[];
+    defaults?: RepositoryBaseSelection[];
+    refresh: boolean;
+    pinnedCommits?: ReadonlyMap<string, string>;
+  },
 ): Promise<ChatWorktreeGroup> {
-  const { root, repositories } = await discover(executor, directory);
+  const pins = options.pinnedCommits;
+  const { root, repositories } = await discover(executor, directory, pins && new Set(pins.keys()));
   for (const base of options.bases ?? []) {
     if (!repositories.some((repo) => repo.name === base.repository && (!base.identity || repo.identity === base.identity))) {
       throw failure(`Repository "${base.repository}" changed or no longer exists. Review the selected bases.`);
@@ -241,6 +263,18 @@ export async function planRepositoryGroup(
     branch: `chat-${chatId}`,
     repositories: [],
   };
+  if (pins) {
+    group.repositories = await Promise.all(repositories.map(async ({ name, identity, directory }) => {
+      const baseRef = options.bases?.find(base => base.repository === name)?.ref;
+      const baseCommit = pins.get(name);
+      if (!baseRef || !baseCommit || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(baseCommit)
+        || await readBaseCommit(executor, directory, baseCommit) !== baseCommit) {
+        throw failure(`The pinned revision of "${name}" is unavailable.`);
+      }
+      return { name, identity, baseRef, baseCommit };
+    }));
+    return group;
+  }
   for (const repository of repositories) {
     try {
       let branches = await readBranches(executor, repository.directory);

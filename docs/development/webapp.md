@@ -157,9 +157,14 @@ through `window.webappNativeContextMenu` to native platform menus (`NSMenu` on
 macOS, `gtk::Menu` on Linux) and fall back to the web menu in browsers and on
 iOS/iPadOS.
 
-Workspace menus list **New Chat** first, followed by **New Terminal** and
-**New Automation**. **Import Automation** belongs to
-the New Automation page and imports into its selected workspace. File-opening
+Workspace menus list **New Chat** first, followed by **New Terminal**.
+Open **Automations** from a workspace. Use ordinary chats for authoring.
+Show dependencies from the selected definition and actual outcomes from
+each run's snapshot. Keep the graph read-only and preserve the list view.
+Use the server plan for reuse decisions, not a client prediction. Compare
+runs by step and item key rather than display name or position.
+Run and step links carry data available through `clanky_read_chat` for
+`current`; never prefill or send a message on the user's behalf. File-opening
 actions use the label **Code Explorer**. Scratchpad opens from its overview
 heading, not the workspace menu. Git-backed workspace overviews expose
 **Pull Latest Changes** and **Open in GitHub** as page buttons; pulling retains
@@ -178,7 +183,7 @@ saved preference.
 The sidebar opens on standalone chats without a heading. **Explore → Done**
 opens completed chats without reactivating them. Keep saved pins for completed
 chats hidden until they resume. **Explore** also lists workspaces, archived workspaces,
-automations, terminals, workers and Trash where available. Search across the
+terminals, workers and Trash where available. Search across the
 authorized snapshot, omitting obscured items and duplicate results.
 
 Opening a workspace from any entry point shows its overview and scopes the

@@ -45,6 +45,7 @@ import type { HarnessAdapter } from "@/shared/harness-events";
 import type { ChatRepositoryBaseSelection } from "@/shared/repository-group";
 
 export interface CreateChatOptions {
+  automationContext?: ChatConfig["automationContext"];
   chatId?: string;
   name?: string;
   workspaceId: string;
@@ -61,6 +62,7 @@ export interface CreateChatOptions {
   liveVoiceGlobal?: boolean;
   baseBranch?: string;
   repositoryBases?: ChatRepositoryBaseSelection[];
+  pinnedRepositoryCommits?: ReadonlyMap<string, string>;
   sharedGroup?: ChatWorktreeState;
   directory?: string;
   expectedExecutionHostBinding?: ExecutionHostBinding;

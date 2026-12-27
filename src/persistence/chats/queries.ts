@@ -60,14 +60,9 @@ export async function listActiveChatsByMeshWorkerForUser(
   const db = getSqlConnection();
   const rows = await db.all<Record<string, unknown>>(`
     SELECT ${chatMetadataColumns(db)},
-      (SELECT r.status FROM automation_runs r
-       WHERE r.chat_id = chats.id AND r.user_id = chats.user_id
-       ORDER BY r.created_at DESC
-       LIMIT 1) AS automation_run_status,
-      CASE WHEN EXISTS (
-        SELECT 1 FROM automations a
-        WHERE a.generation_chat_id = chats.id AND a.user_id = chats.user_id
-      ) THEN 1 ELSE 0 END AS is_generation_chat
+      (SELECT r.status FROM automation_run_chats b
+       JOIN automation_runs r ON r.id = b.run_id AND r.user_id = b.user_id
+       WHERE b.chat_id = chats.id AND b.user_id = chats.user_id) AS automation_run_status
     FROM chats
     WHERE user_id = $1 AND deleted_at IS NULL
     ORDER BY updated_at DESC
@@ -79,12 +74,8 @@ export async function listActiveChatsByMeshWorkerForUser(
     const runStatus = typeof row["automation_run_status"] === "string"
       ? (row["automation_run_status"] as AutomationRunStatus)
       : null;
-    const isGenerationChat = Number(row["is_generation_chat"] ?? 0) === 1;
-    // RemoteChatRecovery intentionally skips reattaching terminal automation-run chats after a
-    // disconnect, so ignore only their stale "reconnecting" status while keeping generation chats
-    // and live busy/background work protected.
+    // Recovery skips terminal automation runs; their stale reconnecting state is not active work.
     const ignoreReconnecting = chat.config.scope === "automation"
-      && !isGenerationChat
       && (runStatus === null || !isAutomationRunActiveStatus(runStatus));
     const observed = hasActiveObservation?.(chat.config.id);
     if (!isChatActiveForWorkerUpdate(chat.state, { hasActiveObservation: observed, ignoreReconnecting })) {

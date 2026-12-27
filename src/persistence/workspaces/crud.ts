@@ -8,6 +8,7 @@ import {
 } from "./helpers";
 import { requireResourcePersistenceUserId, requireWorkspaceUpdateUserId } from "../ownership";
 import { pruneOrphanedAttachmentBlobsInExecutor } from "../attachment-blobs";
+import { pruneAutomationFiles } from "../automations/snapshots";
 import { getCollaborationActor } from "../../context/user-context";
 import { DomainError } from "../../domain/domain-error";
 import { invalidateChatMetadataForUser } from "../chats/metadata-cache";
@@ -175,6 +176,7 @@ export async function deleteWorkspace(id: string): Promise<boolean> {
       await db.run("UPDATE retained_chats SET is_private = 1 WHERE workspace_id = $1 AND user_id = $2", [id, workspaceUserId]);
     }
     await pruneOrphanedAttachmentBlobsInExecutor(db);
+    await pruneAutomationFiles(db, workspaceUserId);
     log.info("Workspace deleted", { id });
     return true;
   });

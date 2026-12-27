@@ -142,6 +142,7 @@ function parseThread(value: unknown): PersistedThread {
 }
 
 export class CodexFixtureStore {
+  skillRoots: string[] = [];
   private readonly backgrounds = new Map<string, {
     controller: AbortController;
     finished: ReturnType<typeof Promise.withResolvers<void>>;

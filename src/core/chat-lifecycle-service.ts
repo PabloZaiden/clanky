@@ -50,6 +50,7 @@ import {
 } from "@/shared/execution-host";
 import { DomainError } from "../domain/domain-error";
 import { deleteTrashedChat, hasRepositoryGroupDependents } from "../persistence/chats/trash";
+import { hasActiveChatAutomation } from "../persistence/automations";
 import { isPersistenceError } from "../persistence/errors";
 import { listAllChatsByWorkspace, listAncestorChatIds, listDescendantChats } from "../persistence/chats";
 import type { KeyedOperationQueue } from "../utils/keyed-operation-queue";
@@ -259,6 +260,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
           group: await timer.measure("worktree_preparation", () => planRepositoryGroup(
             executor, workspace.directory, id, {
               bases: options.repositoryBases,
+              pinnedCommits: scope === "automation" ? options.pinnedRepositoryCommits : undefined,
               defaults: workspace.repositoryBases,
               refresh: options.syncBaseBranch !== false,
             },
@@ -291,6 +293,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         executionHostBinding: workspace.executionHostBinding,
         scope,
         ...sharedChatConfig(options, parentChat, now),
+        automationContext: options.automationContext,
         directory: options.directory ?? workspace.directory,
         useWorktree,
         useSelectedBranchForWorktree:
@@ -748,8 +751,11 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         const removingIds = new Set(chats.map((chat) => chat.config.id));
         for (const chat of chats) {
           const group = chat.state.worktree?.group;
-          if (!group) continue;
           const { id, workspaceId } = chat.config;
+          if (workspaceId && chat.state.worktree && await hasActiveChatAutomation(workspaceId, id)) {
+            throw new DomainError("automation_source_in_use", "Stop the automation using this chat's worktree before deleting it.");
+          }
+          if (!group) continue;
           if (
             id === group.ownerChatId
             && workspaceId
@@ -837,10 +843,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       cleanupSteps.push({
         label: "managed credentials",
         run: async () => {
-          const identity = await managedContextIdentityResolver.forChatSnapshot(
-            chat,
-            getChatWorkspaceId(chat),
-          );
+          const identity = await managedContextIdentityResolver.forChatCleanup(chat);
           await managedCredentialService.revokeContextIfConfigured(identity);
         },
       });

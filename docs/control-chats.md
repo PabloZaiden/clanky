@@ -41,7 +41,7 @@ provider connects, including OpenCode tool discovery. No independent return
 endpoint, reachable controller public hostname, CLI executable or CLI
 environment is required. Workspace and general grants change authorization,
 not transport. Explicit human CLI/terminal use is unchanged. Deterministic
-tools and current-conversation prompts use controller-owned authority too;
+tools and managed automation steps use controller-owned authority too;
 see [deterministic execution](API.md#deterministic-automation-execution).
 
 ## What the agent can do
@@ -73,6 +73,13 @@ execution leases and real-client acknowledgements are infrastructure, not
 application operations. External integration grants and Live Voice retain
 their existing exclusions; see the canonical
 [access and discovery policy](deployment.md#agent-control-and-mcp).
+
+The execution host supplies two native skills without requiring a Clanky
+checkout. Use `clanky` for application operations and `clanky-automations`
+for the manifest schema, example packages, worktree testing and run recovery.
+Some harnesses prefix the names with `clanky:`. Skills provide instructions,
+not access. Use `clanky_read_chat` with target `current` for the linked run
+or step, if any.
 
 Common direct tools need no discovery. For other intents, request
 `clanky_list_operations` once to receive the complete compact authorized index,
@@ -186,9 +193,8 @@ restart. Recoverable Trash retains them; permanent chat deletion removes them.
 Ordinary history carries only the reference, with HTML loaded separately.
 External resources still depend on their original hosts.
 
-General notification and visual-use guidance is configured through each
-harness's native session instruction channel, not appended to user messages.
-It is restored on resume without adding synthetic conversation messages.
+The harness restores session context and notification and visual-use rules
+on resume without adding synthetic conversation messages.
 Native preset and project/user instructions remain in effect.
 
 ## Agent notifications

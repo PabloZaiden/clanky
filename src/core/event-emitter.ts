@@ -18,6 +18,7 @@ export interface EventContext {
 
 export type MeshStateEvent = {
   type: "mesh.changed";
+  connectedWorkerId?: string;
   reason: "enrollment" | "endpoint" | "health" | "revoked" | "removed" | "identity";
 } & (
   | { impact: "inventory" }

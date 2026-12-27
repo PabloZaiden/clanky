@@ -2,7 +2,7 @@ import { ExecutionHostRefSchema } from "@/contracts/schemas/execution-host";
 import { executionHostRefFromParts, isPrivateMeshExecutionHostRef } from "@/shared/execution-host";
 import { readReferenceField } from "@/shared/record";
 import { loadChatMetadata } from "../persistence/chats";
-import { listAutomationsByWorkspace, loadAutomation, loadAutomationRunSummary, loadAutomationRunSummaryByChatId } from "../persistence/automations";
+import { loadAutomation, loadAutomationRunSummary, loadAutomationRunSummaryByChatId } from "../persistence/automations";
 import { getTerminalSession } from "../persistence/terminal-sessions";
 import { getWorkspace } from "../persistence/workspaces";
 import type { PreparedOperation } from "./clanky-operation-service";
@@ -21,10 +21,7 @@ export async function resourcePrivate(resource: string, id: string): Promise<boo
     if (chat.config.scope === "automation") {
       const run = await loadAutomationRunSummaryByChatId(id);
       if (run) return await resourcePrivate("automation-run", run.id);
-      if (!chat.config.workspaceId) return true;
-      const parent = (await listAutomationsByWorkspace(chat.config.workspaceId))
-        .find((automation) => automation.config.generationChatId === id);
-      return !parent || await resourcePrivate("automation", parent.config.id);
+      return true;
     }
     return chat.config.source?.kind === "execution_host"
       ? isPrivateMeshExecutionHostRef(chat.config.source.executionHost.host) : false;

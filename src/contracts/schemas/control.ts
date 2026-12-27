@@ -19,6 +19,20 @@ export const ControlToolsResponseSchema = z.object({
 }).strict();
 export type ControlToolDefinition = z.infer<typeof ControlToolsResponseSchema>["tools"][number];
 
+export const ControlConfirmationSchema = z.object({
+  ok: z.literal(true), completion: z.literal("not_executed"), code: z.literal("confirmation_required"),
+  requestId: z.string(), expiresAt: z.number(), approvalUrl: z.string().optional(),
+});
+export const ControlFailureSchema = z.object({
+  ok: z.literal(false), completion: z.enum(["not_executed", "outcome_unknown"]),
+  code: z.string().optional(), message: z.string().optional(), status: z.number().optional(),
+  details: z.unknown().optional(), data: z.unknown().optional(), operationId: z.string().optional(),
+  outcome: z.unknown().optional(),
+});
+export const OmittedReceiptSchema = z.object({
+  dataAvailable: z.literal(false), resultCode: z.string(), message: z.string(),
+});
+
 export const ExecuteOperationSchema = z.object({
   operationId: z.string().min(1).max(500),
   parameters: z.array(z.object({ name: z.string().min(1).max(100), value: z.string().max(16_384) }).strict()).max(16),

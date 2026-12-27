@@ -18,7 +18,12 @@ export interface ControlToolConnection {
 export interface ExecutionControlConnection extends ControlToolConnection {
   readonly access: ControlAccess;
 }
-type ExecutionControlFactory = (identity: ManagedContextIdentity) => Promise<ExecutionControlConnection>;
+export interface ExecutionControlIdentity extends ManagedContextIdentity {
+  readonly automationChatId?: string;
+}
+export const AUTOMATION_RESULT_TOOL = "return_result";
+
+type ExecutionControlFactory = (identity: ExecutionControlIdentity) => Promise<ExecutionControlConnection>;
 let executionControlFactory: ExecutionControlFactory | undefined;
 
 export function configureExecutionControl(value: ExecutionControlFactory): void {
@@ -27,9 +32,13 @@ export function configureExecutionControl(value: ExecutionControlFactory): void 
 
 export async function createExecutionControlConnection(
   identity: ManagedContextIdentity,
+  chatId?: string,
 ): Promise<ExecutionControlConnection> {
   if (!executionControlFactory) throw new DomainError("control_unavailable", "Execution-owned application control is unavailable.");
-  return await executionControlFactory(Object.freeze({ ...identity }));
+  return await executionControlFactory(Object.freeze({
+    ...identity,
+    ...(identity.contextType === "automation_run" && chatId ? { automationChatId: chatId } : {}),
+  }));
 }
 
 export async function requestControlTool(
