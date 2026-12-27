@@ -3,16 +3,40 @@
  */
 import { z } from "zod";
 import { ModelConfigSchema } from "@/contracts/schemas/model";
-import { CommandExecRequestSchema } from "@/contracts/schemas/command-execution";
+import { CommandExecRequestSchema, CommandExecResultSchema } from "@/contracts/schemas/command-execution";
 import { AgentSettingsSchema, WorkspaceTypeSchema } from "@/contracts/schemas/workspace";
 import { ChatRepositoryBasesSchema } from "@/contracts/schemas/repository-group";
 import { ControlConfirmationDescriptionSchema } from "@/shared/control-interactions";
-import { ExecuteOperationSchema, type ControlToolDefinition } from "@/contracts/schemas/control";
-import { AgentNotificationSchema } from "@/contracts/schemas/agent-notifications";
+import { ExecuteOperationSchema, OmittedReceiptSchema, type ControlToolDefinition } from "@/contracts/schemas/control";
+import { CompactChatSchema, CompactItemSchema, ConversationMessageSchema, ResourcePageSchema } from "@/contracts/schemas/resource-read";
+import { AgentNotificationSchema, AgentNotificationResultSchema } from "@/contracts/schemas/agent-notifications";
 import { AGENT_NOTIFICATION_INSTRUCTIONS } from "@/shared/agent-notifications";
 import { HARNESS_ADAPTER_IDS } from "@/shared/harness-events";
 import { HtmlRenderInputSchema } from "@/contracts/schemas/html-render";
-import { HTML_LAYOUT_GUIDE, HTML_THEME_GUIDE } from "@/shared/html-render";
+import { HTML_LAYOUT_GUIDE, HTML_THEME_GUIDE, HtmlRenderReferenceSchema } from "@/shared/html-render";
+
+const results = new WeakMap<z.ZodType, { schema: z.ZodType; envelope?: "operation" }>();
+function withResult<T extends z.ZodType>(input: T, schema: z.ZodType, envelope?: "operation"): T {
+  results.set(input, { schema, envelope });
+  return input;
+}
+function operation<T extends z.ZodType>(input: T, data: z.ZodType = z.unknown()): T {
+  return withResult(input, data, "operation");
+}
+export function controlResult(input: z.ZodType) {
+  return results.get(input);
+}
+const chatItem = CompactChatSchema.extend({
+  voiceStatus: z.enum(["active", "idle", "done", "error"]).optional(),
+});
+export const ControlChatPageSchema = ResourcePageSchema.extend({ items: z.array(chatItem) });
+const compactPage = ResourcePageSchema.extend({ items: z.array(CompactItemSchema) });
+const overview = z.object({
+  entries: z.array(chatItem.extend({ kind: z.literal("chat"), preview: z.unknown().optional() })),
+  nextCursor: z.string().nullable(), complete: z.boolean(), limitPerKind: z.number(),
+  coverage: z.array(z.object({ kind: z.string(), selectionComplete: z.boolean() })),
+});
+const commandResult = z.union([CommandExecResultSchema, OmittedReceiptSchema]);
 
 const optionalText = z.string().trim().min(1).max(500).nullable().default(null);
 const workspace = optionalText.describe("Workspace ID or exact name; null means no workspace filter.");
@@ -38,26 +62,34 @@ const commandExecFields = {
 };
 
 export const controlDirectSchemas = {
-  clanky_recent_work: z.object({
+  clanky_recent_work: withResult(z.object({
     ...listing,
-  }).strict(),
-  clanky_waiting_work: z.object({
+  }).strict(), overview),
+  clanky_waiting_work: withResult(z.object({
     workspace, ...page,
-  }).strict(),
-  clanky_list_chats: z.object({
+  }).strict(), overview),
+  clanky_list_chats: withResult(z.object({
     ...listing,
     name: optionalText,
     parentChat: optionalText.describe("Parent chat ID, exact name, or 'current' to list that parent's dependent subagent chats instead of standalone chats. Leave null for standalone chats."),
-  }).strict(),
-  clanky_read_chat: z.object({
+  }).strict(), ControlChatPageSchema),
+  clanky_read_chat: withResult(z.object({
     ...selection, range: z.enum(["latest", "earliest"]).default("latest"), ...page,
-  }).strict(),
-  clanky_send_chat_message: z.object({ ...selection, message }).strict(),
-  clanky_steer_queued_chat_message: z.object({
+  }).strict(), z.object({
+    target: chatItem, section: z.literal("conversation"),
+    content: ResourcePageSchema.extend({ items: z.array(ConversationMessageSchema) }),
+    interactions: z.array(z.record(z.string(), z.unknown())),
+  })),
+  clanky_send_chat_message: operation(z.object({ ...selection, message }).strict()),
+  clanky_steer_queued_chat_message: operation(z.object({
     ...selection,
     messageId: optionalText.describe("Exact ID of an already queued message; null selects only when exactly one message is queued."),
-  }).strict(),
-  clanky_create_chat: z.object({
+  }).strict(), z.object({
+    chatId: z.string(), chatName: z.string().optional(), messageId: z.string(),
+    admission: z.object({ status: z.string(), inputId: z.string(), code: z.string().optional() }).optional(),
+    dataAvailable: z.literal(false).optional(),
+  })),
+  clanky_create_chat: operation(z.object({
     name: optionalText, workspace, host: optionalText,
     parentChat: optionalText.describe("Parent chat ID, exact name, or 'current' to attach this chat as a dependent subagent chat. Pass 'current' when delegating subtask work from this conversation so it appears in the parent's Activity view and stays out of Active Work and workspace chat lists. Leave null only when creating a standalone user chat. Cannot be combined with open: true."),
     adapter: z.enum(HARNESS_ADAPTER_IDS).nullable().default(null).describe("Direct-host harness selection; null uses the host's preferred harness. Workspace chats use their workspace adapter."),
@@ -68,39 +100,39 @@ export const controlDirectSchemas = {
     initialMessage: message.nullable().default(null), open: z.boolean().default(false),
     confirmationDescription: confirmation,
     afterCreationDescription: confirmation.describe("Required for initialMessage/open when approval is enabled: short plain-text description in the user's language of these exact follow-on actions, shown together with creation for approval. Null is allowed when approval is disabled."),
-  }).strict(),
-  clanky_interrupt_chat: z.object({ ...selection }).strict(),
-  clanky_update_chat_lifecycle: z.object({
+  }).strict(), z.union([CompactItemSchema, z.object({ creation: CompactItemSchema, message: z.unknown(), open: z.unknown() })])),
+  clanky_interrupt_chat: operation(z.object({ ...selection }).strict()),
+  clanky_update_chat_lifecycle: operation(z.object({
     ...selection,
     action: z.enum(["mark_done", "move_to_trash"]),
     confirmationDescription: confirmation.describe(
       "For move_to_trash, describe the named chat, stopped active work and 30-day recoverable Trash behavior. Required when confirmation is enabled; null is allowed when it is disabled or for mark_done.",
     ),
-  }).strict(),
-  clanky_respond_chat_interaction: z.object({
+  }).strict()),
+  clanky_respond_chat_interaction: operation(z.object({
     ...selection, kind: z.enum(["question", "permission"]), requestId: optionalText,
     answers: z.array(z.array(z.string().min(1).max(10_000)).max(100)).min(1).max(100).nullable().default(null),
     decision: z.enum(["allow", "deny"]).nullable().default(null),
     confirmationDescription: confirmation,
-  }).strict(),
-  clanky_list_workspaces: z.object({ ...page }).strict(),
-  clanky_list_servers: z.object({ ...page }).strict(),
-  clanky_create_workspace: z.object({
+  }).strict()),
+  clanky_list_workspaces: withResult(z.object({ ...page }).strict(), compactPage),
+  clanky_list_servers: withResult(z.object({ ...page }).strict(), compactPage),
+  clanky_create_workspace: operation(z.object({
     name: z.string().trim().min(1).max(100),
     host: target, directory: z.string().trim().min(1).max(16_384),
     agent: AgentSettingsSchema, workspaceType: WorkspaceTypeSchema.default("git"),
     allowWorktrees: z.boolean().nullable().default(null),
     allowClankyContext: z.boolean().nullable().default(null),
     confirmationDescription: confirmation,
-  }).strict(),
-  clanky_exec_workspace: z.object({
+  }).strict(), CompactItemSchema),
+  clanky_exec_workspace: operation(z.object({
     workspace: target,
     ...commandExecFields,
-  }).strict(),
-  clanky_exec_server: z.object({
+  }).strict(), commandResult),
+  clanky_exec_server: operation(z.object({
     host: target,
     ...commandExecFields,
-  }).strict(),
+  }).strict(), commandResult),
 };
 
 export type DirectToolName = keyof typeof controlDirectSchemas;
@@ -110,7 +142,7 @@ export const controlDirectDescriptions: Record<DirectToolName, string> = {
   clanky_recent_work: "Recent authorized chats ordered by real activity, with raw status, Voice status category and literal last-exchange previews. For chats, voiceStatus is active for streaming/waiting, idle for idle/blocked, done for done, and error for all other chat statuses. Direct: no discovery. Cursor continues the selected chats.",
   clanky_waiting_work: "Chats needing the user: pending questions and permissions. Includes actionable pending interactions, raw status and voiceStatus using the same chat categories as clanky_recent_work. Unavailable state is explicit. Direct, no discovery.",
   clanky_list_chats: "List compact standalone chats by workspace, exact name and raw status, activity ordered — or pass parentChat (ID, exact name, or 'current') to list a parent chat's dependent subagent chats. Each item retains status and includes voiceStatus: active for streaming/waiting, idle for idle/blocked, done for done, error for starting/interrupting/reconnecting/stopped/failed. Leave status null for Voice-category queries; do not filter active chats using a made-up raw status such as working. Direct, no discovery.",
-  clanky_read_chat: "Read a named/ID/current chat's raw status, Voice status category, pending interactions and literal conversation together. latest selects the final messages directly; earliest starts history. Follow cursor for the selected range. Direct, no discovery.",
+  clanky_read_chat: "Read a named/ID/current chat's raw status, Voice status category, pending interactions and literal conversation together. For current, also returns the linked automation folder or run and step when present. latest selects the final messages directly; earliest starts history. Follow cursor for the selected range. Direct, no discovery.",
   clanky_send_chat_message: "Send one instruction to an existing named/ID/current chat. Resolves the target internally. Reports admission, not completed work. Never replay an uncertain mutation. Direct, no discovery.",
   clanky_steer_queued_chat_message: "Steer one existing queued chat message into a streaming native execution; this does not send new content. If messageId is null, proceeds only when exactly one message is queued. When several are queued, choose one of the returned candidates and pass its messageId. Reports native admission, not delivery or completion. Direct, no discovery.",
   clanky_create_chat: "Create a workspace or direct-host chat with real models/defaults. Choose workspace OR host. Pass parentChat: 'current' (or a parent chat ID/exact name) when spawning a delegated subagent chat so it stays under the parent chat's Activity view and inherits its lifecycle instead of appearing in Active Work or workspace chat lists; leave parentChat null only for standalone user chats (open: true is not allowed with parentChat). Direct-host adapter selects the harness independently of model.providerID; null uses the host's preferred harness. Optional initialMessage/open run after successful creation and are included in its confirmation when the user's approval setting is enabled. Direct, no discovery.",
@@ -126,27 +158,36 @@ export const controlDirectDescriptions: Record<DirectToolName, string> = {
 
 export const controlToolSchemas = {
   ...controlDirectSchemas,
-  clanky_send_notification: AgentNotificationSchema,
-  clanky_html_render: HtmlRenderInputSchema,
-  clanky_list_operations: z.object({}).strict(),
-  clanky_find_operations: z.object({
+  clanky_send_notification: withResult(AgentNotificationSchema, AgentNotificationResultSchema),
+  clanky_html_render: withResult(HtmlRenderInputSchema, z.object({ ok: z.literal(true), htmlRender: HtmlRenderReferenceSchema })),
+  clanky_list_operations: withResult(z.object({}).strict(), z.object({
+    columns: z.array(z.string()), operations: z.array(z.array(z.string())), total: z.number(),
+  })),
+  clanky_find_operations: withResult(z.object({
     text: z.string().max(500),
     domain: z.string().max(100).nullable(),
     method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).nullable(),
     cursor: z.number().int().nonnegative().max(10_000).nullable(),
-  }).strict(),
-  clanky_describe_operation: z.object({
+  }).strict(), z.object({
+    operations: z.array(z.object({ operationId: z.string(), description: z.string(), policy: z.string() })),
+    nextCursor: z.number().nullable(),
+  })),
+  clanky_describe_operation: withResult(z.object({
     operationId: z.string().min(1).max(500),
     section: z.enum(["overview", "query", "body", "response"]).nullable().default(null),
     cursor: z.string().max(4096).nullable().default(null),
-  }).strict(),
-  clanky_execute_operation: ExecuteOperationSchema.extend({
+  }).strict(), z.record(z.string(), z.unknown()).nullable()),
+  clanky_execute_operation: operation(ExecuteOperationSchema.extend({
     confirmationDescription: ControlConfirmationDescriptionSchema.nullable(),
-  }),
+  })),
 };
 
 export type ControlToolName = keyof typeof controlToolSchemas;
 export type ControlToolInput<T extends ControlToolName> = z.input<typeof controlToolSchemas[T]>;
+
+export function toolMethod(name: string) {
+  return name.replace(/^clanky_/, "").replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
+}
 
 export const controlToolDescriptions: Record<ControlToolName, string> = {
   ...controlDirectDescriptions,

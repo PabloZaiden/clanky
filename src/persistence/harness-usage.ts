@@ -120,10 +120,21 @@ async function updateSummaries(
     const json = JSON.stringify(summary);
     await db.run("UPDATE chats SET usage_json = $1, state_revision = state_revision + 1 WHERE id = $2 AND user_id = $3",
       [json, context.id, userId]);
-    runs.push(...await db.all<{ id: string; automationId: string }>(
-      `SELECT id, automation_id AS "automationId" FROM automation_runs WHERE chat_id = $1 AND user_id = $2`,
-      [context.id, userId]));
-    await db.run("UPDATE automation_runs SET usage_json = $1 WHERE chat_id = $2 AND user_id = $3", [json, context.id, userId]);
+    const run = await db.get<{ id: string; automationId: string }>(`
+      SELECT r.id, r.automation_id AS "automationId" FROM automation_run_chats b
+      JOIN automation_runs r ON r.id = b.run_id AND r.user_id = b.user_id
+      WHERE b.chat_id = $1 AND b.user_id = $2
+    `, [context.id, userId]);
+    if (run) {
+      runs.push(run);
+      const sources = await db.all<UsageRow>(`
+        SELECT u.* FROM harness_usage u
+        JOIN automation_run_chats b ON b.chat_id = u.chat_id AND b.user_id = u.user_id
+        WHERE b.run_id = $1 AND b.user_id = $2
+      `, [run.id, userId]);
+      await db.run("UPDATE automation_runs SET usage_json = $1 WHERE id = $2 AND user_id = $3",
+        [JSON.stringify(summarize(sources, currentSourceKey)), run.id, userId]);
+    }
   }
   return { contexts, runs };
 }

@@ -1,0 +1,137 @@
+import { expect, test } from "bun:test";
+import { mkdir, rename } from "node:fs/promises";
+import { join } from "node:path";
+import { E2EApplication } from "./support/application";
+import { discoverAutomation, runAutomation } from "./support/automations";
+
+async function openWorkspace(app: E2EApplication) {
+  await app.start();
+  const directory = join(app.runDirectory, "museum");
+  const root = join(directory, ".clanky", "automations");
+  await mkdir(root, { recursive: true });
+  const hosts = (await app.json<Array<{ ref: { kind: string } }>>("/api/execution-hosts")).data;
+  const executionHost = hosts.find(host => host.ref.kind === "local")?.ref;
+  if (!executionHost) throw new Error("Local execution host unavailable");
+  const { data: { id } } = await app.json<{ id: string }>("/api/workspaces", {
+    method: "POST", body: JSON.stringify({
+      name: "Museum", directory, workspaceType: "directory", executionHost,
+      serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
+    }),
+  }, 201);
+  return { id, root, directory };
+}
+
+test("repair one missing translation without regenerating the other or publishing a partial proof", async () => {
+  const app = await E2EApplication.create();
+  const notices: unknown[] = [];
+  const webhook = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      notices.push(await request.json());
+      return new Response(null, { status: 204 });
+    },
+  });
+  try {
+    const { id, root, directory } = await openWorkspace(app);
+    await app.json("/api/preferences/notifications", {
+      method: "PUT", body: JSON.stringify({ webhookUrl: `http://127.0.0.1:${webhook.port}/proof` }),
+    });
+    const models = (await app.json<Array<{ connected: boolean; providerID: string; modelID: string }>>(
+      `/api/models?workspaceId=${id}`,
+    )).data;
+    const model = models.find(item => item.connected);
+    if (!model) throw new Error("Missing fixture model");
+    const folder = join(root, "exhibition");
+    const prompt = join(folder, "translate.md");
+    const proof = Bun.file(join(directory, "proof.txt"));
+    const active = await discoverAutomation(app, id, "exhibition", async () => {
+      await mkdir(folder);
+      await Bun.write(prompt, "Translate the opening date. [exhibition-caption] [draft]");
+      await Bun.write(join(folder, "rights.ts"), 'export default () => ({ credit: "Demo Studio" });');
+      await Bun.write(join(folder, "proof.ts"), `import { writeFile } from "node:fs/promises";
+        export default async function run(ctx, { captions, credit }) {
+          const markdownContent = [...captions.map(c => c.caption), credit].join("\\n");
+          await writeFile("proof.txt", markdownContent);
+          const receipt = await ctx.clanky.sendNotification({ title: "Exhibition", shortDescription: "Proof ready", markdownContent });
+          if (!receipt.ok) throw new Error(receipt.completion);
+          return { file: "proof.txt", notice: receipt.status };
+        }`);
+      await Bun.write(join(folder, "automation.json"), JSON.stringify({
+        id: "exhibition", name: "Exhibition", model: { providerID: model.providerID, modelID: model.modelID, variant: "" },
+        input: { type: "object", required: ["locales"], properties: { locales: { type: "array", items: {
+          type: "object", required: ["locale"], properties: { locale: { type: "string" } },
+        } } } },
+        steps: [
+          { id: "rights", module: "./rights.ts", output: {
+            type: "object", required: ["credit"], properties: { credit: { type: "string" } },
+          } },
+          { id: "translate", each: { from: "$input.locales", key: "locale" }, promptFile: "./translate.md",
+            output: { type: "object", required: ["caption"], properties: { caption: { type: "string", default: "Untitled" } } } },
+          { id: "proof", module: "./proof.ts", in: { captions: "$translate", credit: "$rights.credit" } },
+        ],
+      }));
+    });
+    const path = `/api/automations/${active.id}`;
+    await app.json(`${path}/run`, { method: "POST", body: "{}" }, 400);
+    const inputs = { locales: [{ locale: "fr" }, { locale: "it" }] };
+    const first = await runAutomation(app, `${path}/run`, { inputs }, "failed");
+    expect(first.steps.find(s => s.key === "translate:it")?.error).toContain("result_missing");
+    expect(first.steps.find(s => s.key === "translate:fr")?.output).toEqual({ caption: "Ouverture vendredi." });
+    expect(first.steps.find(s => s.key === "proof")?.status).toBe("skipped");
+    expect(await proof.exists()).toBe(false);
+    expect(notices).toEqual([]);
+
+    await discoverAutomation(app, id, "exhibition", async () => {
+      await Bun.write(prompt, "Translate and submit the opening date. [exhibition-caption]");
+    }, current => current.source.revision !== active.source.revision);
+    const restart = { runId: first.runId, step: "translate:it" };
+    const { data: plan } = await app.json<{ changed: string[]; execute: string[]; token: string }>(`${path}/plan`, {
+      method: "POST", body: JSON.stringify({ restart }),
+    });
+    expect(plan.changed).toEqual(["translate:fr"]);
+    expect(plan.execute).toEqual(["translate:it", "proof"]);
+    const repaired = await runAutomation(app, `${path}/run`, {
+      restart: { ...restart, reuseChanged: plan.changed }, planToken: plan.token,
+    });
+    expect(repaired.steps.filter(s => s.status === "reused").map(s => s.key)).toEqual(["rights", "translate:fr"]);
+    expect(await proof.text()).toBe("Ouverture vendredi.\nApertura venerdi.\nDemo Studio");
+    expect(repaired.steps.find(step => step.key === "proof")?.output).toMatchObject({ notice: "accepted" });
+    expect(notices).toEqual([{ title: "Exhibition", shortDescription: "Proof ready", markdownContent: await proof.text() }]);
+  } finally {
+    await webhook.stop(true);
+    await app.cleanup();
+  }
+});
+
+test("workspace schedules require opt-in and preserve a local pause across file moves", async () => {
+  const app = await E2EApplication.create();
+  try {
+    const { id, root } = await openWorkspace(app);
+    const folder = join(root, "classes");
+    const write = (path: string, day: string) => Bun.write(join(path, "automation.json"), JSON.stringify({
+      id: "classes", name: "Tomorrow's class", prompt: "Read classes.txt and remind me about tomorrow's class.",
+      schedule: { startAtLocal: `2099-03-${day}T20:00`, timezone: "America/New_York", interval: { value: 1, unit: "days" } },
+    }));
+    const first = await discoverAutomation(app, id, "classes", async () => {
+      await mkdir(folder);
+      await write(folder, "01");
+    });
+    expect(first.enabled).toBe(false);
+    expect(first.schedule?.nextRunAt).toBe("2099-03-02T01:00:00.000Z");
+    const path = `/api/automations/${first.id}`;
+    await app.json(`/api/workspaces/${id}/automations/settings`, { method: "PUT", body: '{"enabled":true}' });
+    expect((await app.json<{ state: { nextRunAt: string } }>(path)).data.state.nextRunAt).toBe(first.schedule!.nextRunAt);
+    await app.json(`${path}/pause`, { method: "POST" });
+    const moved = await discoverAutomation(app, id, "classes", async () => {
+      const next = join(root, "reminders");
+      await rename(folder, next);
+      await write(next, "22");
+    }, current => current.source.folder === "reminders" && current.source.revision !== first.source.revision);
+    expect(moved).toMatchObject({ id: first.id, paused: true, enabled: false });
+    const resumed = await app.json<{ state: { nextRunAt: string } }>(`${path}/resume`, { method: "POST" });
+    expect(resumed.data.state.nextRunAt).toBe("2099-03-23T00:00:00.000Z");
+    expect((await app.json(`${path}/runs`)).data).toEqual([]);
+  } finally {
+    await app.cleanup();
+  }
+});

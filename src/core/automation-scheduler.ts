@@ -1,181 +1,85 @@
-import type { Automation, AutomationRun } from "@/shared/automation";
-import { createTimestamp } from "@/shared/events";
-import { getSqlConnection } from "../persistence/database";
-import {
-  hasActiveAutomationRun,
-  listActiveAutomationRuns,
-  listAutomations,
-  listDueAutomations,
-  loadAutomation,
-  saveAutomation,
-  saveAutomationRun,
-} from "../persistence/automations";
 import { createLogger } from "@pablozaiden/webapp/server";
-import { automationEventEmitter } from "./event-emitter";
-import { automationRunner, createRunFromAutomation } from "./automation-runner";
-import { calculateNextRunAt } from "./automation-schedule";
-import { runForEachActiveUser } from "./background-users";
-import { remoteChatRecovery } from "./remote-chat-recovery";
-import { chatManager } from "./chat-manager";
-import { listPendingRemoteInterruptions } from "../persistence/chats/queries";
+import { runWithExecutionOwner } from "../context/user-context";
+import { listActiveUsers } from "../persistence/users";
+import { getWorkspace, listWorkspaces } from "../persistence/workspaces";
+import { loadChatMetadata } from "../persistence/chats";
+import { listActiveAutomationRuns, listAutomations, listDueAutomations } from "../persistence/automations";
+import { refreshSources } from "./automation-catalog";
+import { startAutomation } from "./automation-manager";
+import { automationRunner } from "./automation-runner";
+import { chatPullRequestEvents } from "./chat-pull-request-cache";
+import { meshStateEventEmitter } from "./event-emitter";
 
 const log = createLogger("automation-scheduler");
-const POLL_INTERVAL_MS = 5000;
 
-function createSkippedRun(automation: Automation, scheduledFor: string, skipReason: string): AutomationRun {
-  const base = createRunFromAutomation(automation, "schedule", scheduledFor);
-  delete base.attachments;
-  delete base.configSnapshot.code;
-  return {
-    ...base,
-    status: "skipped",
-    completedAt: base.createdAt,
-    skipReason,
-  };
-}
+class AutomationScheduler {
+  private timer?: Timer;
+  private discovery?: Timer;
+  private subscriptions: Array<() => void> = [];
 
-export class AutomationScheduler {
-  private timer: Timer | null = null;
-  private ticking = false;
-
-  start(): void {
-    if (this.timer) {
-      return;
-    }
-    void runForEachActiveUser(async () => {
-      await this.reconcileStaleRuns();
-    }).then(() => this.tick()).catch((error) => {
-      log.error("Failed to start automation scheduler", { error: String(error) });
+  start() {
+    if (this.timer) return;
+    this.timer = setInterval(() => this.tick(), 5_000);
+    this.background(async () => {
+      await Promise.all((await listAutomations(true)).map(async automation => {
+        const runs = await listActiveAutomationRuns(automation.config.id);
+        for (const run of runs) automationRunner.start(run, true);
+      }));
     });
-    this.timer = setInterval(() => {
-      void this.tick();
-    }, POLL_INTERVAL_MS);
-    log.info("Automation scheduler started");
+    this.refresh();
+    this.discovery = setInterval(() => this.refresh(), 60_000);
+    this.subscriptions = [
+      chatPullRequestEvents.subscribe(({ chatId }, { userId }) => {
+        if (!userId) return;
+        this.background(async () => {
+          const chat = await loadChatMetadata(chatId);
+          const workspace = chat?.config.workspaceId && await getWorkspace(chat.config.workspaceId);
+          if (workspace) refreshSources(workspace, true);
+        }, userId);
+      }),
+      meshStateEventEmitter.subscribe(({ connectedWorkerId }, { userId }) => {
+        if (!userId || !connectedWorkerId) return;
+        this.background(async () => {
+          for (const workspace of await listWorkspaces()) {
+            const host = workspace.executionHostBinding.host;
+            if (host.kind === "mesh" && host.nodeId === connectedWorkerId) refreshSources(workspace, true);
+          }
+        }, userId);
+      }),
+    ];
   }
 
-  stop(): void {
-    if (!this.timer) {
-      return;
-    }
+  stop() {
     clearInterval(this.timer);
-    this.timer = null;
-    log.info("Automation scheduler stopped");
+    clearInterval(this.discovery);
+    this.timer = this.discovery = undefined;
+    for (const unsubscribe of this.subscriptions.splice(0)) unsubscribe();
   }
 
-  async tick(now: Date = new Date()): Promise<void> {
-    if (this.ticking) {
-      return;
-    }
-    this.ticking = true;
-    try {
-      await runForEachActiveUser(async () => {
-        const dueAutomations = await listDueAutomations(now.toISOString());
-        for (const automation of dueAutomations) {
-          await this.processDueAutomation(automation.config.id, now);
-        }
-      });
-    } catch (error) {
-      log.error("Automation scheduler tick failed", { error: String(error) });
-    } finally {
-      this.ticking = false;
-    }
-  }
-
-  private async reconcileStaleRuns(): Promise<void> {
-    const automations = await listAutomations();
-    const now = createTimestamp();
-    const restartError = {
-      message: "Automation run was interrupted by server restart",
-      timestamp: now,
-      code: "server_restart",
-    };
-    for (const automation of automations) {
-      const activeRuns = await listActiveAutomationRuns(automation.config.id);
-      if (activeRuns.length === 0 && !automation.state.activeRunId) {
-        continue;
-      }
-      let recovered = false;
-      for (const run of activeRuns) {
-        if (await automationRunner.resumeRemoteRun(automation, run)) {
-          const chat = await chatManager.getChatSummary(run.chatId!);
-          if (!chat) throw new Error("The recovered automation conversation is unavailable.");
-          remoteChatRecovery.recover(chat);
-          recovered = true;
-          continue;
-        }
-        await saveAutomationRun({
-          ...run,
-          status: "failed",
-          completedAt: now,
-          error: restartError,
-          updatedAt: now,
+  private background(task: () => Promise<void>, ownerId?: string) {
+    void listActiveUsers().then(users => {
+      for (const user of users) {
+        if (!this.timer) break;
+        if (ownerId && user.id !== ownerId) continue;
+        void runWithExecutionOwner(user, task).catch(error => {
+          log.error("Automation background operation failed", { error: String(error) });
         });
       }
-      if (recovered) continue;
-      await saveAutomation({
-        config: {
-          ...automation.config,
-          updatedAt: now,
-        },
-        state: {
-          ...automation.state,
-          status: automation.config.enabled ? "enabled" : "paused",
-          activeRunId: undefined,
-          lastError: activeRuns.length > 0 ? restartError : automation.state.lastError,
-        },
-      });
-    }
-    for (const chat of await listPendingRemoteInterruptions()) {
-      if (chat.config.scope === "automation") remoteChatRecovery.recover(chat);
-    }
+    }).catch(error => log.error("Could not enumerate automation owners", { error: String(error) }));
   }
 
-  private async processDueAutomation(automationId: string, now: Date): Promise<void> {
-    // The batch can outlive a schedule edit. Recheck and advance the current occurrence together.
-    const occurrence = await getSqlConnection().transaction(async (tx) => {
-      const latest = await loadAutomation(automationId, tx);
-      if (!latest?.config.enabled || !latest.state.nextRunAt || latest.state.nextRunAt > now.toISOString()) {
-        return null;
-      }
-      const scheduledFor = latest.config.schedule.nextRunAt;
-      const nextRunAt = calculateNextRunAt(latest.config.schedule, now);
-      const skippedRun = latest.state.activeRunId || await hasActiveAutomationRun(automationId, tx)
-        ? createSkippedRun(latest, scheduledFor, "Previous automation run is still active")
-        : undefined;
-      if (skippedRun) await saveAutomationRun(skippedRun, {}, tx);
-      await saveAutomation({
-        config: {
-          ...latest.config,
-          schedule: { ...latest.config.schedule, nextRunAt },
-          updatedAt: createTimestamp(),
-        },
-        state: {
-          ...latest.state,
-          nextRunAt,
-          lastSkippedAt: skippedRun?.createdAt ?? latest.state.lastSkippedAt,
-        },
-      }, tx);
-      return { latest, scheduledFor, skippedRun };
+  private refresh() {
+    this.background(async () => {
+      for (const workspace of await listWorkspaces()) refreshSources(workspace);
     });
-    if (!occurrence) return;
-    const { latest, scheduledFor, skippedRun } = occurrence;
-    if (skippedRun) {
-      automationEventEmitter.emit({
-        type: "automation.run.skipped",
-        automationId: latest.config.id,
-        automationRunId: skippedRun.id,
-        reason: skippedRun.skipReason ?? "Previous automation run is still active",
-        timestamp: createTimestamp(),
-      });
-      return;
-    }
+  }
 
-    await automationRunner.startAutomationRun(latest, "schedule", { scheduledFor }).catch((error) => {
-      log.error("Scheduled automation run failed unexpectedly", {
-        automationId: latest.config.id,
-        error: String(error),
-      });
-      return automationRunner.recordStartFailure(latest, "schedule", { scheduledFor }, error);
+  private tick() {
+    this.background(async () => {
+      const due = await listDueAutomations(new Date().toISOString());
+      await Promise.all(due.map(async ({ config, state }) => {
+        if (state.nextRunAt) await startAutomation(config.id, { attachments: [] }, state.nextRunAt);
+      }));
     });
   }
 }

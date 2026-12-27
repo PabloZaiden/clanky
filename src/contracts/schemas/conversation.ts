@@ -16,7 +16,7 @@ const AttachmentMetadataFields = {
 export const InlineMessageAttachmentSchema = z.object({
   ...AttachmentMetadataFields,
   data: z.string().refine(isValidAttachmentBase64, { message: "attachment data must be valid base64" }),
-  blobId: z.undefined().optional(),
+  blobId: z.never().optional(),
 }).superRefine((attachment, ctx) => {
   if (getBase64DecodedByteLength(attachment.data) !== attachment.size) {
     ctx.addIssue({
@@ -37,7 +37,7 @@ export const InlineMessageAttachmentSchema = z.object({
 export const BlobMessageAttachmentSchema = z.object({
   ...AttachmentMetadataFields,
   blobId: z.string().min(1, "attachment blobId is required"),
-  data: z.undefined().optional(),
+  data: z.never().optional(),
 }).superRefine((attachment, ctx) => {
   if (getMessageAttachmentKind(attachment) === "image" && attachment.size === 0) {
     ctx.addIssue({

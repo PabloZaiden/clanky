@@ -1,559 +1,168 @@
-import type { Automation, AutomationConfig, AutomationRun } from "@/shared/automation";
-import type { MessageAttachment } from "@/shared/message-attachments";
-import { isChatBusyStatus } from "@/shared/chat";
-import { createInitialAutomationState, isAutomationRunActiveStatus } from "@/shared/automation";
+import type { Automation, AutomationConfig, AutomationRun, AutomationStepRun } from "@/shared";
+import { createTranscriptChangeSet, isAutomationRunActiveStatus } from "@/shared";
 import { createTimestamp } from "@/shared/events";
-import { createLogger } from "@pablozaiden/webapp/server";
-import type { RepositoryBaseSelection } from "@/shared/repository-group";
-import { DomainError } from "../domain/domain-error";
-import { getWorkspace, touchWorkspace } from "../persistence/workspaces";
+import { isManualSource } from "@/shared/automation-workflow";
+import type { RunAutomationRequest } from "@/contracts/schemas/automation";
+import { DomainError, isDomainError } from "../domain/domain-error";
+import { getSqlConnection } from "../persistence/database";
+import { getWorkspace } from "../persistence/workspaces";
+import type { SqlExecutor } from "../persistence/sql-connection";
 import {
-  clearMissingGenerationChat,
-  deleteAutomation,
-  deleteAutomationRun,
-  hasActiveAutomationRun,
+  activeCatalogRunId, deleteAutomationRun, getAutomationEnabled, listAutomationRunsForDeletion,
+  loadAutomation, loadAutomationRun, loadAutomationRunByRequestKey, saveAutomation, saveAutomationRun,
   type AutomationRunPurgeOptions,
-  listAutomationRunsForDeletion,
-  listAutomationRuns,
-  listAutomations,
-  listAutomationsByWorkspace,
-  loadAutomation,
-  loadAutomationRun,
-  loadAutomationRunSummary,
-  saveAutomation,
 } from "../persistence/automations";
+import { attachmentUploadService } from "./attachment-upload-service";
+import { automationDigest } from "./automation-definition";
+import { sourceVerified } from "./automation-catalog";
+import { checkPlan, planGraph } from "./automation-graph";
+import { automationRunner, publishRun } from "./automation-runner";
+import { calculateNextRunAt } from "./automation-schedule";
 import { chatManager } from "./chat-manager";
-import { automationRunner } from "./automation-runner";
+import { automationEventEmitter } from "./event-emitter";
 import { managedContextIdentityResolver } from "./managed-context-identity";
 import { managedCredentialService } from "./managed-credential-service";
-import { calculateNextRunAt } from "./automation-schedule";
-import { automationEventEmitter } from "./event-emitter";
-import { normalizeAutomationCode, validateDeterministicAutomationCode } from "./deterministic-automation-code";
-import {
-  cleanupDeterministicAutomationGenerationFiles,
-  getGenerationSourceFilePath,
-} from "./deterministic-automation-generation";
-import { backendManager } from "./backend";
-import { bindWorkspaceRepositoryBases } from "./repository-group-service";
-import {
-  assertGitBackedWorkspace,
-  assertWorktreesAllowed,
-  isGitBackedWorkspace,
-} from "./workspace-capabilities";
+import { withWorkspaceExecutionLock } from "./workspace-execution-lock";
+import { loadChatMetadata } from "../persistence/chats";
 
-const INTERRUPT_CHAT_ID_WAIT_MS = 2000;
-const INTERRUPT_CHAT_ID_POLL_MS = 50;
-const log = createLogger("automation-manager");
+type Target = string | { config: AutomationConfig; files: Record<string, string> };
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+async function resolve(target: Target, tx: SqlExecutor): Promise<Automation> {
+  if (typeof target !== "string") return { config: target.config, state: { id: target.config.id, status: "paused" } };
+  const automation = await loadAutomation(target, tx);
+  if (!automation || automation.config.retired || isManualSource(automation.config.source)) throw new DomainError("automation_not_found", "Automation not found");
+  if (automation.config.issue) throw new DomainError("automation_source_unavailable", automation.config.issue);
+  return automation;
 }
 
-async function bindAutomationBases(workspaceId: string, directory: string, bases?: RepositoryBaseSelection[]) {
-  if (!bases?.length) return bases;
-  const executor = await backendManager.getCommandExecutorAsync(workspaceId, directory);
-  return await bindWorkspaceRepositoryBases(executor, directory, bases);
-}
-
-function assertValidAutomationCode(code: AutomationConfig["code"]): void {
-  const diagnostics = code ? validateDeterministicAutomationCode(code) : [];
-  if (diagnostics.length > 0) {
-    throw new DomainError("automation_code_invalid", "Automation code is invalid", {
-      details: { diagnostics },
-    });
+async function prepare(automation: Automation, request: RunAutomationRequest, tx: SqlExecutor, start: boolean) {
+  const previous = request.restart ? await loadAutomationRun(request.restart.runId, tx) : null;
+  try {
+    const result = planGraph(automation, request, previous ?? undefined);
+    if (start) checkPlan(request, result.plan);
+    return result;
+  } catch (error) {
+    if (isDomainError(error)) throw error;
+    throw new DomainError("automation_invalid", error instanceof Error ? error.message : String(error));
   }
 }
 
-async function removeGenerationChat(automation: Automation, reason: string, interruptWarning: string): Promise<void> {
-  const { id: automationId, generationChatId: chatId, workspaceId, directory } = automation.config;
-  if (!chatId) return;
-  const executor = await backendManager.getCommandExecutorAsync(workspaceId, directory);
-  const chat = await chatManager.getChatSummary(chatId);
-  if (chat && isChatBusyStatus(chat.state.status)) {
-    try {
-      await chatManager.interruptChat(chatId, reason);
-    } catch (error) {
-      log.warn(interruptWarning, { automationId, chatId, error: String(error) });
-    }
-  }
-  await cleanupDeterministicAutomationGenerationFiles(workspaceId, directory, chatId, executor);
-  await chatManager.deleteChat(chatId);
+export async function planAutomation(target: Target, request: RunAutomationRequest) {
+  return getSqlConnection().transaction(async tx => (await prepare(await resolve(target, tx), request, tx, false)).plan);
 }
 
-export interface CreateAutomationOptions {
-  name: string;
-  workspaceId: string;
-  prompt: string;
-  code?: string | null;
-  model: AutomationConfig["model"];
-  baseBranch?: string;
-  repositoryBases?: RepositoryBaseSelection[];
-  useWorktree: boolean;
-  schedule: Omit<AutomationConfig["schedule"], "nextRunAt"> & { nextRunAt?: string };
-  enabled?: boolean;
-}
-
-export interface UpdateAutomationOptions {
-  name?: string;
-  prompt?: string;
-  code?: string | null;
-  model?: AutomationConfig["model"];
-  baseBranch?: string | null;
-  repositoryBases?: RepositoryBaseSelection[];
-  useWorktree?: boolean;
-  schedule?: Omit<AutomationConfig["schedule"], "nextRunAt"> & { nextRunAt?: string };
-  enabled?: boolean;
-  isPrivate?: boolean;
-}
-
-export interface ListAutomationRunsOptions {
-  limit?: number;
-  offset?: number;
-}
-
-export class AutomationManager {
-  private async waitForInterruptibleRun(runId: string): Promise<AutomationRun | null> {
-    const deadline = Date.now() + INTERRUPT_CHAT_ID_WAIT_MS;
-    while (Date.now() <= deadline) {
-      const run = await loadAutomationRun(runId);
-      if (!run || !isAutomationRunActiveStatus(run.status)) {
-        return null;
-      }
-      if (run.chatId) {
-        return run;
-      }
-      await delay(INTERRUPT_CHAT_ID_POLL_MS);
-    }
-
-    const run = await loadAutomationRun(runId);
-    if (!run || !isAutomationRunActiveStatus(run.status)) {
-      return null;
-    }
-    return run;
-  }
-
-  async createAutomation(options: CreateAutomationOptions): Promise<Automation> {
-    const workspace = await getWorkspace(options.workspaceId);
-    if (!workspace) {
-      throw new DomainError("workspace_not_found", "Workspace not found", {
-        details: { workspaceId: options.workspaceId },
-      });
-    }
-    const multiGit = workspace.workspaceType === "multi-git";
-    if (multiGit ? options.baseBranch !== undefined : options.repositoryBases !== undefined) {
-      throw new DomainError("repository_group_unavailable", "Multirepository automations choose a base per repository.");
-    }
-    if (!multiGit && (options.useWorktree || options.baseBranch !== undefined)) {
-      assertGitBackedWorkspace(
-        workspace,
-        "Directory workspaces do not support branches or worktrees.",
-      );
-    }
-    if (multiGit || options.useWorktree) {
-      assertWorktreesAllowed(workspace);
+export async function startAutomation(target: Target, request: RunAutomationRequest, occurrence?: string) {
+  const admit = () => getSqlConnection().transaction(async tx => {
+    const automation = await resolve(target, tx);
+    const { config, state } = automation;
+    const { id, workspaceId, definition, directory, source, name, model, schedule, baseBranch, repositoryBases, useWorktree } = config;
+    if ((await getWorkspace(workspaceId, tx))?.executionTargetRevision !== source.executionTargetRevision) {
+      throw new DomainError("automation_source_unavailable", "The workspace target changed. Refresh this automation.");
     }
     const now = createTimestamp();
-    const nextRunAt = options.schedule.nextRunAt
-      ?? calculateNextRunAt(options.schedule);
-    const enabled = options.enabled ?? true;
-    const code = normalizeAutomationCode(options.code);
-    assertValidAutomationCode(code);
-    const config: AutomationConfig = {
-      id: crypto.randomUUID(),
-      name: options.name.trim(),
-      workspaceId: options.workspaceId,
-      directory: workspace.directory,
-      prompt: options.prompt,
-      code,
-      model: options.model,
-      baseBranch: isGitBackedWorkspace(workspace) ? options.baseBranch : undefined,
-      repositoryBases: await bindAutomationBases(workspace.id, workspace.directory, options.repositoryBases),
-      useWorktree: multiGit || (isGitBackedWorkspace(workspace) && options.useWorktree),
-      schedule: {
-        ...options.schedule,
-        nextRunAt,
-      },
-      enabled,
-      createdAt: now,
-      updatedAt: now,
-      mode: "automation",
-    };
-    const automation: Automation = {
-      config,
-      state: {
-        ...createInitialAutomationState(config.id, enabled ? nextRunAt : undefined),
-        status: enabled ? "enabled" : "paused",
-      },
-    };
-    await saveAutomation(automation);
-    await touchWorkspace(options.workspaceId);
-    automationEventEmitter.emit({
-      type: "automation.created",
-      automationId: automation.config.id,
-      automation,
-      timestamp: now,
-    });
-    return automation;
-  }
-
-  async getAutomation(automationId: string): Promise<Automation | null> {
-    return loadAutomation(automationId);
-  }
-
-  async getGenerationChat(automationId: string, mode: "summary" | "full") {
-    const automation = await loadAutomation(automationId);
-    return automation ? this.loadGenerationChat(automation, mode) : null;
-  }
-
-  private async loadGenerationChat(automation: Automation, mode: "summary" | "full") {
-    const { id, generationChatId } = automation.config;
-    if (!generationChatId) return null;
-    const chat = mode === "full"
-      ? await chatManager.getChat(generationChatId)
-      : await chatManager.getChatSummary(generationChatId);
-    if (chat) return chat;
-
-    const updated = await clearMissingGenerationChat(id, generationChatId, createTimestamp());
-    if (updated) {
-      automationEventEmitter.emit({
-        type: "automation.updated",
-        automationId: id,
-        automation: updated,
-        timestamp: updated.config.updatedAt,
-      });
-    }
-    return null;
-  }
-
-  async resetGenerationChat(
-    automationId: string,
-    options: { model: AutomationConfig["model"] },
-  ): Promise<Awaited<ReturnType<typeof chatManager.createChat>>> {
-    const automation = await loadAutomation(automationId);
-    if (!automation) {
-      throw new DomainError("automation_not_found", "Automation not found", {
-        details: { automationId },
-      });
-    }
-
-    await removeGenerationChat(
-      automation,
-      "Generation conversation replaced",
-      "Failed to interrupt the previous deterministic automation generation chat",
-    );
-
-    const chat = await chatManager.createChat({
-      name: `Generate code: ${automation.config.name}`,
-      workspaceId: automation.config.workspaceId,
-      scope: "automation",
-      modelProviderID: options.model.providerID,
-      modelID: options.model.modelID,
-      modelVariant: options.model.variant,
-      useWorktree: false,
-      directory: automation.config.directory,
-      syncBaseBranch: false,
-      prepareWorktreeOnCreate: false,
-    });
-    const updated: Automation = {
-      config: {
-        ...automation.config,
-        generationChatId: chat.config.id,
-        updatedAt: createTimestamp(),
-      },
-      state: automation.state,
-    };
-    try {
-      await saveAutomation(updated);
-    } catch (error) {
-      await chatManager.deleteChat(chat.config.id);
-      throw error;
-    }
-    automationEventEmitter.emit({
-      type: "automation.updated",
-      automationId,
-      automation: updated,
-      timestamp: updated.config.updatedAt,
-    });
-    return chat;
-  }
-
-  async getGenerationDraft(automation: Automation): Promise<string | null> {
-    const chat = await this.loadGenerationChat(automation, "summary");
-    if (!chat) {
-      return null;
-    }
-    const executor = await backendManager.getCommandExecutorAsync(
-      automation.config.workspaceId,
-      automation.config.directory,
-    );
-    const source = await executor.readFile(
-      getGenerationSourceFilePath(automation.config.directory, chat.config.id),
-    );
-    const trimmed = source?.trim();
-    return trimmed ? trimmed : null;
-  }
-
-  async getAutomations(workspaceId?: string): Promise<Automation[]> {
-    return workspaceId ? listAutomationsByWorkspace(workspaceId) : listAutomations();
-  }
-
-  private async syncGenerationDraft(automation: Automation, code: string | undefined): Promise<void> {
-    const chatId = automation.config.generationChatId;
-    if (!chatId || !(await chatManager.getChatSummary(chatId))) {
-      return;
-    }
-    const executor = await backendManager.getCommandExecutorAsync(
-      automation.config.workspaceId,
-      automation.config.directory,
-    );
-    const sourcePath = getGenerationSourceFilePath(automation.config.directory, chatId);
-    if (code) {
-      if (!(await executor.writeFile(sourcePath, code))) {
-        throw new DomainError("automation_generation_draft_sync_failed", "Could not save the generation draft");
+    const requestKey = occurrence ? `schedule:${occurrence}` : request.requestKey && `manual:${request.requestKey}`;
+    const requestDigest = automationDigest([source, model, useWorktree, repositoryBases, request]);
+    if (requestKey) {
+      const existing = await loadAutomationRunByRequestKey(id, requestKey, tx);
+      if (existing) {
+        if (existing.trace.requestDigest !== requestDigest) throw new DomainError("automation_plan_stale", "This request key has already been used.");
+        return { run: existing, duplicate: true };
       }
-      return;
     }
-    const result = await executor.exec("rm", ["-f", "--", sourcePath], {
-      cwd: automation.config.directory,
-      timeout: 10_000,
-      logFailures: false,
+    let skipReason: string | undefined;
+    if (occurrence) {
+      if (!schedule || !sourceVerified(config) || !config.enabled || config.paused || state.nextRunAt !== occurrence || occurrence > now ||
+          !await getAutomationEnabled(workspaceId, tx)) return;
+      const next = calculateNextRunAt(schedule);
+      const activeId = await activeCatalogRunId(id, tx);
+      if (activeId) skipReason = `Previous run still active: ${activeId}`;
+      else if (calculateNextRunAt(schedule, new Date(occurrence)) <= now) skipReason = `Missed occurrences before ${next}`;
+      state.nextRunAt = next;
+      config.schedule = { ...schedule, nextRunAt: next };
+      request = { attachments: [], inputs: definition.schedule?.inputs };
+    }
+    const { inputs, reuse } = await prepare(automation, request, tx, true);
+    const steps: AutomationStepRun[] = definition.steps.flatMap(step => {
+      const waiting: AutomationStepRun = { key: step.id, stepId: step.id, name: step.name, status: skipReason ? "skipped" : "waiting" };
+      if (!step.each) return [reuse.get(step.id) ?? waiting];
+      return [waiting, ...[...reuse.values()].filter(row => row.stepId === step.id)];
     });
-    if (!result.success) {
-      throw new DomainError("automation_generation_draft_sync_failed", "Could not clear the generation draft");
-    }
-  }
-
-  async updateAutomation(automationId: string, updates: UpdateAutomationOptions): Promise<Automation | null> {
-    const automation = await loadAutomation(automationId);
-    if (!automation) {
-      return null;
-    }
-    const workspace = await getWorkspace(automation.config.workspaceId);
-    const multiGit = workspace?.workspaceType === "multi-git";
-    if (multiGit ? Boolean(updates.baseBranch) || updates.useWorktree === false : updates.repositoryBases !== undefined) {
-      throw new DomainError("repository_group_unavailable", "Multirepository automations use a worktree group with per-repository bases.");
-    }
-    if (
-      workspace
-      && !multiGit
-      && (updates.useWorktree === true || updates.baseBranch !== undefined && updates.baseBranch !== null)
-    ) {
-      assertGitBackedWorkspace(
-        workspace,
-        "Directory workspaces do not support branches or worktrees.",
-      );
-    }
-    if (
-      workspace
-      && updates.useWorktree === true
-      && automation.config.useWorktree !== true
-    ) {
-      assertWorktreesAllowed(workspace);
-    }
-    const nextSchedule = updates.schedule
-      ? {
-          ...updates.schedule,
-          nextRunAt: updates.schedule.nextRunAt ?? calculateNextRunAt(updates.schedule),
-        }
-      : automation.config.schedule;
-    const enabled = updates.enabled ?? automation.config.enabled;
-    const code = updates.code === undefined
-      ? automation.config.code
-      : normalizeAutomationCode(updates.code);
-    assertValidAutomationCode(code);
-    const updated: Automation = {
-      config: {
-        ...automation.config,
-        name: updates.name?.trim() ?? automation.config.name,
-        prompt: updates.prompt ?? automation.config.prompt,
-        code,
-        model: updates.model ?? automation.config.model,
-        baseBranch: workspace && !isGitBackedWorkspace(workspace)
-          ? undefined
-          : updates.baseBranch === null ? undefined : updates.baseBranch ?? automation.config.baseBranch,
-        repositoryBases: workspace && updates.repositoryBases !== undefined
-          ? await bindAutomationBases(workspace.id, workspace.directory, updates.repositoryBases)
-          : automation.config.repositoryBases,
-        useWorktree: multiGit || (workspace && !isGitBackedWorkspace(workspace)
-          ? false
-          : updates.useWorktree ?? automation.config.useWorktree),
-        schedule: nextSchedule,
-        enabled,
-        isPrivate: updates.isPrivate ?? automation.config.isPrivate,
-        updatedAt: createTimestamp(),
-      },
-      state: {
-        ...automation.state,
-        status: automation.state.activeRunId ? "running" : enabled ? "enabled" : "paused",
-        nextRunAt: enabled ? nextSchedule.nextRunAt : undefined,
-      },
+    const run: AutomationRun = {
+      id: crypto.randomUUID(), automationId: id, trigger: occurrence ? "schedule" : "manual",
+      status: skipReason ? "skipped" : "scheduled", skipReason, scheduledFor: occurrence ?? now,
+      configSnapshot: { name, workspaceId, directory, definition, source, model, baseBranch, repositoryBases, schedule, useWorktree },
+      messages: [], toolCalls: [], logs: [], createdAt: now, updatedAt: now, completedAt: skipReason ? now : undefined,
+      trace: { inputs, steps, requestKey, requestDigest, previousRunId: request.restart?.runId },
     };
-    if (updates.code !== undefined) {
-      await this.syncGenerationDraft(automation, code);
-    }
-    await saveAutomation(updated);
-    automationEventEmitter.emit({
-      type: "automation.updated",
-      automationId,
-      automation: updated,
-      timestamp: createTimestamp(),
-    });
-    return updated;
-  }
-
-  async pauseAutomation(automationId: string): Promise<Automation | null> {
-    return this.updateAutomation(automationId, { enabled: false });
-  }
-
-  async resumeAutomation(automationId: string): Promise<Automation | null> {
-    const automation = await loadAutomation(automationId);
-    if (!automation) {
-      return null;
-    }
-    return this.updateAutomation(automationId, {
-      enabled: true,
-      schedule: {
-        ...automation.config.schedule,
-        nextRunAt: calculateNextRunAt(automation.config.schedule),
-      },
-    });
-  }
-
-  async runNow(automationId: string, attachments: MessageAttachment[] = []): Promise<AutomationRun> {
-    const automation = await loadAutomation(automationId);
-    if (!automation) {
-      throw new DomainError("automation_not_found", "Automation not found", {
-        details: { automationId },
-      });
-    }
-    if (automation.state.activeRunId || await hasActiveAutomationRun(automationId)) {
-      throw new DomainError("automation_already_running", "Automation already has an active run", {
-        details: { automationId },
-      });
-    }
-    return automationRunner.startAutomationRun(automation, "manual", { attachments });
-  }
-
-  async interruptAutomation(automationId: string, reason?: string): Promise<AutomationRun | null> {
-    const automation = await loadAutomation(automationId);
-    if (!automation?.state.activeRunId) {
-      return null;
-    }
-    const run = await this.waitForInterruptibleRun(automation.state.activeRunId);
-    if (!run) {
-      return null;
-    }
-    const interrupted = await automationRunner.interruptRun(run, reason);
-    await saveAutomation({
-      config: {
-        ...automation.config,
-        updatedAt: createTimestamp(),
-      },
-      state: {
-        ...automation.state,
-        status: automation.config.enabled ? "enabled" : "paused",
-        activeRunId: undefined,
-      },
-    });
-    automationEventEmitter.emit({
-      type: "automation.run.interrupted",
-      automationId,
-      automationRunId: interrupted.id,
-      timestamp: createTimestamp(),
-    });
-    return interrupted;
-  }
-
-  async listRuns(automationId: string, options: ListAutomationRunsOptions = {}): Promise<AutomationRun[]> {
-    return listAutomationRuns(automationId, options);
-  }
-
-  async getRun(runId: string): Promise<AutomationRun | null> {
-    return loadAutomationRun(runId);
-  }
-
-  async getRunSummary(runId: string): Promise<AutomationRun | null> {
-    return loadAutomationRunSummary(runId);
-  }
-
-  private async removeRun(run: AutomationRun): Promise<boolean> {
-    const identity = await managedContextIdentityResolver.forAutomationRun(
-      run.id,
-      run.configSnapshot.workspaceId,
-    );
-    await managedCredentialService.revokeContextIfConfigured(identity);
-    await chatManager.deleteChat(run.chatId ?? run.id);
-    return deleteAutomationRun(run.id);
-  }
-
-  async deleteRun(runId: string): Promise<boolean> {
-    const run = await loadAutomationRun(runId);
-    if (!run) {
-      return false;
-    }
-    const deleted = await this.removeRun(run);
-    if (deleted) {
-      automationEventEmitter.emit({
-        type: "automation.run.deleted",
-        automationId: run.automationId,
-        automationRunId: runId,
-        timestamp: createTimestamp(),
-      });
-    }
-    return deleted;
-  }
-
-  private async removeRuns(automationId: string, selection: AutomationRunPurgeOptions | "all"): Promise<string[]> {
-    const deletedRunIds: string[] = [];
-    try {
-      while (true) {
-        const runs = await listAutomationRunsForDeletion(automationId, selection);
-        if (!runs.length) return deletedRunIds;
-        for (const run of runs) {
-          if (selection === "all" && isAutomationRunActiveStatus(run.status)) {
-            await automationRunner.interruptRun(run, "Automation deleted");
-          }
-          if (await this.removeRun(run)) deletedRunIds.push(run.id);
-        }
+    if (typeof target !== "string") {
+      const prior = await loadAutomation(id, tx);
+      if (!prior || isManualSource(prior.config.source)) {
+        config.retired = true;
+        config.createdAt = prior?.config.createdAt ?? now;
+        state.lastRunAt = now;
+        await saveAutomation(automation, tx);
       }
-    } finally {
-      if (deletedRunIds.length > 0) {
-        automationEventEmitter.emit({
-          type: "automation.runs.purged",
-          automationId,
-          deletedRunIds,
-          timestamp: createTimestamp(),
+    } else {
+      if (skipReason) state.lastSkippedAt = now;
+      else {
+        state.activeRunId = run.id;
+        state.status = "running";
+        state.lastRunAt = now;
+        state.lastError = undefined;
+      }
+      await saveAutomation(automation, tx);
+    }
+    await saveAutomationRun(run, {
+      files: typeof target === "string" ? undefined : target.files,
+      transcriptChanges: { ...createTranscriptChangeSet(run), revision: `${now}:0` },
+      beforePersist: request.attachments.length ? async (db, userId) => {
+        run.attachments = await attachmentUploadService.claimMessageAttachmentsInTransaction(db, {
+          userId, scopeKind: "automation", scopeId: id, ownerKind: "automation_run", ownerId: run.id,
+          attachments: request.attachments,
         });
-      }
+        return run;
+      } : undefined,
+    }, tx);
+    return { run, duplicate: false };
+  });
+  const admission = typeof target === "string" || target.config.source.kind !== "chat" ? await admit() : await withWorkspaceExecutionLock(target.config.workspaceId, async () => {
+    const chatId = target.config.source.chatId;
+    const chat = chatId && await loadChatMetadata(chatId);
+    if (!chat || chat.config.workspaceId !== target.config.workspaceId) {
+      throw new DomainError("automation_source_unavailable", "The originating chat is no longer available.");
     }
+    return admit();
+  });
+  if (!admission) return;
+  const { run, duplicate } = admission;
+  if (!duplicate) {
+    publishRun(run);
+    if (run.status === "scheduled") automationRunner.start(run);
   }
-
-  async purgeRuns(automationId: string, options: AutomationRunPurgeOptions = {}): Promise<string[]> {
-    return this.removeRuns(automationId, options);
-  }
-
-  async deleteAutomation(automationId: string): Promise<boolean> {
-    const automation = await loadAutomation(automationId);
-    if (!automation) {
-      return false;
-    }
-    await this.removeRuns(automationId, "all");
-    await removeGenerationChat(
-      automation,
-      "Automation deleted",
-      "Failed to interrupt deterministic automation generation chat during automation deletion",
-    );
-    const deleted = await deleteAutomation(automationId);
-    if (deleted) {
-      automationEventEmitter.emit({
-        type: "automation.deleted",
-        automationId,
-        workspaceId: automation.config.workspaceId,
-        timestamp: createTimestamp(),
-      });
-    }
-    return deleted;
-  }
+  return run;
 }
 
-export const automationManager = new AutomationManager();
+export async function deleteRun(id: string) {
+  const run = await loadAutomationRun(id);
+  if (!run) throw new DomainError("automation_run_not_found", "Run not found");
+  if (isAutomationRunActiveStatus(run.status)) throw new DomainError("automation_already_running", "Stop this run first.");
+  const identity = await managedContextIdentityResolver.forAutomationRun(id, run.configSnapshot.workspaceId);
+  await managedCredentialService.revokeContextIfConfigured(identity);
+  const ids = new Set(run.trace.steps.map(step => step.chatId));
+  ids.delete(run.chatId);
+  await Promise.all([...ids].map(chatId => chatId && chatManager.deleteChat(chatId)));
+  if (run.chatId) await chatManager.deleteChat(run.chatId);
+  if (!await deleteAutomationRun(id, run.automationId)) throw new DomainError("automation_run_not_found", "Run not found");
+  automationEventEmitter.emit({ type: "automation.run.deleted", automationId: run.automationId, automationRunId: id, timestamp: createTimestamp() });
+}
+
+export async function purgeRuns(id: string, options: AutomationRunPurgeOptions) {
+  const deletedRunIds: string[] = [];
+  while (options.statuses?.length) {
+    const rows = await listAutomationRunsForDeletion(id, options);
+    if (!rows.length) break;
+    await Promise.all(rows.map(run => deleteRun(run.id)));
+    deletedRunIds.push(...rows.map(run => run.id));
+  }
+  return deletedRunIds;
+}

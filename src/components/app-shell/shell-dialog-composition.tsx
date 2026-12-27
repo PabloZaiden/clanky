@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import {
   ConfirmModal,
   Modal,
@@ -41,14 +41,10 @@ interface ShellDialogCompositionOptions {
 }
 
 export interface ShellDialogComposition {
-  editingAutomationId: string | null;
-  setEditingAutomationId: (automationId: string) => void;
-  handleAutomationSaved: (automation: Automation) => void;
   openRenameTerminalSession: (target: TerminalSessionActionTarget) => void;
   openDeleteTerminalSession: (target: TerminalSessionActionTarget) => void;
   openUpdateWorker: (target: UpdateWorkerTarget) => void;
   openRenameWorker: (target: RenameWorkerTarget) => void;
-  setDeleteAutomationTarget: (automation: Automation) => void;
   setPurgeAutomationTarget: (automation: Automation) => void;
   dismissModals: () => void;
   quickChatCreating: boolean;
@@ -79,9 +75,6 @@ export function useShellDialogComposition({
   const deleteTerminalSessionPendingRef = useRef(false);
   const [updateWorkerTarget, setUpdateWorkerTarget] = useState<UpdateWorkerTarget | null>(null);
   const [renameWorkerTarget, setRenameWorkerTarget] = useState<RenameWorkerTarget | null>(null);
-  const [editingAutomationId, setEditingAutomationId] = useState<string | null>(null);
-  const [deleteAutomationTarget, setDeleteAutomationTarget] = useState<Automation | null>(null);
-  const [deleteAutomationPending, setDeleteAutomationPending] = useState(false);
   const [purgeAutomationTarget, setPurgeAutomationTarget] = useState<Automation | null>(null);
   const [purgeAutomationPending, setPurgeAutomationPending] = useState(false);
   const [purgeError, setPurgeError] = useState<string | null>(null);
@@ -167,40 +160,6 @@ export function useShellDialogComposition({
       setDeleteTerminalSessionPending(false);
     }
   }, [deleteTerminalSession, deleteTerminalSessionTarget, navigateWithinShell, onError, route]);
-
-  const activeAutomationId = route.view === "automation" ? getRouteString(route, "automationId") : undefined;
-  useEffect(() => {
-    setEditingAutomationId((current) => current === activeAutomationId ? current : null);
-  }, [activeAutomationId]);
-
-  const handleAutomationSaved = useCallback((savedAutomation: Automation) => {
-    setEditingAutomationId(null);
-    navigateWithinShell({ view: "automation", automationId: savedAutomation.config.id });
-  }, [navigateWithinShell]);
-
-  const deleteAutomation = useCallback(async (): Promise<void> => {
-    if (!deleteAutomationTarget) {
-      return;
-    }
-    setDeleteAutomationPending(true);
-    try {
-      const deleted = await automations.deleteAutomation(deleteAutomationTarget.config.id);
-      if (!deleted) {
-        onError("Failed to delete automation");
-        return;
-      }
-      const deletedActiveAutomation = route.view === "automation"
-        && getRouteString(route, "automationId") === deleteAutomationTarget.config.id;
-      setDeleteAutomationTarget(null);
-      if (deletedActiveAutomation) {
-        navigateWithinShell({ view: "automations", workspaceId: deleteAutomationTarget.config.workspaceId });
-      }
-    } catch (error) {
-      onError(String(error));
-    } finally {
-      setDeleteAutomationPending(false);
-    }
-  }, [automations, deleteAutomationTarget, navigateWithinShell, onError, route]);
 
   const purgeAutomationRuns = useCallback(async (): Promise<void> => {
     if (!purgeAutomationTarget) {
@@ -295,16 +254,6 @@ export function useShellDialogComposition({
         loading={deleteTerminalSessionPending}
       />
       <ConfirmModal
-        isOpen={Boolean(deleteAutomationTarget)}
-        onClose={() => setDeleteAutomationTarget(null)}
-        onConfirm={() => void deleteAutomation()}
-        title="Delete automation"
-        message={deleteAutomationTarget ? `Delete "${deleteAutomationTarget.config.name}" and its runs?` : ""}
-        confirmLabel="Delete automation"
-        variant="danger"
-        loading={deleteAutomationPending}
-      />
-      <ConfirmModal
         isOpen={Boolean(purgeAutomationTarget)}
         onClose={() => {
           if (!purgeAutomationPending) setPurgeAutomationTarget(null);
@@ -345,24 +294,17 @@ export function useShellDialogComposition({
     }
     setUpdateWorkerTarget(null);
     setRenameWorkerTarget(null);
-    if (!deleteAutomationPending) {
-      setDeleteAutomationTarget(null);
-    }
     if (!purgeAutomationPending) {
       setPurgeAutomationTarget(null);
     }
     dismissChatActionModals();
-  }, [deleteAutomationPending, dismissChatActionModals, purgeAutomationPending]);
+  }, [dismissChatActionModals, purgeAutomationPending]);
 
   return {
-    editingAutomationId,
-    setEditingAutomationId,
-    handleAutomationSaved,
     openRenameTerminalSession: setRenameTerminalSessionTarget,
     openDeleteTerminalSession: setDeleteTerminalSessionTarget,
     openUpdateWorker: setUpdateWorkerTarget,
     openRenameWorker: setRenameWorkerTarget,
-    setDeleteAutomationTarget,
     setPurgeAutomationTarget: openPurgeAutomation,
     dismissModals,
     quickChatCreating,

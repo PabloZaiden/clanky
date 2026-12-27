@@ -494,10 +494,11 @@ export function WorkspaceView({
       ) : null}
 
       <ConfiguredAutomationsSection
+        workspace={workspace}
         automations={relatedAutomations}
         loading={automationsLoading}
         error={automationsError}
-        onSelectAutomation={(automationId) => onNavigate({ view: "automation", automationId })}
+        onNavigate={onNavigate}
         isAutomationPrivateHidden={(automation) => shouldObscurePrivateItem(isEffectivelyPrivate(automation.config, [workspace]), showPrivateItems)}
       />
 

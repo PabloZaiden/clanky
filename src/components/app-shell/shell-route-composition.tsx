@@ -46,6 +46,7 @@ const ROUTE_VIEWS = [
 ] as const;
 
 const WORKSPACE_ENTITY_ROUTE_VIEWS = new Set([
+  "automations",
   "workspace",
   "workspace-files",
   "workspace-previews",
@@ -147,7 +148,7 @@ export function isMissingShellRouteTarget(
   const automationId = route.view === "automation" || route.view === "automation-run"
     ? getRouteString(route, "automationId")
     : undefined;
-  if (isMissingFromCollection(automationId, resources.automations, (automation) => automation.config.id)) {
+  if (!route["branch"] && !route["contextChatId"] && isMissingFromCollection(automationId, resources.automations, (automation) => automation.config.id)) {
     return true;
   }
 
@@ -300,7 +301,7 @@ function renderShellRouteContent(
     chats: routeChats,
     workspaces: context.workspaces,
     executionHosts: context.executionHosts,
-    automations: context.automations.automations,
+    automations: context.automations.routeItems,
   });
 
   return (

@@ -36,6 +36,12 @@ export class CodexMethodDispatcher {
     switch (method) {
       case "initialize":
         return { result: { userAgent: "codex-cli 0.160.1" } };
+      case "skills/extraRoots/set": {
+        const roots = params["extraRoots"];
+        if (!Array.isArray(roots) || !roots.every(root => typeof root === "string")) throw new Error("Invalid skill paths.");
+        this.store.skillRoots = roots;
+        return { result: {} };
+      }
       case "model/list":
         return { result: listModels() };
       case "config/read":

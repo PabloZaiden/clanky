@@ -5,6 +5,7 @@ import {
   SetAgentNotificationSettingsSchema,
   type AgentNotificationSettings,
   type AgentNotification,
+  type AgentNotificationResult,
   type NotificationPayload,
 } from "@/contracts/schemas/agent-notifications";
 import {
@@ -179,7 +180,7 @@ class AgentNotificationService {
     return parsed.data;
   }
 
-  async send(input: unknown, signal: AbortSignal) {
+  async send(input: unknown, signal: AbortSignal): Promise<AgentNotificationResult> {
     const payload = AgentNotificationSchema.parse(input);
     const url = await this.webhookUrl();
     if (!url) {
@@ -192,7 +193,7 @@ class AgentNotificationService {
     return this.deliver(url, payload, signal, await getNotificationPayload());
   }
 
-  private async deliver(url: string, payload: AgentNotification, signal: AbortSignal, configuration: NotificationPayload) {
+  private async deliver(url: string, payload: AgentNotification, signal: AbortSignal, configuration: NotificationPayload): Promise<AgentNotificationResult> {
     signal.throwIfAborted();
     const rendered = configuration.mode === "listen"
       ? { success: true as const, body: JSON.stringify(payload) }

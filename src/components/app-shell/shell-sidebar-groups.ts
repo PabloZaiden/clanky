@@ -107,7 +107,7 @@ export function buildSidebarDomainNodes({
   }
   const activeChats = active.filter((item) => item.kind === "chat" || item.kind === "execution-host-chat");
   const terminals = active.filter((item) => item.kind === "terminal-session" || item.kind === "execution-host-terminal");
-  const { nodes: automationNodes, byWorkspace: automationsByWorkspace } = buildAutomationSidebarNodes(
+  const { byWorkspace: automationsByWorkspace } = buildAutomationSidebarNodes(
     automations,
     workspaces,
     contexts.automation,
@@ -181,14 +181,6 @@ export function buildSidebarDomainNodes({
       destination: "explore" as const,
       children: archivedWorkspaceNodes.map(scoped),
     }] : []),
-    {
-      type: "section" as const,
-      id: "automations",
-      title: "Automations",
-      sectionIcon: createElement(AutomationIcon),
-      destination: "explore",
-      children: automationNodes,
-    },
     ...(capabilities.terminalManagement || terminals.length ? [{
       type: "section" as const, id: "terminals", title: "Terminals", destination: "explore" as const,
       sectionIcon: createElement(TerminalIcon),

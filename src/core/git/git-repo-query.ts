@@ -116,8 +116,8 @@ export async function getCurrentBranch(executor: CommandExecutor, directory: str
 export async function getBranches(
   executor: CommandExecutor,
   directory: string,
-): Promise<{ name: string; current: boolean }[]> {
-  const localArgs = ["branch", "--format=%(refname:short)%09%(HEAD)"];
+): Promise<{ name: string; current: boolean; ref?: string }[]> {
+  const localArgs = ["branch", "--format=%(refname:short)%09%(HEAD)%09%(refname)"];
   const localResult = await runGitCommand(executor, directory, localArgs);
   if (!localResult.success) {
     throw gitError("Failed to get local branches", localResult, localArgs);
@@ -125,8 +125,9 @@ export async function getBranches(
 
   const localLines = localResult.stdout.replace(/\r\n?/g, "\n").trim().split("\n").filter(Boolean);
   const localBranches = localLines.map((line) => {
-    const [name, head] = line.split("\t");
+    const [name, head, ref] = line.split("\t");
     return {
+      ref,
       name: name?.trim() ?? "",
       current: head?.trim() === "*",
     };
@@ -136,13 +137,13 @@ export async function getBranches(
   if (localBranches.length === 0) {
     const symbolicResult = await runGitCommand(executor, directory, ["symbolic-ref", "--short", "HEAD"]);
     if (symbolicResult.success && symbolicResult.stdout.trim()) {
-      localBranches.push({ name: symbolicResult.stdout.trim(), current: true });
+      localBranches.push({ name: symbolicResult.stdout.trim(), current: true, ref: undefined });
     }
   }
 
   const remoteArgs = [
     "for-each-ref",
-    "--format=%(refname:short)%09%(symref)",
+    "--format=%(refname:short)%09%(symref)%09%(refname)",
     "refs/remotes",
   ];
   const remoteResult = await runGitCommand(executor, directory, remoteArgs);
@@ -152,14 +153,15 @@ export async function getBranches(
 
   const remoteLines = remoteResult.stdout.replace(/\r\n?/g, "\n").trim().split("\n").filter(Boolean);
   const remoteBranches = remoteLines.map((line) => {
-    const [name, symbolicRef] = line.split("\t");
+    const [name, symbolicRef, ref] = line.split("\t");
     return {
+      ref,
       name: name?.trim() ?? "",
       current: false,
       symbolicRef: symbolicRef?.trim() ?? "",
     };
   }).filter((branch) => branch.name.length > 0 && branch.symbolicRef.length === 0)
-    .map(({ name, current }) => ({ name, current }));
+    .map(({ name, current, ref }) => ({ name, current, ref }));
 
   const branches = [...localBranches, ...remoteBranches];
   branches.sort((a, b) => a.name.localeCompare(b.name));

@@ -3,6 +3,7 @@
  */
 
 import { HarnessError } from "../harness-errors";
+import { harnessSkills } from "../../core/harness-skills";
 import { CodexRpcSession } from "./rpc-session";
 import { version } from "../../../package.json";
 
@@ -30,7 +31,7 @@ export class CodexRuntime {
     })();
   }
 
-  static async open(options: { directory: string; env?: NodeJS.ProcessEnv }, signal?: AbortSignal): Promise<CodexRuntime> {
+  static async open(options: { directory: string; env?: NodeJS.ProcessEnv; controlSkills?: boolean }, signal?: AbortSignal): Promise<CodexRuntime> {
     if (signal?.aborted) throw new HarnessError("harness_connection_aborted", "Codex startup was cancelled.");
     const executable = Bun.which("codex", { PATH: options.env?.["PATH"] ?? process.env["PATH"], cwd: options.directory });
     if (!executable) throw new HarnessError("harness_runtime_unavailable", "Codex CLI is not installed on the execution host.");
@@ -39,14 +40,21 @@ export class CodexRuntime {
     const onAbort = (): void => abort.reject(new HarnessError("harness_connection_aborted", "Codex startup was cancelled."));
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      await Promise.race([
-        runtime.rpc.request("initialize", {
-          clientInfo: { name: "clanky", version, title: "Clanky" },
-          capabilities: { experimentalApi: true, requestAttestation: false },
-        }), abort.promise,
+      const [, skills] = await Promise.race([
+        Promise.all([
+          runtime.rpc.request("initialize", {
+            clientInfo: { name: "clanky", version, title: "Clanky" },
+            capabilities: { experimentalApi: true, requestAttestation: false },
+          }),
+          options.controlSkills ? harnessSkills() : undefined,
+        ]),
+        abort.promise,
       ]);
       if (signal?.aborted) throw new HarnessError("harness_connection_aborted", "Codex startup was cancelled.");
       await runtime.rpc.initialized();
+      if (skills) await Promise.race([
+        runtime.rpc.request("skills/extraRoots/set", { extraRoots: [skills.directory] }), abort.promise,
+      ]);
       return runtime;
     } catch (error) {
       try { await runtime.close(); } catch (cleanupError) {

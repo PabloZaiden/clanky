@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import { appendFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { isRecord as record } from "./is-record";
+import { instructionReport } from "./native-instructions";
 import {
   LIST_SECRETS_TOOL,
   SECRET_TOOL,
@@ -167,8 +168,10 @@ async function execute(frame: Record<string, unknown>): Promise<void> {
   }
   let answer: string;
   const secret = secretRequest(prompt);
-  if (prompt.includes("[agent-instructions-check]")) answer = `Agent instructions: ${JSON.stringify(appendedSystemPrompt)}`;
-  else if (prompt.startsWith("Subagent secret check: ")) {
+  if (prompt.includes("[agent-instructions-check]")) {
+    const plugin = argument("--plugin-dir");
+    answer = await instructionReport(appendedSystemPrompt, plugin ? [join(plugin, "skills")] : []);
+  } else if (prompt.startsWith("Subagent secret check: ")) {
     const spec = JSON.parse(prompt.slice("Subagent secret check: ".length)) as { saved: string; missing: string };
     const agentId = `subagent-${crypto.randomUUID()}`;
     for (const hook of subagentStartHooks) for (const callback_id of hook.hookCallbackIds) {

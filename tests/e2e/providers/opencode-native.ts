@@ -6,6 +6,7 @@ import { mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { openCodeEventStream } from "./opencode-events";
+import { instructionReport } from "./native-instructions";
 import {
   BACKGROUND_DELEGATED, backgroundControlRequests, backgroundWork, readBackgroundFile, type BackgroundWork,
 } from "./background-work";
@@ -220,7 +221,7 @@ async function execute(session: Session): Promise<void> {
       const guidance = typeof session.instructions?.["clanky.guidance"] === "string"
         ? session.instructions["clanky.guidance"]
         : null;
-      finishTurn(session, messageID, `Agent instructions: ${JSON.stringify(guidance)}`);
+      finishTurn(session, messageID, await instructionReport(guidance, config.skills));
       return;
     }
     const requests: Array<{ name: string; input: unknown }> = execution.prompt.split("\n")

@@ -102,8 +102,8 @@ Managed native and deterministic executions automatically receive scoped
 application control for their own project. Supported native agents manage
 project chats with their registered tools; deterministic code uses
 `ctx.clanky.call()`. Neither requires **Allow general Clanky access** or a Quick
-Chat preference. Existing `workspace.prompt()` remains bound to that
-execution's conversation. Authority comes from the live execution source and
+Chat preference. Each agent step has its own managed conversation and only
+that principal can submit its typed result. Authority comes from the live execution source and
 account, not an injected CLI/API key. An ended source cannot authorize further
 control or pending approvals; this is not browser authority.
 

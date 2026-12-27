@@ -57,8 +57,7 @@ export class ManagedContextIdentityResolver {
           ensureWorkspace("automation_run", run.id, run.configSnapshot.workspaceId, expectedWorkspaceId),
         );
       }
-      // Persistent automation-generation chats use the automation scope without an
-      // AutomationRun, so their lifecycle is managed like a standalone chat.
+      throw missingContext("chat", chatId);
     }
 
     return this.createIdentity(
@@ -98,7 +97,7 @@ export class ManagedContextIdentityResolver {
     );
   }
 
-  async isActive(identity: ManagedContextIdentity): Promise<boolean> {
+  async isActive(identity: ManagedContextIdentity, automationChatId?: string): Promise<boolean> {
     if (identity.userId !== requireExecutionOwnerUserId() || !await getWorkspace(identity.workspaceId)) return false;
     switch (identity.contextType) {
       case "chat": {
@@ -107,7 +106,8 @@ export class ManagedContextIdentityResolver {
       }
       case "automation_run": {
         const run = await loadAutomationRunSummary(identity.contextId);
-        return run?.configSnapshot.workspaceId === identity.workspaceId && isAutomationRunActiveStatus(run.status);
+        return run?.configSnapshot.workspaceId === identity.workspaceId && isAutomationRunActiveStatus(run.status)
+          && (!automationChatId || run.trace.steps.some(step => step.chatId === automationChatId && step.status === "running"));
       }
       case "terminal_session": {
         const session = await getTerminalSession(identity.contextId);

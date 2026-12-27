@@ -11,6 +11,7 @@ import type { ModelConfig } from "@/contracts/schemas/model";
 type DirectHost = Record<string, unknown> & { ref: ExecutionHostRef; id: string };
 
 export interface ControlToolOrigin {
+  automationContext?: import("@/shared/chat").ChatConfig["automationContext"];
   workspaceId?: string;
   current: Partial<Record<"chat" | "workspace", string>>;
   defaultModel?: ModelConfig;

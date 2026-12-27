@@ -3,8 +3,9 @@ import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { E2EApplication } from "./support/application";
-import { runAutomationPrompt, waitForIdleSnapshot, type Snapshot } from "./support/chat-snapshot";
-import { createGitFixture, gitStatus } from "./support/git";
+import { askAutomationAuthor, discoverAutomation, runAutomation, type AutomationConfig } from "./support/automations";
+import { waitForIdleSnapshot, type Snapshot } from "./support/chat-snapshot";
+import { createGitFixture, git, gitStatus } from "./support/git";
 import {
   compiledClankyCommand,
   meshNodeDiagnostics,
@@ -14,6 +15,7 @@ import {
 } from "./support/mesh-cluster";
 import { createMeshWorkspaceChat, startWorkspaceWorker } from "./support/mesh-workspace";
 import { pollUntil } from "./support/polling";
+import { requireCommand } from "./support/process";
 import { LIFECYCLE_TIMEOUT_MS } from "./support/timeouts";
 import {
   installExternalCodexProvider,
@@ -21,7 +23,6 @@ import {
   installExternalNativeCopilotProvider,
   installExternalNativeOpenCodeProvider,
 } from "./support/provider";
-import { requireCommand } from "./support/process";
 
 interface Chat {
   config: { id: string };
@@ -40,7 +41,7 @@ interface ExecutionHost {
   id?: string;
 }
 
-function parseReportedInstructions(snapshot: Snapshot, previous?: Snapshot): string | null {
+function parseReportedInstructions(snapshot: Snapshot, previous?: Snapshot, workspace = true): string | null {
   const prefix = "Agent instructions: ";
   const { messages } = snapshot.transcript;
   const userIndex = messages.findLastIndex((message) => message.role === "user");
@@ -54,11 +55,12 @@ function parseReportedInstructions(snapshot: Snapshot, previous?: Snapshot): str
     expect(previousIds).not.toContain(userMessage.id);
     expect(previousIds).not.toContain(assistantMessage.id);
   }
-  const parsed: unknown = JSON.parse(assistantMessage.content.slice(prefix.length));
-  if (parsed !== null && typeof parsed !== "string") {
+  const { instructions, skills } = JSON.parse(assistantMessage.content.slice(prefix.length));
+  expect(skills).toEqual(workspace ? ["clanky", "clanky-automations"] : []);
+  if (instructions !== null && typeof instructions !== "string") {
     throw new Error(`Unexpected instructions payload: ${assistantMessage.content}`);
   }
-  return parsed;
+  return instructions;
 }
 
 async function queryInstructions(
@@ -203,7 +205,7 @@ for (const provider of providers) {
   });
 }
 
-test("worktree chats and automations inherit workspace instructions without modifying Git, while direct host chats do not", async () => {
+test("a worktree chat authors and runs a proof with workspace instructions before merging; direct host chats stay independent", async () => {
   const application = await E2EApplication.create();
   try {
     await application.start();
@@ -281,20 +283,132 @@ test("worktree chats and automations inherit workspace instructions without modi
     const worktreeDir = worktreeSnapshot.state.worktree?.worktreePath;
     if (!worktreeDir) throw new Error("Missing chat worktree path");
     expect(worktreeDir).not.toBe(gitFixture.repositoryDirectory);
-    const worktreeGitStatus = (await requireCommand(["git", "status", "--short"], { cwd: worktreeDir })).stdout.trim();
-    expect(worktreeGitStatus).toBe("");
+    expect(await git(worktreeDir, ["status", "--short"])).toBe("");
 
-    // 2. Workspace automation run receives custom instructions too.
-    const automationSnapshot = await runAutomationPrompt(
-      application,
-      workspace.id,
-      model,
-      "Instructions Check Automation",
-      "[agent-instructions-check]",
+    // 2. Test the uncommitted package in the authoring chat's worktree.
+    const chatId = worktreeChat.config.id;
+    const base = `/api/workspaces/${workspace.id}/automations`;
+    await askAutomationAuthor(application, chatId, "Prepare the example workflow. [author-skill-example]");
+    const sample = join(worktreeDir, ".clanky", "automations", "sample");
+    const validated = await application.json<{ typescript: string }>(`${base}/validate?types=steps&view=compact`, {
+      method: "POST", body: JSON.stringify({ chatId, folder: "sample" }),
+    });
+    const declarations = Bun.file(join(sample, "automation.d.ts"));
+    await Bun.write(declarations, validated.data.typescript + await declarations.text());
+    await Bun.write(join(sample, "consumer.ts"), `
+      import type { AutomationContext } from "./automation.d.ts";
+      export async function report(ctx: AutomationContext, id: string) {
+        const chats = await ctx.clanky.call("clanky_list_chats", { limit: 1 });
+        if (!("items" in chats)) throw new Error(chats.completion);
+        const title = chats.items[0]?.name ?? "Exhibition";
+        const receipt = await ctx.clanky.sendNotification({ title, shortDescription: title, markdownContent: title });
+        if (receipt.ok) { const accepted: "accepted" = receipt.status; ctx.stdout.write(accepted); }
+        const run = await ctx.clanky.automations.run({
+          parameters: { id }, body: { inputs: { title }, requestKey: ctx.run.id },
+          confirmationDescription: "Prepare the exhibition proof.",
+        });
+        if (!run.ok) throw new Error(run.completion);
+        if (run.completion === "not_executed") return run.requestId;
+        if ("dataAvailable" in run.data) throw new Error(run.data.message);
+        // @ts-expect-error An admission does not contain final step outputs.
+        run.data.output;
+        // @ts-expect-error A notification requires markdown content.
+        await ctx.clanky.call("clanky_send_notification", { title, shortDescription: title });
+        // @ts-expect-error This operation requires a workspace path parameter.
+        await ctx.clanky.execute("GET /api/workspaces/:id/automations/settings", {});
+        // @ts-expect-error A restart must identify the original run and the step.
+        await ctx.clanky.automations.run({ parameters: { id }, confirmationDescription: title, body: { restart: { step: "proof" } } });
+        return run.data.id;
+      }
+    `);
+    await requireCommand([process.execPath, "check", "--strict", "--target=es2022", "proof.ts", "consumer.ts"], { cwd: sample });
+    await rm(sample, { recursive: true });
+    await askAutomationAuthor(application, chatId, "Prepare an exhibition proof. [author-exhibition-proof]");
+    const source = { chatId, folder: "proof" };
+    const catalog = (body: object) => application.json<{ automations: Array<{ config: AutomationConfig }>; issues: string[] }>(
+      `${base}/context`, { method: "POST", body: JSON.stringify(body) },
     );
+    expect((await catalog({ chatId })).data.automations.map(item => item.config.source.folder)).toEqual(["proof"]);
+    const { data: preview } = await application.json<AutomationConfig & { typescript: string }>(`${base}/validate`, {
+      method: "POST", body: JSON.stringify(source),
+    });
+    expect(preview.source).toMatchObject({ kind: "chat", chatId });
+    await Bun.write(join(worktreeDir, ".clanky", "automations", "proof", "automation.d.ts"), preview.typescript);
+    const trace = await runAutomation(application, `${base}/run`, { ...source, inputs: { title: "Spring" } });
+    const copy = trace.steps.find((step) => step.stepId === "copy");
+    expect(copy?.output).toEqual({ caption: "Doors open Friday." });
+    expect(await Bun.file(join(worktreeDir, "proof.txt")).text()).toBe("Spring: Doors open Friday.");
+    if (!copy?.chatId || copy.chatId === chatId) throw new Error("Expected a separate managed caption chat");
+    const automationSnapshot = (await application.json<Snapshot>(`/api/chats/${copy.chatId}/snapshot?full=1`)).data;
     const automationReported = parseReportedInstructions(automationSnapshot);
     expect(automationReported!).toContain(userMarker);
     expect(automationReported!).toContain(workspaceMarker);
+    const review = (await application.json<Chat>("/api/chats", {
+      method: "POST", body: JSON.stringify({
+        workspaceId: workspace.id, model, useWorktree: true, automationContext: { runId: trace.runId, step: "copy" },
+      }),
+    }, 201)).data;
+    const calls = [{
+      name: "clanky_read_chat", input: { target: "current", workspace: null, range: "latest", limit: 1, cursor: null },
+    }, {
+      name: "clanky_execute_operation",
+      input: {
+        operationId: "GET /api/automation-runs/:id/trace", parameters: [{ name: "id", value: trace.runId }],
+        query: [], bodyJson: null, confirmationDescription: null,
+      },
+    }];
+    const question = `Control request: ${JSON.stringify(calls)}`;
+    const inspected = await askAutomationAuthor(application, review.config.id, question);
+    expect(inspected.transcript.messages.filter(message => message.role === "user").map(message => message.content)).toEqual([question]);
+    const answer = inspected.transcript.messages.findLast(message => message.role === "assistant")?.content;
+    expect(answer).toContain('"automationContext":{"runId":"' + trace.runId + '","step":"copy"}');
+    expect(answer).toContain("Doors open Friday.");
+    expect((await application.json(`/api/automations?workspaceId=${workspace.id}`)).data).toEqual([]);
+    const history = await application.json<Array<{ config: AutomationConfig }>>(
+      `/api/automations?workspaceId=${workspace.id}&includeChatHistory=1`,
+    );
+    expect(history.data.map(item => item.config.source.chatId)).toEqual([chatId]);
+    await git(worktreeDir, ["add", ".clanky/automations/proof"]);
+    await git(worktreeDir, ["commit", "-m", "Add exhibition proof"]);
+    const commit = await git(worktreeDir, ["rev-parse", "HEAD"]);
+    const branch = await git(worktreeDir, ["symbolic-ref", "HEAD"]);
+    const fromBranch = (await catalog({ branch })).data.automations[0]!.config;
+    expect(fromBranch.source).toMatchObject({ kind: "branch", commit });
+    const branchRun = await runAutomation(application, `${base}/run`, {
+      branch, folder: fromBranch.source.folder, expectedRevision: fromBranch.source.revision, inputs: { title: "Summer" },
+    });
+    expect(branchRun.steps.at(-1)?.output).toEqual({ file: "proof.txt" });
+    const saved = await application.json<{ configSnapshot: AutomationConfig }>(`/api/automation-runs/${branchRun.runId}`);
+    expect(saved.data.configSnapshot.source).toMatchObject({ kind: "branch", ref: branch, commit });
+    expect(await Bun.file(join(worktreeDir, "proof.txt")).text()).toBe("Spring: Doors open Friday.");
+    expect((await application.json(`/api/automations?workspaceId=${workspace.id}`)).data).toEqual([]);
+    const active = await discoverAutomation(application, workspace.id, preview.definition.id, async () => {
+      await git(gitFixture.repositoryDirectory, ["merge", "--ff-only", commit]);
+      await git(gitFixture.repositoryDirectory, ["push", "origin", gitFixture.branch]);
+    });
+    expect(active.source).toMatchObject({ kind: "git", commit });
+    expect(active.enabled).toBe(false);
+    const unavailable = (await catalog({ branch: "refs/heads/missing" })).data;
+    expect(unavailable.automations).toEqual([]);
+    expect(unavailable.issues).toHaveLength(1);
+    const published = `/api/automations/${active.id}`;
+    const restart = { runId: trace.runId, step: "proof" };
+    const plan = (await application.json<{ token: string; reuse: string[]; execute: string[] }>(`${published}/plan`, {
+      method: "POST", body: JSON.stringify({ restart }),
+    })).data;
+    expect(plan.reuse).toEqual(["copy"]);
+    expect(plan.execute).toEqual(["proof"]);
+    const request = { restart, planToken: plan.token, requestKey: crypto.randomUUID() };
+    await application.json(`${published}/run`, {
+      method: "POST", body: JSON.stringify({ ...request, inputs: { title: "Summer" } }),
+    }, 409);
+    const rebuilt = await runAutomation(application, `${published}/run`, request);
+    expect(rebuilt.steps[0]).toMatchObject({ status: "reused", reusedFrom: trace.runId, output: copy?.output });
+    expect(rebuilt.steps[1]).toMatchObject({ status: "completed", output: { file: "proof.txt" } });
+    const again = await application.json<{ id: string }>(`${published}/run`, {
+      method: "POST", body: JSON.stringify(request),
+    }, 202);
+    expect(again.data.id).toBe(rebuilt.runId);
 
     // 3. Direct execution-host chat (outside any workspace) does not receive workspace instructions.
     const hostId = host.ref.nodeId ?? host.id;
@@ -317,7 +431,7 @@ test("worktree chats and automations inherit workspace instructions without modi
       directChat.config.id,
       "direct execution host chat instructions",
     );
-    const directReported = parseReportedInstructions(directSnapshot);
+    const directReported = parseReportedInstructions(directSnapshot, undefined, false);
     expect(directReported ?? "").not.toContain(workspaceMarker);
     expect(directReported ?? "").not.toContain(userMarker);
   } finally {

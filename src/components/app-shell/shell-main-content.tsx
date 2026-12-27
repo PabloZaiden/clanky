@@ -5,6 +5,7 @@ import { WorkspaceConnectionsNotice } from "../app-settings/workspace-collaborat
 import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
 import type { ChatTrashActions } from "./use-chat-trash-actions";
 import {
+  Button,
   ConfirmModal,
   ErrorState,
   LoadingState,
@@ -50,7 +51,7 @@ import type {
   SidebarExecutionHostNode,
   SidebarWorkspaceGroupNode,
 } from "./shell-types";
-import { getProvisioningReturnRoute, getRouteString } from "./route-fields";
+import { automationBackRoute, getProvisioningReturnRoute, getRouteString } from "./route-fields";
 import type { UseWorkspaceCreateResult } from "./use-workspace-create";
 import type { UseWorkspaceSettingsShellResult } from "./use-workspace-settings-shell";
 import type { ControlUiActionOutcome } from "@/shared/clanky-control";
@@ -103,14 +104,11 @@ export interface ShellMainContentProps {
   dashboardData: UseDashboardDataResult;
   automations: UseAutomationsResult;
   automationHistory: AutomationHistory;
-  editingAutomationId: string | null;
-  onSavedAutomationEdit: (automation: import("@/shared").Automation) => void;
 
   // Compose state
   createChat: (request: import("@/contracts").CreateChatRequest) => Promise<import("@/shared").Chat>;
   createExecutionHostChat: UseChatsResult["createExecutionHostChat"];
   importCliSession: UseChatsResult["importCliSession"];
-  startAutomationImport: (workspaceId: string) => void;
   pullLatestWorkspaceChanges: (workspaceId: string, repository?: string) => Promise<void>;
   pullingLatestWorkspaceIds: ReadonlySet<string>;
 
@@ -476,22 +474,13 @@ function renderMainContent(props: ShellMainContentProps) {
   if (route.view === "automations" || route.view === "automation" || route.view === "automation-run") {
     return (
       <AutomationsView
-        automations={automations.automations}
+        catalog={automations}
+        chats={chats}
         workspaces={workspaces}
-        dashboardData={dashboardData}
-        editingAutomationId={props.editingAutomationId}
-        onSavedAutomationEdit={props.onSavedAutomationEdit}
-        onWorkspaceChange={dashboardData.handleWorkspaceChange}
-        onUpdateAutomation={automations.updateAutomation}
-        onPrepareGenerateAutomationCode={automations.prepareGenerateAutomationCode}
-        onGenerateAutomationCode={automations.generateAutomationCode}
-        onTestAutomationCode={automations.testAutomationCode}
-        onDeleteRun={automations.deleteRun}
+        showPrivateItems={showPrivateItems}
         history={props.automationHistory}
         route={route}
         navigateWithinShell={navigateWithinShell}
-        loading={automations.loading}
-        error={automations.error}
       />
     );
   }
@@ -513,23 +502,29 @@ function renderMainContent(props: ShellMainContentProps) {
     }
 
     const workspaceId = isWorkspaceChat(selectedChat) ? getChatWorkspaceId(selectedChat) : undefined;
+    const back = automationBackRoute(route);
     return (
-      <ChatDetails
-        key={`chat:${chatId}`}
-        chatId={chatId}
-        workspaces={workspaces}
-        previewWorkspace={workspaces.find(({ id }) => id === workspaceId)}
-        executionHosts={executionHosts}
-        inspectionView={props.chatInspection?.chatId === chatId ? props.chatInspection.view : undefined}
-        onCloseInspection={props.closeChatInspection}
-        isDeleting={props.deletingChatId === chatId}
-        onMissingEntity={() => {
-          if (props.deletingChatId !== chatId) navigateWithinShell({ view: "home" });
-        }}
-        showActivity={props.activityRoute?.view === "chat" && props.activityRoute["chatId"] === chatId}
-        onCloseActivity={props.closeHarnessActivity}
-        onOpenActivity={() => props.openHarnessActivity({ view: "chat", chatId })}
-      />
+      <>
+        {back && <div className="shrink-0 px-3">
+          <Button size="sm" onClick={() => navigateWithinShell(back)}>{back.view === "automation-run" ? "Back to run" : "Back to automation"}</Button>
+        </div>}
+        <ChatDetails
+          key={`chat:${chatId}`}
+          chatId={chatId}
+          workspaces={workspaces}
+          previewWorkspace={workspaces.find(({ id }) => id === workspaceId)}
+          executionHosts={executionHosts}
+          inspectionView={props.chatInspection?.chatId === chatId ? props.chatInspection.view : undefined}
+          onCloseInspection={props.closeChatInspection}
+          isDeleting={props.deletingChatId === chatId}
+          onMissingEntity={() => {
+            if (props.deletingChatId !== chatId) navigateWithinShell({ view: "home" });
+          }}
+          showActivity={props.activityRoute?.view === "chat" && props.activityRoute["chatId"] === chatId}
+          onCloseActivity={props.closeHarnessActivity}
+          onOpenActivity={() => props.openHarnessActivity({ view: "chat", chatId })}
+        />
+      </>
     );
   }
 
@@ -779,9 +774,8 @@ function renderMainContent(props: ShellMainContentProps) {
         executionHostsLoading={props.executionHostsLoading}
         executionHostsError={props.executionHostsError}
         refreshExecutionHosts={props.refreshExecutionHosts}
-        startAutomationImport={props.startAutomationImport}
+        route={route}
         dashboardData={dashboardData}
-        automations={automations}
         workspaces={workspaces.filter((workspace) => workspace.access !== "read")}
         workspacesLoading={workspacesLoading}
         workspaceError={workspaceError}
@@ -817,8 +811,7 @@ function renderMainContent(props: ShellMainContentProps) {
 }
 
 function usesFullViewportLayout(props: ShellMainContentProps): boolean {
-  return props.route.view === "automation-run"
-    || props.route.view === "chat"
+  return props.route.view === "chat"
     || props.route.view === "code-explorer"
     || props.route.view === "scratchpad"
     || props.route.view === "terminal"

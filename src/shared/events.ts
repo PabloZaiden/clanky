@@ -41,6 +41,7 @@ export type ChatEvent = (
 ) & { streamPosition?: StreamDeltaPosition };
 
 export type AutomationEvent = (
+  | { type: "automation.sources"; workspaceId: string; timestamp: string }
   | AutomationCreatedEvent
   | AutomationUpdatedEvent
   | AutomationDeletedEvent

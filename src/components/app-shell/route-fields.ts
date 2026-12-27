@@ -5,6 +5,24 @@ export function getRouteString(route: WebAppRoute, key: string): string | undefi
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
+export function automationContextFields({ workspaceId, contextChatId, branch, repository }: WebAppRoute) {
+  return {
+    ...(workspaceId && { workspaceId }),
+    ...(contextChatId && { contextChatId }),
+    ...(branch && { branch }),
+    ...(repository && { repository }),
+  };
+}
+
+export function automationBackRoute(route: WebAppRoute): WebAppRoute | undefined {
+  const { automationId, runId, step } = route;
+  if (!automationId) return;
+  return {
+    view: runId ? "automation-run" : "automation", automationId, ...automationContextFields(route),
+    ...(runId && { runId }), ...(step && { step }),
+  };
+}
+
 export function getProvisioningReturnRoute(route: WebAppRoute): WebAppRoute {
   const returnView = getRouteString(route, "returnView");
   const returnId = getRouteString(route, "returnId");

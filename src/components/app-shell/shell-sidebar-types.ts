@@ -41,11 +41,8 @@ export interface ShellSidebarActionHandlers {
   toggleTerminalSessionPrivate: (session: TerminalSession) => void | Promise<void>;
   openRenameTerminalSession: (target: TerminalSessionActionTarget) => void;
   openDeleteTerminalSession: (target: TerminalSessionActionTarget) => void;
-  setEditingAutomationId: (automationId: string) => void;
-  setDeleteAutomationTarget: (automation: Automation) => void;
   setPurgeAutomationTarget: (automation: Automation) => void;
-  exportAutomation: (automation: Automation) => void | Promise<void>;
-  automations: Pick<UseAutomationsResult, "pauseAutomation" | "resumeAutomation" | "interruptAutomation" | "runAutomation">;
+  automations: Pick<UseAutomationsResult, "updateAutomation">;
   showPrivateItems: boolean;
 }
 
