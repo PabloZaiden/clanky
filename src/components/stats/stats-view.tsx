@@ -104,9 +104,9 @@ function Dashboard({ showPrivate, openTotals }: { showPrivate: boolean; openTota
     }
   }
 
-  function zoom(day: number) {
-    if (days > 1) setRestore(period);
-    setSelection({ range, anchor, period: { start: day, end: day } });
+  function zoom(target: Period) {
+    if (lengthOf(target) < days) setRestore(period);
+    setSelection({ range, anchor, period: target });
     setTab("Trends");
   }
 

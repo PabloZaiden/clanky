@@ -2,10 +2,11 @@
 
 Clanky uses `@pablozaiden/webapp` for the shared application foundations.
 This guide records Clanky-specific integration and design decisions; consult
-the [webapp skill](../../.agents/skills/webapp/SKILL.md) for framework APIs
-and disposable browser tooling.
+the installed framework guides under `node_modules/@pablozaiden/webapp/docs/`
+and exports/types under `node_modules/@pablozaiden/webapp/src/` for generic
+framework APIs and conventions.
 Clanky's Swift/WKWebView wrappers and their app-specific constraints are
-documented in the [Apple app guide](../apple-apps.md), not the framework skill.
+documented in the [Apple app guide](../apple-apps.md), not the framework guides.
 
 ## Framework ownership
 
@@ -435,28 +436,6 @@ git fetch origin main
 git merge-base --is-ancestor <consumed-sha> origin/main
 ```
 
-## Webapp skill source of truth
-
-The `webapp` skill is owned by
-[`PabloZaiden/webapp/skills/webapp/SKILL.md`](https://github.com/PabloZaiden/webapp/blob/main/skills/webapp/SKILL.md).
-Clanky's `.agents/skills/webapp/SKILL.md` is a complete, identical copy, not a
-place to maintain local additions.
-
-Whenever adding or changing Webapp-specific guidance, compare both full skills
-and combine valid framework guidance in the Webapp repository first. Deliver
-that change through the upstream review workflow, then synchronize the entire
-skill here, including its version. Never make the change only in Clanky, append
-local sections to the copy, or update only the relevant fragment.
-
-Keep Clanky-only instructions and local guide links in this guide, the
-[testing guide](testing.md) or [Apple app guide](../apple-apps.md), as appropriate.
-Do not put them in the distributable skill. Verify full-file equality after
-synchronization, with `WEBAPP_CHECKOUT` pointing to the upstream checkout:
-
-```bash
-cmp "$WEBAPP_CHECKOUT/skills/webapp/SKILL.md" .agents/skills/webapp/SKILL.md
-```
-
 ## Visual validation
 
 Follow the [manual validation policy](testing.md#manual-visual-validation).
@@ -502,11 +481,47 @@ rendering can still differ from Safari despite using the same font family.
 
 ### Bun.WebView browser selection
 
-Shared browser-selection and startup diagnostics belong to the
-[canonical Webapp skill](https://github.com/PabloZaiden/webapp/blob/main/skills/webapp/SKILL.md#browser-selection-and-startup-diagnostics),
-with a [local copy](../../.agents/skills/webapp/SKILL.md#browser-selection-and-startup-diagnostics).
-Follow the [upstream-first, full-file synchronization workflow](#webapp-skill-source-of-truth).
-Do not maintain a separate generic procedure here.
+Use Bun 1.4+. On Linux, resolve Chromium with `Bun.which("chromium")`; never
+hardcode a browser path. Preserve the default WebKit backend on macOS. Report
+actual browser startup output before declaring capture blocked. Root-container
+Chrome may require explicit `argv: ["--no-sandbox"]` in the disposable harness;
+do not alter product browser or security settings to accommodate validation.
+
+```ts
+const path = process.platform === "linux" ? Bun.which("chromium") : undefined;
+if (process.platform === "linux" && !path) throw new Error("Chromium unavailable");
+await using view = new Bun.WebView({
+  width: 1440, height: 1000,
+  ...(path ? { backend: { type: "chrome", path, url: false } } : {}),
+});
+if (path) {
+  await view.navigate("about:blank");
+  await view.cdp("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+  });
+  await view.cdp("Runtime.enable");
+}
+await view.navigate(appUrl);
+await waitFor("document.querySelector('main') !== null");
+await settle();
+await Bun.write(".cache/captures/desktop.png", await view.screenshot({ format: "png" }));
+await view.resize(390, 844);
+await settle();
+await Bun.write(".cache/captures/mobile.png", await view.screenshot({ format: "png" }));
+```
+
+Implement `waitFor(expression)` with a bounded deadline and animation-frame
+progress rather than arbitrary sleeps. `navigate` waits for load, not React or
+API work; settle two frames before screenshots. Await each operation (each kind
+has one in-flight slot). Chrome CDP is unavailable with WebKit.
+
+Use trusted `view.click`, `type`, `press`, and semantic CSS selectors. `type`
+inserts text without `keydown`/`keyup`; `press` sends shortcuts and submits. If
+a control center is obscured, inspect geometry and target its visible child or
+coordinates instead of `element.click()`. Screenshots capture the viewport
+only. Reduced motion avoids paused Chromium view transitions producing blank
+captures. Default storage is ephemeral; pass an explicit isolated `dataStore`
+only when verifying persistence.
 
 ### Markdown rendering
 

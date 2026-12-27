@@ -11,7 +11,7 @@ export interface ChartProps {
   metric: Metric;
   period: Period;
   select: (filter: Selection) => void;
-  zoom: (day: number) => void;
+  zoom: (period: Period) => void;
 }
 
 export function DimensionPicker({ value, change }: { value: Dimension; change: (d: Dimension) => void }) {
@@ -145,7 +145,7 @@ export function Trends({ rows, metric, period, previous, select, zoom, dimension
           data-point={i === (index ?? peak)}
           onFocus={(e) => { if (e.currentTarget.matches(":focus-visible")) setFocus(i); }}
           onBlur={() => setFocus(undefined)}
-          onClick={() => hourly ? setFocus(i) : zoom(period.start + i)}
+          onClick={() => hourly ? setFocus(i) : zoom({ start: period.start + i, end: period.start + i })}
           onKeyDown={(e) => { if (e.key === "Escape") setFocus(undefined); }}>
           {values[i] !== undefined && <i style={{ bottom: `${values[i] / max * 95}%` }} />}
         </button>)}
@@ -191,7 +191,7 @@ export function Rhythm({ rows, period, metric, zoom, select }: ChartProps) {
     <h2>Daily {metric.toLowerCase()}</h2>
     <div className="st-bars" data-dense={bars.length > 45}>{bars.map((bin, i) => {
       const text = `${rangeLabel(bin)}: ${format(measure(bin.items, metric), metric)}`;
-      return <button key={i} title={text} aria-label={text} onClick={() => zoom(bin.start)}>
+      return <button key={i} title={text} aria-label={text} onClick={() => zoom({ start: bin.start, end: bin.end })}>
         <i style={{ height: `${daily[i]! / max * 100}%` }} /></button>;
     })}</div>
     <div className="st-row st-between"><small>{dateLabel(period.start, includeYear)}</small><small>{dateLabel(period.end, includeYear)}</small></div>
@@ -232,7 +232,7 @@ export function Replay({ rows, metric, period, select, zoom }: ChartProps) {
       <h2>{winner ? winner.label : dateLabel(period.start + peak, spansDifferentYears(period))}</h2>
       <strong>{format(value, metric)}</strong>
       <span>{metric}{total !== undefined && total > 0 && value !== undefined ? ` \u00b7 ${Math.round(value / total * 100)}% of period` : ""}</span>
-      <button onClick={() => winner ? select(winner) : zoom(period.start + peak)}>Explore <DestinationIcon name="next" /></button>
+      <button onClick={() => winner ? select(winner) : zoom({ start: period.start + peak, end: period.start + peak })}>Explore <DestinationIcon name="next" /></button>
     </div>
     <div className="st-row st-between">
       <button aria-label="Previous highlight" onClick={() => setSlide((slide + count - 1) % count)}><DestinationIcon name="back" /></button>

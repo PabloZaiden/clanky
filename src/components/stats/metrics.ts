@@ -153,7 +153,7 @@ export function displayBuckets(rows: Turn[], period: Period, maxBars: number): D
   }));
   for (const t of rows) {
     if (t.day < period.start || t.day > period.end) continue;
-    const index = Math.min(maxBars - 1, Math.floor((t.day - period.start) * maxBars / totalDays));
+    const index = Math.floor(((t.day - period.start + 1) * maxBars - 1) / totalDays);
     bins[index]!.items.push(t);
   }
   return bins;
