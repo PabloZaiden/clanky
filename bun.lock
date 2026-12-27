@@ -14,7 +14,7 @@
         "@noble/hashes": "2.5.1",
         "@opencode/client": "2.6.6",
         "@pablozaiden/installer": "github:PabloZaiden/installer#v0.6.1",
-        "@pablozaiden/webapp": "github:PabloZaiden/webapp#f66052540bdf6812d84857a597cc05289eae16ca",
+        "@pablozaiden/webapp": "github:PabloZaiden/webapp#1271d942d123cacc8ec0d36a3cc8f4501100a442",
         "@peculiar/x509": "2.2.0",
         "@tailwindcss/typography": "0.5.20",
         "@xterm/addon-fit": "0.11.0",
@@ -260,7 +260,7 @@
 
     "@pablozaiden/installer": ["@pablozaiden/installer@github:PabloZaiden/installer#383b2ff", { "peerDependencies": { "typescript": "^7.0.0" } }, "PabloZaiden-installer-383b2ff", "sha512-aIVEJ/fK67WrM+ywQ0jn1Im7tFy3tQ+Ph4zkrexEdbGZEQQfvP8QQH9fyTY31oYeZIz9iHm8CH2ZW1WnlPtYVQ=="],
 
-    "@pablozaiden/webapp": ["@pablozaiden/webapp@github:PabloZaiden/webapp#f660525", { "dependencies": { "@simplewebauthn/browser": "14.2.0", "@simplewebauthn/server": "14.2.1", "bun-plugin-tailwind": "0.1.2", "css-tree": "3.2.1", "jose": "6.3.1", "tailwindcss": "4.3.5", "tslog": "5.5.1", "zod": "4.6.7" }, "peerDependencies": { "react": "^19.3.0", "react-dom": "^19.3.0" } }, "PabloZaiden-webapp-f660525", "sha512-f1gqLhUo8MRc3szgp7O48Ivac+PipUmDA868zdv/WneOu0pOgaEQAfazT9/Lnv41ieGlpGT1uRQdl7NAARru4w=="],
+    "@pablozaiden/webapp": ["@pablozaiden/webapp@github:PabloZaiden/webapp#1271d94", { "dependencies": { "@simplewebauthn/browser": "14.2.0", "@simplewebauthn/server": "14.2.1", "bun-plugin-tailwind": "0.1.2", "css-tree": "3.2.1", "jose": "6.3.1", "tailwindcss": "4.3.5", "tslog": "5.5.1", "zod": "4.6.7" }, "peerDependencies": { "react": "^19.3.0", "react-dom": "^19.3.0" } }, "PabloZaiden-webapp-1271d94", "sha512-nsXqiMTHQFpoUVs0qU+WicYS4KR7yM9Zdw3iIaC1nO6h9TnRiGM8Ku/QX8VrwQAM1mmsiuF7cHbY09rfrQyVHQ=="],
 
     "@peculiar/asn1-android": ["@peculiar/asn1-android@2.11.1", "", { "dependencies": { "@peculiar/asn1-schema": "^2.11.1", "asn1js": "^3.0.10", "tslib": "^2.8.1" } }, "sha512-AuUBRDNdWrgtnuJGXARa0Xdtq6OAD8GqezDQz6Qka7kyynMo9fzkcrtpBEHuX984uEB570BrhMZfJfkUDfpQfw=="],
 
