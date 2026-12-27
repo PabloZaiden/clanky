@@ -1094,6 +1094,7 @@ export class ChatSessionService implements ChatSessionPort {
     return composeCustomAgentInstructions({
       userInstructions,
       workspaceInstructions: workspace.agentInstructions,
+      automationContext: chat.config.automationContext,
     });
   }
 

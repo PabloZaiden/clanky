@@ -158,6 +158,7 @@ for (const provider of providers) {
       const workspaceOnlyReported = parseReportedInstructions(workspaceOnlySnapshot);
       expect(workspaceOnlyReported!).toContain(workspaceMarker);
       expect(workspaceOnlyReported!).not.toContain(userMarker);
+      expect(workspaceOnlyReported!).not.toContain("Opened from Clanky automation:");
 
       // Opt in to user instructions on the workspace.
       const updatedWorkspace = (await application.json<WorkspaceRecord>(`/api/workspaces/${workspace.id}`, {
@@ -167,11 +168,13 @@ for (const provider of providers) {
       expect(updatedWorkspace.includeUserInstructions).toBe(true);
       expect(updatedWorkspace.agentInstructions).toBe(workspaceMarker);
 
+      const automationContext = { folder: "exhibition-reminder" };
       const combinedChat = (await application.json<Chat>("/api/chats", {
         method: "POST",
         body: JSON.stringify({
           name: "Combined instructions",
           workspaceId: workspace.id,
+          automationContext,
           useWorktree: false,
           model,
         }),
@@ -182,6 +185,8 @@ for (const provider of providers) {
         `${provider.adapter} combined user + workspace instructions`,
       );
       const combinedReported = parseReportedInstructions(combinedSnapshot);
+      const origin = `Opened from Clanky automation: ${JSON.stringify(automationContext)}`;
+      expect(combinedReported!.split("\n")).toContain(origin);
       expect(combinedReported!).toContain(userMarker);
       expect(combinedReported!).toContain(workspaceMarker);
       expect(combinedReported!.indexOf(userMarker)).toBeLessThan(combinedReported!.indexOf(workspaceMarker));
@@ -197,6 +202,7 @@ for (const provider of providers) {
         `${provider.adapter} resumed instructions after restart`,
       );
       const resumedReported = parseReportedInstructions(resumedSnapshot, combinedSnapshot);
+      expect(resumedReported!.split("\n")).toContain(origin);
       expect(resumedReported!).toContain(userMarker);
       expect(resumedReported!).toContain(workspaceMarker);
     } finally {
@@ -378,6 +384,8 @@ test("a worktree chat authors and runs a proof with workspace instructions befor
     const answer = inspected.transcript.messages.findLast(message => message.role === "assistant")?.content;
     expect(answer).toContain('"automationContext":{"runId":"' + trace.runId + '","step":"copy"}');
     expect(answer).toContain("Doors open Friday.");
+    const linked = await queryInstructions(application, review.config.id, "linked run and step");
+    expect(parseReportedInstructions(linked, inspected)).toContain(JSON.stringify({ runId: trace.runId, step: "copy" }));
     expect((await application.json(`/api/automations?workspaceId=${workspace.id}`)).data).toEqual([]);
     const history = await application.json<Array<{ config: AutomationConfig }>>(
       `/api/automations?workspaceId=${workspace.id}&includeChatHistory=1`,
