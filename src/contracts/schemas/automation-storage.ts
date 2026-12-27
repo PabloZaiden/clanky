@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { AutomationConfigSnapshot, AutomationState } from "@/shared/automation";
 import type { AutomationDefinition, AutomationSource, AutomationTrace } from "@/shared/automation-workflow";
 import type { ChatPermissionRequest } from "@/shared/chat";
-import { AutomationScheduleSchema } from "./automation";
+import { AutomationScheduleSchema, AutomationToolPolicySchema } from "./automation";
 import { ModelConfigSchema } from "./model";
 import { RepositoryBasesSchema, RepositoryNameSchema } from "./repository-group";
 
@@ -26,6 +26,9 @@ export const AutomationDefinitionSchema = z.strictObject({
   id: text,
   name: text,
   repositories: z.array(RepositoryNameSchema).optional(),
+  customTools: z.record(text, z.strictObject({
+    module: text, description: text, input: object, output: object,
+  })).optional(),
   model: ModelConfigSchema.optional(),
   input: object.optional(),
   schedule: AutomationScheduleSchema.omit({ nextRunAt: true }).extend({ inputs: object.optional() }).optional(),
@@ -35,6 +38,7 @@ export const AutomationDefinitionSchema = z.strictObject({
     kind: z.enum(["code", "agent"]),
     module: text.optional(),
     prompt: text.optional(),
+    tools: AutomationToolPolicySchema.optional(),
     model: ModelConfigSchema.optional(),
     dependsOn: z.array(text),
     in: z.record(text, text).optional(),

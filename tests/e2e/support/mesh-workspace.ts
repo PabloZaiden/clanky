@@ -44,7 +44,7 @@ export async function startWorkspaceWorker(options: {
     ...command, "worker", "join", controller.meshEndpoint!, "--token", reservation.token,
     "--fingerprint", controllerStatus.node.fingerprint,
   ], { cwd: directory, env: currentEnvironment(worker.environment), timeoutMs: MESH_OPERATION_TIMEOUT_MS });
-  return { request, worker, workspaceWorkerEnrollmentId: reservation.enrollment.id };
+  return { request, controller, worker, workspaceWorkerEnrollmentId: reservation.enrollment.id };
 }
 
 export async function createMeshWorkspaceChat(

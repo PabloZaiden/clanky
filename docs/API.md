@@ -233,6 +233,50 @@ An agent uses a separate managed chat. For typed results it must call
 `return_result` with the declared object **and** finish normally. Narration
 is never a data source. A step whose output is consumed must declare it.
 
+To give an agent a function without listing every tool it already has:
+
+```json
+{
+  "id": "tickets", "name": "Ticket estimate",
+  "customTools": {
+    "quote": {
+      "module": "./quote.ts", "description": "Calculate the total ticket price in dollars.",
+      "input": { "type": "object", "required": ["tickets"], "properties": { "tickets": { "type": "integer", "minimum": 1 } } },
+      "output": { "type": "number" }
+    }
+  },
+  "prompt": "Use custom_quote to price admission for three people.",
+  "tools": { "add": ["custom:quote"], "deny": ["native:bash", "clanky:clanky_send_notification"] }
+}
+```
+
+In `quote.ts`:
+
+```ts
+import type { AutomationContext, AutomationTools } from "./automation.d.ts";
+type Quote = AutomationTools["quote"];
+export default function run(_ctx: AutomationContext, input: Quote["input"]): Quote["output"] {
+  return input.tickets * 12;
+}
+```
+
+Declare tools once per package, then select them on the single prompt or
+each individual prompt step. Without `tools` the agent keeps its usual tools
+and gets no custom functions. `add` extends that set; use `allow` instead to
+replace it. `deny` always wins. `allow: []` removes all optional tools but
+preserves structured result submission. Use exact names, including the full
+Clanky tool name. For `mcp:server-key:tool_name`, verify the workspace server
+first and use its normalized harness key. Copilot must confirm the effective
+inventory before a closed list or a native, MCP or secret-tool rule can run.
+Other adapters support adding custom functions and filtering Clanky control
+tools; they reject policies they cannot enforce.
+
+Policies govern tool **names**, not equivalent actions through an allowed
+shell, generic API operation or another agent. They cannot expand a grant.
+Custom functions run as trusted code steps on the workspace host, with the
+run's frozen files and authority. Treat arguments as untrusted and keep secrets
+out of arguments and results: calls appear in the run transcript.
+
 `GET /api/automations` reads the cached catalog. Add `includeChatHistory=1`
 to include history for jobs run only from a chat or branch. Git sources use the verified
 remote default branch, or `init.defaultBranch` for a local-only repository.

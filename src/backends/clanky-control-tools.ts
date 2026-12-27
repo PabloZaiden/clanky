@@ -2,6 +2,7 @@
  * Session-owned access to the common application-control tools.
  */
 import { z } from "zod";
+import { AutomationProviderToolsSchema } from "@/contracts/schemas/automation";
 import { ClankyControlContextSchema, type ClankyControlContext } from "@/shared/clanky-control";
 import {
   requestControlTool, controlToolTransportFailure, type ControlToolConnection,
@@ -13,6 +14,7 @@ import { createLogger } from "@pablozaiden/webapp/server";
 const log = createLogger("backends:clanky-control-tools");
 
 const ToolInventorySchema = z.object({
+  providerTools: AutomationProviderToolsSchema.optional(),
   tools: z.array(z.object({
     name: z.string().regex(/^[A-Za-z0-9_-]+$/).max(128),
     description: z.string().max(30_000),
@@ -42,6 +44,14 @@ export class ClankyControlToolService {
   }
 
   async listTools({ chatId, signal }: ToolDiscoveryOptions = {}): Promise<readonly ClankyControlToolDefinition[]> {
+    const inventory = await this.inventory({ chatId, signal });
+    if (inventory.providerTools) {
+      throw new HarnessError("harness_unsupported_feature", "This provider cannot enforce the automation tool policy.");
+    }
+    return inventory.tools;
+  }
+
+  async inventory({ chatId, signal }: ToolDiscoveryOptions) {
     let response: unknown;
     try {
       response = await requestControlTool(this.connection, {
@@ -64,7 +74,7 @@ export class ClankyControlToolService {
       throw new DomainError("control_result_invalid", "The Clanky control inventory contains duplicate tool names.");
     }
     for (const definition of inventory.tools) this.toolsByName.add(definition.name);
-    return inventory.tools;
+    return inventory;
   }
 
   async invoke(

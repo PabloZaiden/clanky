@@ -1,7 +1,8 @@
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { AutomationRun, AutomationStep, AutomationStepRun, AutomationObject } from "@/shared";
 import { hasRemoteChatContinuity } from "@/shared/chat";
-import { isManualSource } from "@/shared/automation-workflow";
+import { isManualSource, referencedTools } from "@/shared/automation-workflow";
+import type { AutomationProviderTools } from "@/contracts/schemas/automation";
 import { createTimestamp } from "@/shared/events";
 import { captureWorkspaceExecutionContext, runWithWorkspaceExecutionContext } from "../context/user-context";
 import { DomainError } from "../domain/domain-error";
@@ -10,7 +11,8 @@ import { activeCatalogRunId, loadAutomation, loadAutomationRunFiles, saveAutomat
 import { getWorkspace } from "../persistence/workspaces";
 import { attachmentUploadService } from "./attachment-upload-service";
 import { executeGraph, UnconfirmedExecution } from "./automation-graph";
-import { registerAutomationResult } from "./automation-result";
+import { needsProviderFilters, registerAutomationAgent } from "./automation-agent-tools";
+import { workspaceMcpService } from "./workspace-mcp-service";
 import { AutomationRunStreamPersistence } from "./automation-run-stream-persistence";
 import { backendManager } from "./backend";
 import { chatManager } from "./chat-manager";
@@ -141,19 +143,42 @@ class Execution {
     const { run, controller: { signal } } = this;
     const { workspaceId, name } = run.configSnapshot;
     const model = step.model ?? run.configSnapshot.model;
+    const policy = step.tools;
+    let providerTools: AutomationProviderTools | undefined;
+    if (policy && needsProviderFilters(policy)) {
+      const { agent } = await backendManager.getWorkspaceSettings(workspaceId);
+      if (agent.adapter !== "copilot") {
+        throw new Error(`${agent.adapter} cannot enforce this step's tool policy. Use Copilot or narrow the policy to custom and Clanky control tools.`);
+      }
+      const servers = referencedTools(policy).some(id => id.startsWith("mcp:"))
+        ? await workspaceMcpService.listServers(workspaceId) : [];
+      providerTools = { policy, mcp: servers.filter(server => server.enabled).map(server => ({
+        serverId: server.id, tools: server.tools.map(tool => tool.name),
+      })) };
+    }
     const recovering = !!row.chatId;
     const chatId = row.chatId ??= crypto.randomUUID();
     run.chatId ??= chatId;
-    const dispose = step.output && registerAutomationResult(chatId, run.id, step.output, async value => {
-      signal.throwIfAborted();
-      if (row.submitted && !Bun.deepEquals(row.submitted, value)) throw new Error("Result already received");
-      row.submitted = value;
-      try {
-        await this.save();
-      } catch (error) {
-        delete row.submitted;
-        throw error;
-      }
+    const lifetime = new AbortController();
+    const context = captureWorkspaceExecutionContext(workspaceId);
+    const dispose = registerAutomationAgent({
+      chatId, runId: run.id, schema: step.output, policy, providerTools,
+      customTools: run.configSnapshot.definition.customTools,
+      execute: (tool, args, request) => runWithWorkspaceExecutionContext(context, () => executeDeterministicAutomation({
+        run, stepKey: row.key, files: this.files, module: tool.module, input: args,
+        directory: this.directory, workspaceId, chatId, signal: AbortSignal.any([signal, lifetime.signal, request]), output: this.output,
+      })),
+      submit: async value => {
+        signal.throwIfAborted();
+        if (row.submitted && !Bun.deepEquals(row.submitted, value)) throw new Error("Result already received");
+        row.submitted = value;
+        try {
+          await this.save();
+        } catch (error) {
+          delete row.submitted;
+          throw error;
+        }
+      },
     });
     const unsubscribe = chatEventEmitter.subscribe(event => {
       if (event.chatId !== chatId) return;
@@ -232,7 +257,8 @@ class Execution {
     } finally {
       this.chats.delete(chatId);
       unsubscribe();
-      dispose?.();
+      lifetime.abort();
+      dispose();
     }
   }
 

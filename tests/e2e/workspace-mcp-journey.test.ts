@@ -6,6 +6,7 @@ import { expect, test } from "bun:test";
 import { McpServer, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { E2EApplication } from "./support/application";
+import { runAutomation } from "./support/automations";
 import {
   compiledClankyCommand,
   meshNodeDiagnostics,
@@ -359,7 +360,7 @@ test.concurrent("an existing private Mesh chat picks up a worker-only MCP server
     await installExternalNativeCopilotProvider(providerBin);
     await installStdioServer(providerBin, workerCommand);
     const command = await compiledClankyCommand();
-    const { request, worker, workspaceWorkerEnrollmentId } = await startWorkspaceWorker({
+    const { request, controller, worker, workspaceWorkerEnrollmentId } = await startWorkspaceWorker({
       command, directory, home, providerBin, nodes,
       reservationName: "Dedicated MCP workspace worker", instanceName: "Dedicated MCP worker",
     });
@@ -404,6 +405,30 @@ test.concurrent("an existing private Mesh chat picks up a worker-only MCP server
     expect(verified.server.status).toBe("connected");
     expect(verified.server.tools.map((tool) => tool.name)).toContain("workspace_ping");
     expect(await readMcpServers()).toEqual(["mesh-local-stdio-mcp"]);
+    const folder = join(worker.dataDir, ".clanky", "automations", "inventory");
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "quote.ts"), `export default async function quote(ctx, { tickets }) {
+      const chats = await ctx.clanky.listChats({ limit: 1 });
+      if (!("items" in chats)) throw new Error(chats.completion);
+      return ctx.stepKey + ": " + tickets * 10;
+    }`);
+    await writeFile(join(folder, "automation.json"), JSON.stringify({
+      id: "inventory", name: "Inventory", prompt: "[tool-inventory]",
+      customTools: { quote: {
+        module: "./quote.ts", description: "Ticket price", output: { type: "string" },
+        input: { type: "object", required: ["tickets"], properties: { tickets: { type: "integer" } } },
+      } },
+      tools: { allow: ["custom:quote", "mcp:mesh-local-stdio-mcp:workspace_ping"] },
+      output: { type: "object", required: ["names", "value"], properties: {
+        names: { type: "array", items: { type: "string" } }, value: { type: "string" },
+      } },
+    }));
+    const inventory = await runAutomation(controller, `/api/workspaces/${workspace.id}/automations/run`, {
+      folder: "inventory", chatId: chatPath.split("/").at(-1),
+    });
+    expect(inventory.steps[0]?.output).toEqual({
+      names: ["custom_quote", "mesh-local-stdio-mcp-workspace_ping", "return_result"], value: "run: 30",
+    });
     await request(`${servers}/${server.id}`, "PATCH", { enabled: false });
     expect(await readMcpServers()).toEqual([]);
   } catch (error) {

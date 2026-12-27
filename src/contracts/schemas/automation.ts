@@ -5,6 +5,15 @@ import { CollaborationResourceIdSchema } from "./collaboration";
 import { BaseRefSchema, RepositoryNameSchema } from "./repository-group";
 
 const timezone = z.string().trim().refine(isValidIanaTimeZone, "Expected an IANA time zone");
+const toolList = z.array(z.string().regex(/^(?:(?:custom|native|clanky):[\w-]+|mcp:[\w-]+:[\w-]+)$/)).max(128);
+export const AutomationToolPolicySchema = z.strictObject({
+  add: toolList.optional(), allow: toolList.optional(), deny: toolList.optional(),
+}).refine(policy => !policy.add || !policy.allow, "Use either tools.add or tools.allow, not both");
+export const AutomationProviderToolsSchema = z.strictObject({
+  policy: AutomationToolPolicySchema,
+  mcp: z.array(z.strictObject({ serverId: z.string(), tools: z.array(z.string()) })),
+});
+export type AutomationProviderTools = z.infer<typeof AutomationProviderToolsSchema>;
 export const AutomationScheduleIntervalUnitSchema = z.enum(["minutes", "hours", "days"]);
 export const AutomationScheduleIntervalSchema = z.strictObject({
   value: z.int().positive(), unit: AutomationScheduleIntervalUnitSchema,
