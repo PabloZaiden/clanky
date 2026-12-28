@@ -1,5 +1,4 @@
 import { useMemo } from "react";
-import { DestinationIcon } from "./destination-section";
 import {
   type ActionMenuItem,
   type HeaderPrimaryAction,
@@ -57,17 +56,16 @@ interface UseShellHeaderOptions {
   navigateWithinShell: (route: WebAppRoute) => void;
 }
 
-export function RouteHeaderTitle({ model, defaultTitle, onInfo }: {
+export function RouteHeaderTitle({ model, defaultTitle }: {
   model: HeaderModel;
   defaultTitle: string;
-  onInfo?: () => void;
 }) {
   const statusBadge = model.badge;
 
   const title = model.title ?? defaultTitle;
-  const content = (
+  return (
     <span className="flex min-w-0 max-w-full flex-1 flex-col items-start gap-0.5 overflow-hidden whitespace-normal">
-      {model.scopeSubtitle || statusBadge || onInfo ? (
+      {model.scopeSubtitle || statusBadge ? (
         <span className="flex max-w-full min-w-0 items-center gap-1.5 text-[13px] font-normal leading-4 text-[var(--wapp-muted)]">
           {model.scopeWorkspace && <WorkspaceIconMark workspace={model.scopeWorkspace} />}
           {model.scopeSubtitle ? (
@@ -80,7 +78,6 @@ export function RouteHeaderTitle({ model, defaultTitle, onInfo }: {
               <StateText>{statusBadge}</StateText>
             </StatusBadge>
           ) : null}
-          {onInfo && <DestinationIcon name="down" size="size-3.5" />}
         </span>
       ) : null}
       <span className="flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden">
@@ -100,12 +97,6 @@ export function RouteHeaderTitle({ model, defaultTitle, onInfo }: {
       </span>
     </span>
   );
-  return onInfo ? (
-    <button type="button" onClick={onInfo} aria-label={`${title}, Chat info`} aria-haspopup="dialog"
-      className="clanky-header-title-button flex min-h-11 max-w-full cursor-pointer items-center rounded-lg px-1.5 py-1 text-left hover:bg-[var(--wapp-surface-pill)] focus-visible:outline-2 focus-visible:-outline-offset-2">
-      {content}
-    </button>
-  ) : content;
 }
 
 function getWorkspaceScopeSubtitle(workspaceId: string | undefined, workspaces: Workspace[]): string | undefined {

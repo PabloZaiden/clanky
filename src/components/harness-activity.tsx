@@ -5,7 +5,6 @@ import {
   EmptyState,
   ErrorState,
   LoadingState,
-  Modal,
   useScreenFade,
 } from "@pablozaiden/webapp/web";
 import { isChatBusyStatus } from "@/shared/chat";
@@ -37,12 +36,11 @@ import { SubagentChatTranscript } from "./subagent-chat-transcript";
 import { SubagentTranscript } from "./subagent-transcript";
 import type { useSavedSubagents } from "./use-saved-subagents";
 
-interface HarnessActivityProps {
+export interface HarnessActivityProps {
   kind: "chat";
   entityId: string;
   snapshot?: HarnessActivitySnapshot;
   capabilities?: HarnessCapabilities;
-  onBack: () => void;
   inputs?: HarnessInputReceipt[];
   onInputUpdated?: () => Promise<void>;
   binding?: HarnessConversationBinding | null;
@@ -179,7 +177,7 @@ function ActivityRow({
   );
 }
 
-function HarnessActivityPage({ kind, entityId, snapshot, capabilities, binding, fileLinkContext, workspaces, saved }: HarnessActivityProps) {
+export function HarnessActivityPage({ kind, entityId, snapshot, capabilities, binding, fileLinkContext, workspaces, saved }: HarnessActivityProps) {
   const readOnly = useWorkspaceReadOnly();
   const nativeActivitySupported = capabilities !== undefined && capabilities.activity !== "unavailable";
   const { activity, loaded, error, stoppingId, unconfirmedId, stop } = useHarnessActivity({ kind, entityId, snapshot });
@@ -386,11 +384,13 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, binding, 
 }
 
 export function HarnessEntityView({
-  showActivity,
   children,
   footer,
   ...props
-}: HarnessActivityProps & { showActivity: boolean; children: ReactNode; footer?: ReactNode }) {
+}: Pick<HarnessActivityProps, "entityId" | "snapshot" | "inputs" | "onInputUpdated" | "saved"> & {
+  children: ReactNode;
+  footer?: ReactNode;
+}) {
   const readOnly = useWorkspaceReadOnly();
   const activitiesByToolId = useMemo(() => {
     const result = new Map<string, HarnessActivity>();
@@ -422,9 +422,6 @@ export function HarnessEntityView({
           </div>
           {footer}
         </div>
-        <Modal isOpen={showActivity} title="Activity" onClose={props.onBack} className="clanky-chat-sheet">
-          <HarnessActivityPage key={`${props.kind}:${props.entityId}`} {...props} />
-        </Modal>
       </ToolActivityContext.Provider>
     </HarnessInputReconciliationProvider>
   );

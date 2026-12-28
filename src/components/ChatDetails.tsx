@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { type TranscriptFileLinkContext, type TranscriptFileLinkTarget } from "./log-viewer";
 import {
   getChatWorkspaceId,
@@ -16,7 +16,7 @@ import {
   revokeComposerAttachments,
 } from "../lib/image-attachments";
 import { appAbsoluteUrl } from "../lib/public-path";
-import { ConfirmDialog, LoadingState, Modal, replaceWebAppRoute, routeToHash, useHeaderActions, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
+import { ConfirmDialog, LoadingState, Modal, Tabs, replaceWebAppRoute, routeToHash, useHeaderActions, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
 import { getChatErrorMessage, useChatLifecycle } from "./chat-details/chat-lifecycle";
 import {
   ConversationComposer,
@@ -36,12 +36,13 @@ import { ChatTranscript } from "./chat-details/chat-transcript";
 import { getChatPreviewScope } from "./chat-details/chat-preview-links";
 import { ChatHistoryRecoveryAction } from "./chat-details/chat-history-recovery-action";
 import { BackBar } from "./common";
-import { HarnessEntityView } from "./harness-activity";
+import { HarnessActivityPage, HarnessEntityView } from "./harness-activity";
 import { harnessActivityActions } from "./app-shell/harness-actions";
 import { useSavedSubagents } from "./use-saved-subagents";
 import { ChatDiffView, ChatPlanView } from "./chat-details/chat-inspection";
 import { ChatInfo } from "./chat-details/chat-info";
 import {
+  chatInfoAction,
   chatInspectionViewActions,
   chatWorkspaceNavigationActions,
   getChatInspectionWorkspaceId,
@@ -85,13 +86,11 @@ export function ChatLoadingState({ routePending }: { routePending: boolean }) {
 export function ChatDetails({
   chatId,
   inspectionView,
+  onOpenInspection,
   onCloseInspection,
   embedded: isEmbedded = false,
   isExternallyBusy = false,
   onSendMessage,
-  showActivity = false,
-  onCloseActivity,
-  onOpenActivity,
   isDeleting = false,
   onMissingEntity,
   previewWorkspace,
@@ -100,13 +99,11 @@ export function ChatDetails({
 }: {
   chatId: string;
   inspectionView?: ChatInspectionView;
+  onOpenInspection?: (view: ChatInspectionView) => void;
   onCloseInspection?: () => void;
   embedded?: boolean;
   isExternallyBusy?: boolean;
   onSendMessage?: ChatSendMessageHandler;
-  showActivity?: boolean;
-  onCloseActivity?: () => void;
-  onOpenActivity?: () => void;
   isDeleting?: boolean;
   onMissingEntity?: () => void;
   previewWorkspace?: Workspace;
@@ -115,10 +112,13 @@ export function ChatDetails({
 }) {
   const { error: notifyError } = useToast();
   const readOnly = useWorkspaceReadOnly();
-  const [embeddedActivity, setEmbeddedActivity] = useState(false);
+  const sheetPanelIdPrefix = useId();
   const [embeddedInspectionView, setEmbeddedInspectionView] = useState<ChatInspectionView>();
   const inspection = isEmbedded ? embeddedInspectionView : inspectionView;
   const contentView = inspection === "plan" || inspection === "diff" ? inspection : "conversation";
+  const activityVisible = inspection === "activity";
+  const sheetOpen = inspection === "info" || inspection === "activity";
+  const sheetTab = inspection === "activity" ? "activity" : "info";
   const [visitedViews, setVisitedViews] = useState({ plan: false, diff: false });
   useEffect(() => {
     if (contentView !== "conversation") {
@@ -171,42 +171,45 @@ export function ChatDetails({
   const transcript = preservedSnapshot ? preservedSnapshot.transcript : liveTranscript;
   const noteChatPaint = useCallback(() => notePerformanceChatOpenPaint(chatId), [chatId]);
   usePerformanceContent("chat", !isEmbedded && contentView === "conversation"
-    && Boolean(chat && transcript.revision) && !showActivity, transcript.position, transcriptPositionRevision, { onPaint: noteChatPaint });
+    && Boolean(chat && transcript.revision) && !activityVisible, transcript.position, transcriptPositionRevision, { onPaint: noteChatPaint });
   useEffect(() => {
     if (!isEmbedded && notFound && !isDeleting) {
       onMissingEntity?.();
     }
   }, [isDeleting, isEmbedded, notFound, onMissingEntity]);
-  const openActivity = useCallback(() => {
-    if (isEmbedded) setEmbeddedActivity(true);
-    else onOpenActivity?.();
-  }, [isEmbedded, onOpenActivity]);
-  const showEmbeddedInspection = useCallback((view?: ChatInspectionView) => {
-    setEmbeddedActivity(false);
-    onCloseActivity?.();
-    setEmbeddedInspectionView(view);
-  }, [onCloseActivity]);
+  const openInspection = useCallback((view: ChatInspectionView) => {
+    if (isEmbedded) setEmbeddedInspectionView(view);
+    else onOpenInspection?.(view);
+  }, [isEmbedded, onOpenInspection]);
+  const closeInspection = useCallback(() => {
+    if (isEmbedded) setEmbeddedInspectionView(undefined);
+    else onCloseInspection?.();
+  }, [isEmbedded, onCloseInspection]);
   const embeddedWorkspaceId = isEmbedded ? getChatInspectionWorkspaceId(chat) : undefined;
   const chatCapabilities = chat?.state.harness?.capabilities;
   const nativeActivityAvailable = Boolean(chatCapabilities && chatCapabilities.activity !== "unavailable");
-  const activityVisible = showActivity || (isEmbedded && embeddedActivity);
   const conversationVisible = contentView === "conversation" && !activityVisible;
   const saved = useSavedSubagents("chat", chatId, {
     enabled: Boolean(chat && (!nativeActivityAvailable || activityVisible)),
   });
   const hasSubagentChats = saved.childChats.length > 0 || saved.items.length > 0;
+  const showSheetTabs = nativeActivityAvailable || hasSubagentChats || sheetTab === "activity";
   const headerActions = useMemo(() => {
     const activity = harnessActivityActions({
-      route: { view: "chat", chatId },
       capabilities: chatCapabilities,
       hasSubagentChats,
-      onOpenActivity: openActivity,
+      onOpenActivity: () => openInspection("activity"),
       embeddedChat: isEmbedded,
     });
-    if (!isEmbedded) return { primary: activity };
+    if (!isEmbedded) {
+      return {
+        primary: [chatInfoAction(() => openInspection("info"), { quick: true })],
+        ...(hasSubagentChats && !nativeActivityAvailable ? { overflow: activity } : {}),
+      };
+    }
     return {
       overflow: [
-        ...chatInspectionViewActions(showEmbeddedInspection),
+        ...chatInspectionViewActions(openInspection),
         ...activity,
         ...chatWorkspaceNavigationActions(
           embeddedWorkspaceId,
@@ -216,12 +219,11 @@ export function ChatDetails({
     };
   }, [
     isEmbedded,
-    chatId,
     embeddedWorkspaceId,
     chatCapabilities,
     hasSubagentChats,
-    openActivity,
-    showEmbeddedInspection,
+    nativeActivityAvailable,
+    openInspection,
   ]);
   useHeaderActions(headerActions);
   const voice = useConversationVoice();
@@ -588,21 +590,11 @@ export function ChatDetails({
 
   return (
     <HarnessEntityView
-      kind="chat"
       entityId={chatId}
-      showActivity={activityVisible}
       saved={saved}
-      workspaces={workspaces}
       snapshot={chat.state.harness?.activity}
-      capabilities={chat.state.harness?.capabilities}
       inputs={chat.state.harness?.inputs}
-      binding={chat.state.session?.binding}
-      fileLinkContext={fileLinkContext}
       onInputUpdated={refreshChat}
-      onBack={() => {
-        setEmbeddedActivity(false);
-        onCloseActivity?.();
-      }}
       footer={<>
         <fieldset disabled={readOnly} className="min-w-0 shrink-0">
           {authBannerTarget ? (
@@ -677,18 +669,59 @@ export function ChatDetails({
         />
       </>}
     >
-      <Modal isOpen={inspection === "info"} title="Chat info" className="clanky-chat-sheet"
-        onClose={isEmbedded ? () => showEmbeddedInspection() : () => onCloseInspection?.()}>
-        <ChatInfo
-          chat={chat}
-          workspace={previewWorkspace}
-          hostName={executionHosts.find((entry) => executionHost && executionHostRefsEqual(entry.ref, executionHost))?.name}
-        />
+      <Modal
+        isOpen={sheetOpen}
+        title={sheetTab === "activity" ? "Activity" : "Chat info"}
+        titleContent={showSheetTabs ? (
+          <Tabs
+            className="clanky-chat-sheet-tabs"
+            ariaLabel="Chat panel"
+            panelIdPrefix={sheetPanelIdPrefix}
+            value={sheetTab}
+            onChange={(nextTab) => {
+              if (nextTab === "info" || nextTab === "activity") openInspection(nextTab);
+            }}
+            tabs={[
+              { id: "info", label: "Chat info" },
+              { id: "activity", label: "Activity" },
+            ]}
+          />
+        ) : undefined}
+        className="clanky-chat-sheet"
+        onClose={closeInspection}
+      >
+        <div
+          id={showSheetTabs ? `${sheetPanelIdPrefix}-${sheetTab}` : undefined}
+          role={showSheetTabs ? "tabpanel" : undefined}
+          className={sheetTab === "activity" ? "h-full min-h-0" : undefined}
+        >
+          {sheetTab === "activity" ? (
+            <HarnessActivityPage
+              key={`chat:${chatId}`}
+              kind="chat"
+              entityId={chatId}
+              saved={saved}
+              workspaces={workspaces}
+              snapshot={chat.state.harness?.activity}
+              capabilities={chat.state.harness?.capabilities}
+              inputs={chat.state.harness?.inputs}
+              binding={chat.state.session?.binding}
+              fileLinkContext={fileLinkContext}
+              onInputUpdated={refreshChat}
+            />
+          ) : (
+            <ChatInfo
+              chat={chat}
+              workspace={previewWorkspace}
+              hostName={executionHosts.find((entry) => executionHost && executionHostRefsEqual(entry.ref, executionHost))?.name}
+            />
+          )}
+        </div>
       </Modal>
       {contentView !== "conversation" ? (
         <BackBar
           label="Back to chat"
-          onBack={isEmbedded ? () => showEmbeddedInspection() : onCloseInspection}
+          onBack={closeInspection}
         />
       ) : chat.config.agentProfile ? (
         <div className="flex items-center gap-2 border-b border-(--wapp-border) px-4 py-1.5 text-xs text-(--wapp-muted)">
@@ -749,7 +782,7 @@ export function ChatDetails({
             aria-hidden={contentView !== "plan" || undefined}
             data-testid="chat-plan-view"
           >
-            <ChatPlanView chatId={chatId} visible={contentView === "plan" && !showActivity && !embeddedActivity} active={isActive} />
+            <ChatPlanView chatId={chatId} visible={contentView === "plan"} active={isActive} />
           </div>
         ) : null}
         {visitedViews.diff || contentView === "diff" ? (
@@ -759,7 +792,7 @@ export function ChatDetails({
             aria-hidden={contentView !== "diff" || undefined}
             data-testid="chat-diff-view"
           >
-            <ChatDiffView chatId={chatId} visible={contentView === "diff" && !showActivity && !embeddedActivity}
+            <ChatDiffView chatId={chatId} visible={contentView === "diff"}
               active={isActive} group={chat?.state.worktree?.group} groupReady={Boolean(chat?.state.worktree?.worktreePath)} />
           </div>
         ) : null}

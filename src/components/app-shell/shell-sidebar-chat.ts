@@ -1,7 +1,6 @@
 import type {
   ActionMenuItem,
   SidebarNode,
-  WebAppRoute,
 } from "@pablozaiden/webapp/web";
 import type { ReactNode } from "react";
 import type { Workspace } from "@/shared";
@@ -17,10 +16,8 @@ import {
   withPrivateToggleAction,
 } from "./shell-sidebar-utils";
 import type { SidebarChatNode } from "./shell-types";
-import { harnessActivityActions } from "./harness-actions";
 
 export interface ChatSidebarContext {
-  openHarnessActivity: (route: WebAppRoute) => void;
   getChatActions: (chat: Chat) => ActionMenuItem[];
   toggleChatPrivate: (chat: Chat) => void | Promise<void>;
   showPrivateItems: boolean;
@@ -68,22 +65,8 @@ function getChatSidebarActions(
   chat: Chat,
   context: ChatSidebarContext,
 ): ActionMenuItem[] {
-  const activity = harnessActivityActions({
-    route: { view: "chat", chatId: chat.config.id },
-    capabilities: chat.state.harness?.capabilities,
-    onOpenActivity: context.openHarnessActivity,
-  });
-  const baseActions = context.getChatActions(chat);
-  const codeExplorerIndex = baseActions.findIndex((action) => action.id === "open-code-explorer");
-  const mergedActions = activity.length > 0 && codeExplorerIndex >= 0
-    ? [
-        ...baseActions.slice(0, codeExplorerIndex),
-        ...activity,
-        ...baseActions.slice(codeExplorerIndex),
-      ]
-    : [...activity, ...baseActions];
   return withPrivateToggleAction(
-    mergedActions,
+    context.getChatActions(chat),
     chat.config,
     () => void context.toggleChatPrivate(chat),
   );

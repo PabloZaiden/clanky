@@ -61,11 +61,9 @@ import { useWorkspaceReadOnly } from "../../context/workspace-access-context";
 export interface ShellMainContentProps {
   trashActions: ChatTrashActions;
   route: WebAppRoute;
-  activityRoute: WebAppRoute | null;
   chatInspection: ChatInspection | null;
+  openChatInspection: (inspection: ChatInspection) => void;
   closeChatInspection: () => void;
-  closeHarnessActivity: () => void;
-  openHarnessActivity: (route: WebAppRoute) => void;
   shellLoading: boolean;
   shellErrors: string[];
   missingRouteTarget: boolean;
@@ -515,14 +513,12 @@ function renderMainContent(props: ShellMainContentProps) {
           previewWorkspace={workspaces.find(({ id }) => id === workspaceId)}
           executionHosts={executionHosts}
           inspectionView={props.chatInspection?.chatId === chatId ? props.chatInspection.view : undefined}
+          onOpenInspection={(view) => props.openChatInspection({ chatId, view })}
           onCloseInspection={props.closeChatInspection}
           isDeleting={props.deletingChatId === chatId}
           onMissingEntity={() => {
             if (props.deletingChatId !== chatId) navigateWithinShell({ view: "home" });
           }}
-          showActivity={props.activityRoute?.view === "chat" && props.activityRoute["chatId"] === chatId}
-          onCloseActivity={props.closeHarnessActivity}
-          onOpenActivity={() => props.openHarnessActivity({ view: "chat", chatId })}
         />
       </>
     );
