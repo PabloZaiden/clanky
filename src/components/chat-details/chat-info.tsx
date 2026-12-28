@@ -12,9 +12,9 @@ import "./chat-sheet.css";
 
 function ChatInfoValue({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex items-center justify-between gap-3 py-3">
-      <span className="shrink-0">{label}</span>
-      <span className="text-right text-sm text-[var(--wapp-muted)] [overflow-wrap:anywhere]">{value}</span>
+    <div className="flex items-baseline justify-between gap-3 text-sm">
+      <span className="shrink-0 text-[var(--wapp-muted)]">{label}</span>
+      <span className="min-w-0 text-right font-medium text-[var(--wapp-text)] [overflow-wrap:anywhere]">{value}</span>
     </div>
   );
 }
@@ -24,9 +24,9 @@ function ChatRepositoryInfo({ chat }: { chat: Chat }) {
   const [selected, setSelected] = useState("");
   const repository = group?.repositories.find(({ name }) => name === selected) ?? group?.repositories[0];
   const base = group ? repository?.baseRef : chat.config.baseBranch || chat.state.worktree?.originalBranch;
-  if (group && !repository) return <p>No Git repositories in this chat.</p>;
+  if (group && !repository) return <p className="text-sm text-[var(--wapp-muted)]">No Git repositories in this chat.</p>;
   return (
-    <>
+    <div className="space-y-2">
       {group && (
         <SelectField id="chat-info-repository" label="Repository" value={repository?.name}
           onChange={(event) => setSelected(event.currentTarget.value)}>
@@ -35,9 +35,9 @@ function ChatRepositoryInfo({ chat }: { chat: Chat }) {
       )}
       {!group || chat.state.worktree?.worktreePath
         ? <ChatRepositorySection key={repository?.name} chatId={chat.config.id} selectedRepository={repository?.name} />
-        : <p>Worktree unavailable</p>}
+        : <p className="text-sm text-[var(--wapp-muted)]">Worktree unavailable</p>}
       {base && <ChatInfoValue label="Base branch" value={base} />}
-    </>
+    </div>
   );
 }
 
@@ -59,9 +59,11 @@ export function ChatInfo({ chat, workspace, hostName }: {
         {workspace ? <WorkspaceIdentity workspace={workspace} showProviderIcon={false} /> : hostName}
         <StateText>{getChatStatusLabel(chat.state)}</StateText>
       </div>
-      <h3 className="clanky-chat-heading">{chat.config.name}</h3>
-      <ChatInfoValue label="Model" value={getBaseModelDisplayName(models, makeModelKey(providerID, modelID, variant))} />
-      {showEffort && <ChatInfoValue label="Effort" value={formatEffortLabel(variant)} />}
+      <h3 className="mb-2.5 mt-1 text-[17px] font-semibold [overflow-wrap:anywhere]">{chat.config.name}</h3>
+      <div className="space-y-2">
+        <ChatInfoValue label="Model" value={getBaseModelDisplayName(models, makeModelKey(providerID, modelID, variant))} />
+        {showEffort && <ChatInfoValue label="Effort" value={formatEffortLabel(variant)} />}
+      </div>
       <h3 className="clanky-chat-heading">Repository</h3>
       <ChatRepositoryInfo chat={chat} />
       <h3 className="clanky-chat-heading">Usage</h3>
