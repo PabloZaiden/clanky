@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { AutomationProviderTools } from "@/contracts/schemas/automation";
 import { permitsTool } from "@/shared/automation-workflow";
 import type { HarnessQuestionPolicy } from "@/shared/harness-control";
+import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 import type { ThreadStartParams } from "./generated";
 import type { CodexRuntime } from "./runtime";
 import { HarnessError } from "../harness-errors";
@@ -23,9 +24,19 @@ const QUESTION_TOOL_NAMES = [
 ] as const;
 const QUESTION_TOOL_SET = new Set<string>(QUESTION_TOOL_NAMES);
 const QUESTION_MATCHER = `^(${QUESTION_TOOL_NAMES.join("|")})$`;
-const SHELL_TOOL_NAMES = ["exec_command", "write_stdin", "shell", "shell_command", "bash"] as const;
+const BASH_NATIVE_TOOL_NAMES = new Set([
+  "exec_command",
+  "shell",
+  "shell_command",
+  "bash",
+  "local_shell",
+  "Bash",
+]);
+const APPLY_PATCH_NATIVE_TOOL_NAMES = new Set(["apply_patch", "Write", "Edit"]);
+const SPAWN_AGENT_NATIVE_TOOL_NAMES = new Set(["spawn_agent", "Agent"]);
 const SUBAGENT_TOOL_NAMES = [
   "spawn_agent",
+  "Agent",
   "send_input",
   "wait",
   "close_agent",
@@ -35,11 +46,84 @@ const SUBAGENT_TOOL_NAMES = [
   "interrupt_agent",
   "followup_task",
 ] as const;
+const MCP_TOOL_PREFIX = "mcp__";
+const MCP_TOOL_DELIMITER = "__";
+const MAX_CODEX_TOOL_NAME_LENGTH = 128;
+const CODEX_HASH_SUFFIX_LEN = 12;
+
+export interface CodexNativeHookIdentity {
+  canonical: string;
+  matcherInputs: readonly string[];
+  hookless?: true;
+}
+
+export function resolveCodexNativeHookIdentity(name: string): CodexNativeHookIdentity {
+  if (BASH_NATIVE_TOOL_NAMES.has(name)) {
+    return { canonical: "Bash", matcherInputs: ["Bash"] };
+  }
+  if (APPLY_PATCH_NATIVE_TOOL_NAMES.has(name)) {
+    return { canonical: "apply_patch", matcherInputs: ["apply_patch", "Write", "Edit"] };
+  }
+  if (SPAWN_AGENT_NATIVE_TOOL_NAMES.has(name)) {
+    return { canonical: "spawn_agent", matcherInputs: ["spawn_agent", "Agent"] };
+  }
+  if (name === "write_stdin") {
+    return { canonical: "write_stdin", matcherInputs: [], hookless: true };
+  }
+  return { canonical: name, matcherInputs: [name] };
+}
+
+function isCodexBashPermitted(policy: AutomationProviderTools["policy"]): boolean {
+  if (policy.allow) {
+    return allowedNativeToolNames(policy).some(
+      (name) => resolveCodexNativeHookIdentity(name).canonical === "Bash",
+    );
+  }
+  return !deniedNativeToolNames(policy).some(
+    (name) => resolveCodexNativeHookIdentity(name).canonical === "Bash",
+  );
+}
+
+export function validateCodexNativePolicy(policy: AutomationProviderTools["policy"]): void {
+  const deniedNative = deniedNativeToolNames(policy);
+  const deniedSet = new Set(deniedNative);
+  const permittedReferenced = new Set(
+    [...(policy.allow ?? []), ...(policy.add ?? [])]
+      .filter((id) => id.startsWith("native:") && permitsTool(policy, id))
+      .map((id) => id.slice("native:".length)),
+  );
+  for (const denied of deniedNative) {
+    const deniedIdentity = resolveCodexNativeHookIdentity(denied);
+    for (const permitted of permittedReferenced) {
+      const permittedIdentity = resolveCodexNativeHookIdentity(permitted);
+      if (permittedIdentity.canonical === deniedIdentity.canonical) {
+        throw new HarnessError(
+          "harness_unsupported_feature",
+          `Codex cannot enforce different tool policy rules for native:${permitted} and native:${denied} because both share the ${deniedIdentity.canonical} PreToolUse hook identity.`,
+        );
+      }
+    }
+  }
+  const bashPermitted = isCodexBashPermitted(policy);
+  if (deniedSet.has("write_stdin") && bashPermitted) {
+    throw new HarnessError(
+      "harness_unsupported_feature",
+      "Codex cannot deny native:write_stdin while Bash/exec_command remains permitted because write_stdin emits no PreToolUse hook.",
+    );
+  }
+  if (permittedReferenced.has("write_stdin") && !bashPermitted) {
+    throw new HarnessError(
+      "harness_unsupported_feature",
+      "Codex cannot allow native:write_stdin without permitting Bash/exec_command because write_stdin requires unified_exec and emits no PreToolUse hook.",
+    );
+  }
+}
 
 export interface CodexThreadPolicyOptions {
   scoped?: AutomationProviderTools;
   dynamicToolNames?: readonly string[];
   selectedMcp?: readonly ScopedWorkspaceMcpServer[];
+  allMcpServers?: readonly HarnessMcpProxyEndpoint[];
 }
 
 export interface CodexThreadPolicyResult {
@@ -99,30 +183,209 @@ function buildComplementMatcher(allowedNames: ReadonlySet<string>): string {
   return `^(?:${build(root)})$`;
 }
 
-function collectAllowedMcpWireNames(
+function sanitizeCodexToolName(name: string): string {
+  return name.replace(/[^A-Za-z0-9_]/g, "_") || "_";
+}
+
+function ensureMcpPrefix(name: string): string {
+  return name.startsWith(MCP_TOOL_PREFIX) ? name : `${MCP_TOOL_PREFIX}${name}`;
+}
+
+function codexSha1Suffix(rawIdentity: string): string {
+  const digest = new Bun.CryptoHasher("sha1").update(rawIdentity).digest("hex");
+  return `_${digest.slice(0, CODEX_HASH_SUFFIX_LEN)}`;
+}
+
+function appendNamespaceHashSuffix(namespace: string, rawIdentity: string): string {
+  const suffix = codexSha1Suffix(rawIdentity);
+  if (namespace.endsWith(MCP_TOOL_DELIMITER)) {
+    return `${namespace.slice(0, -MCP_TOOL_DELIMITER.length)}${suffix}${MCP_TOOL_DELIMITER}`;
+  }
+  return `${namespace}${suffix}`;
+}
+
+function fitCallablePartsWithHash(
+  namespace: string,
+  toolName: string,
+  rawIdentity: string,
+): [string, string] {
+  const suffix = codexSha1Suffix(rawIdentity);
+  const maxToolLen = Math.max(0, MAX_CODEX_TOOL_NAME_LENGTH - (namespace.length + MCP_TOOL_DELIMITER.length));
+  if (maxToolLen >= suffix.length) {
+    return [namespace, `${toolName.slice(0, maxToolLen - suffix.length)}${suffix}`];
+  }
+  const maxNamespaceLen = Math.max(0, MAX_CODEX_TOOL_NAME_LENGTH - (suffix.length + MCP_TOOL_DELIMITER.length));
+  return [namespace.slice(0, maxNamespaceLen), suffix];
+}
+
+function uniqueCallableParts(
+  namespace: string,
+  toolName: string,
+  rawIdentity: string,
+  usedNames: Set<string>,
+): [string, string] {
+  const direct = `${namespace}${toolName}`;
+  if (direct.length + MCP_TOOL_DELIMITER.length <= MAX_CODEX_TOOL_NAME_LENGTH && !usedNames.has(direct)) {
+    usedNames.add(direct);
+    return [namespace, toolName];
+  }
+  for (let attempt = 0; ; attempt += 1) {
+    const hashInput = attempt === 0 ? rawIdentity : `${rawIdentity}\0${attempt}`;
+    const [nextNs, nextName] = fitCallablePartsWithHash(namespace, toolName, hashInput);
+    const candidate = `${nextNs}${nextName}`;
+    if (!usedNames.has(candidate)) {
+      usedNames.add(candidate);
+      return [nextNs, nextName];
+    }
+  }
+}
+
+export interface CodexMcpToolSpec {
+  server: string;
+  tool: string;
+}
+
+/**
+ * Mirrors upstream Codex `normalize_tools_for_model_with_prefix` and `McpHandler::hook_tool_name_for`.
+ */
+export function normalizeCodexMcpHookNames(tools: readonly CodexMcpToolSpec[]): Map<string, string> {
+  interface Candidate {
+    key: string;
+    callableNamespace: string;
+    callableName: string;
+    rawNamespaceIdentity: string;
+    rawToolIdentity: string;
+  }
+  const seenRaw = new Set<string>();
+  const candidates: Candidate[] = [];
+  for (const { server, tool } of tools) {
+    const rawNamespaceIdentity = `${server}\0${server}\0`;
+    const rawToolIdentity = `${rawNamespaceIdentity}\0${tool}\0${tool}`;
+    if (seenRaw.has(rawToolIdentity)) continue;
+    seenRaw.add(rawToolIdentity);
+    candidates.push({
+      key: `${server}\0${tool}`,
+      callableNamespace: ensureMcpPrefix(sanitizeCodexToolName(server)),
+      callableName: sanitizeCodexToolName(tool),
+      rawNamespaceIdentity,
+      rawToolIdentity,
+    });
+  }
+
+  const namespaceIdentities = new Map<string, Set<string>>();
+  for (const candidate of candidates) {
+    let set = namespaceIdentities.get(candidate.callableNamespace);
+    if (!set) {
+      set = new Set();
+      namespaceIdentities.set(candidate.callableNamespace, set);
+    }
+    set.add(candidate.rawNamespaceIdentity);
+  }
+  for (const candidate of candidates) {
+    if ((namespaceIdentities.get(candidate.callableNamespace)?.size ?? 0) > 1) {
+      candidate.callableNamespace = appendNamespaceHashSuffix(
+        candidate.callableNamespace,
+        candidate.rawNamespaceIdentity,
+      );
+    }
+  }
+
+  const toolIdentities = new Map<string, Set<string>>();
+  for (const candidate of candidates) {
+    const pairKey = `${candidate.callableNamespace}\0${candidate.callableName}`;
+    let set = toolIdentities.get(pairKey);
+    if (!set) {
+      set = new Set();
+      toolIdentities.set(pairKey, set);
+    }
+    set.add(candidate.rawToolIdentity);
+  }
+  for (const candidate of candidates) {
+    const pairKey = `${candidate.callableNamespace}\0${candidate.callableName}`;
+    if ((toolIdentities.get(pairKey)?.size ?? 0) > 1) {
+      candidate.callableName = `${candidate.callableName}${codexSha1Suffix(candidate.rawToolIdentity)}`;
+    }
+  }
+
+  candidates.sort((left, right) => (
+    left.rawToolIdentity < right.rawToolIdentity ? -1 : left.rawToolIdentity > right.rawToolIdentity ? 1 : 0
+  ));
+
+  const usedNames = new Set<string>();
+  const resolved = new Map<string, string>();
+  for (const candidate of candidates) {
+    const [callableNamespace, callableName] = uniqueCallableParts(
+      candidate.callableNamespace,
+      candidate.callableName,
+      candidate.rawToolIdentity,
+      usedNames,
+    );
+    const trimmedNs = callableNamespace.replace(/_+$/, "");
+    const trimmedName = callableName.replace(/^_+/, "");
+    resolved.set(candidate.key, ensureMcpPrefix(`${trimmedNs}${MCP_TOOL_DELIMITER}${trimmedName}`));
+  }
+  return resolved;
+}
+
+function collectSelectedMcpSpecs(
   scoped: AutomationProviderTools,
   selectedMcp: readonly ScopedWorkspaceMcpServer[],
-): string[] {
-  const names: string[] = [];
+): CodexMcpToolSpec[] {
+  const specs: CodexMcpToolSpec[] = [];
   for (const { endpoint, tools } of selectedMcp) {
     const toolList = tools === "*"
       ? (scoped.mcp.find((server) => server.serverId === endpoint.serverId)?.tools ?? [])
       : tools;
-    for (const toolName of toolList) {
-      names.push(`mcp__${endpoint.serverKey}__${toolName}`);
+    for (const tool of toolList) {
+      specs.push({ server: endpoint.serverKey, tool });
     }
   }
-  return names;
+  return specs;
 }
 
-function collectDeniedMcpWireNames(scoped: AutomationProviderTools): string[] {
-  const names: string[] = [];
+function collectAllowedMcpHookNames(
+  scoped: AutomationProviderTools,
+  selectedMcp: readonly ScopedWorkspaceMcpServer[],
+): string[] {
+  return [...normalizeCodexMcpHookNames(collectSelectedMcpSpecs(scoped, selectedMcp)).values()];
+}
+
+function collectDeniedMcpSpecs(scoped: AutomationProviderTools): CodexMcpToolSpec[] {
+  const specs: CodexMcpToolSpec[] = [];
   for (const id of scoped.policy.deny ?? []) {
     if (!id.startsWith("mcp:")) continue;
-    const [, serverKey, toolName] = id.split(":");
-    if (serverKey && toolName) names.push(`mcp__${serverKey}__${toolName}`);
+    const [, server, tool] = id.split(":");
+    if (server && tool) specs.push({ server, tool });
   }
-  return names;
+  return specs;
+}
+
+function collectDeniedMcpHookNames(
+  scoped: AutomationProviderTools,
+  selectedMcp: readonly ScopedWorkspaceMcpServer[],
+  allMcpServers: readonly HarnessMcpProxyEndpoint[],
+): string[] {
+  const deniedSpecs = collectDeniedMcpSpecs(scoped);
+  if (deniedSpecs.length === 0) return [];
+  const allowedSpecs = collectSelectedMcpSpecs(scoped, selectedMcp);
+  const allowedHookNames = new Set(normalizeCodexMcpHookNames(allowedSpecs).values());
+  const allWorkspaceSpecs: CodexMcpToolSpec[] = [];
+  for (const endpoint of allMcpServers) {
+    const tools = scoped.mcp.find((server) => server.serverId === endpoint.serverId)?.tools ?? [];
+    for (const tool of tools) {
+      allWorkspaceSpecs.push({ server: endpoint.serverKey, tool });
+    }
+  }
+  const combinedNormalized = normalizeCodexMcpHookNames([...allWorkspaceSpecs, ...deniedSpecs]);
+  const standaloneNormalized = normalizeCodexMcpHookNames(deniedSpecs);
+  const result = new Set<string>();
+  for (const { server, tool } of deniedSpecs) {
+    const key = `${server}\0${tool}`;
+    for (const hookName of [combinedNormalized.get(key), standaloneNormalized.get(key)]) {
+      if (hookName && !allowedHookNames.has(hookName)) result.add(hookName);
+    }
+  }
+  return [...result];
 }
 
 function readGlobalMcpServerKeys(config: Record<string, unknown>): string[] {
@@ -142,6 +405,7 @@ export async function codexQuestionConfig(
     "features.default_mode_request_user_input": policy === "interactive",
   };
   if (scoped) {
+    validateCodexNativePolicy(scoped.policy);
     if (policy !== "interactive") {
       const requiredNative = new Set(requiredPolicyTools(scoped.policy, "native:"));
       for (const name of QUESTION_TOOL_NAMES) {
@@ -150,7 +414,7 @@ export async function codexQuestionConfig(
         }
       }
     }
-    if (!SHELL_TOOL_NAMES.some((name) => permitsTool(scoped.policy, `native:${name}`))) {
+    if (!isCodexBashPermitted(scoped.policy)) {
       config["features.shell_tool"] = false;
       config["features.unified_exec"] = false;
     }
@@ -175,9 +439,15 @@ export async function codexQuestionConfig(
     }
   }
   const deniedNative = scoped ? deniedNativeToolNames(scoped.policy) : [];
-  const deniedMcp = scoped ? collectDeniedMcpWireNames(scoped) : [];
+  const deniedNativeHookNames = [
+    ...new Set(deniedNative.flatMap((name) => resolveCodexNativeHookIdentity(name).matcherInputs)),
+  ];
+  const hasDeniedMcp = Boolean(scoped?.policy.deny?.some((id) => id.startsWith("mcp:")));
+  const deniedMcp = scoped
+    ? collectDeniedMcpHookNames(scoped, options?.selectedMcp ?? [], options?.allMcpServers ?? [])
+    : [];
   const needsQuestionHook = policy !== "interactive";
-  const needsPolicyHook = !!scoped && (!!scoped.policy.allow || deniedNative.length > 0 || deniedMcp.length > 0);
+  const needsPolicyHook = !!scoped && (!!scoped.policy.allow || deniedNative.length > 0 || hasDeniedMcp);
   if (!needsQuestionHook && !needsPolicyHook) {
     return { config, globalMcpServerKeys: [] };
   }
@@ -199,10 +469,13 @@ export async function codexQuestionConfig(
   const entries: Array<{ matcher: string; command: string }> = [];
   const policyDenyOutput = denyHookJson("Tool outside this automation step policy.");
   if (scoped?.policy.allow) {
+    const allowedNativeHookNames = allowedNativeToolNames(scoped.policy)
+      .filter((name) => policy === "interactive" || !QUESTION_TOOL_SET.has(name))
+      .flatMap((name) => resolveCodexNativeHookIdentity(name).matcherInputs);
     const allowedNames = new Set<string>([
       ...(options?.dynamicToolNames ?? []),
-      ...allowedNativeToolNames(scoped.policy).filter((name) => policy === "interactive" || !QUESTION_TOOL_SET.has(name)),
-      ...collectAllowedMcpWireNames(scoped, options?.selectedMcp ?? []),
+      ...allowedNativeHookNames,
+      ...collectAllowedMcpHookNames(scoped, options?.selectedMcp ?? []),
     ]);
     entries.push({
       matcher: buildComplementMatcher(allowedNames),
@@ -219,11 +492,13 @@ export async function codexQuestionConfig(
       });
     }
     if (needsPolicyHook) {
-      const denied = [...new Set([...deniedNative, ...deniedMcp])];
-      entries.push({
-        matcher: `^(${denied.map(escapeRegex).join("|")})$`,
-        command: `printf '%s\\n' ${shellSingleQuote(policyDenyOutput)}`,
-      });
+      const denied = [...new Set([...deniedNativeHookNames, ...deniedMcp])];
+      if (denied.length > 0) {
+        entries.push({
+          matcher: `^(${denied.map(escapeRegex).join("|")})$`,
+          command: `printf '%s\\n' ${shellSingleQuote(policyDenyOutput)}`,
+        });
+      }
     }
   }
   const source = join("/", "<session-flags>", "config.toml");

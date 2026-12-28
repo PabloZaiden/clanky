@@ -1,13 +1,47 @@
 import { expect, test } from "bun:test";
+import { McpServer, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { mkdir, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { E2EApplication } from "./support/application";
 import { discoverAutomation, runAutomation } from "./support/automations";
+import { pollUntil } from "./support/polling";
 import {
   installExternalCodexProvider,
   installExternalNativeClaudeProvider,
   installExternalNativeOpenCodeProvider,
 } from "./support/provider";
+
+function startToolPolicyMcpServer(toolNames: readonly string[]) {
+  const transports = new Map<string, WebStandardStreamableHTTPServerTransport>();
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname !== "/mcp") return new Response("Not Found", { status: 404 });
+      const existingId = request.headers.get("mcp-session-id");
+      const existing = existingId ? transports.get(existingId) : undefined;
+      if (existing) return existing.handleRequest(request);
+      const transport = new WebStandardStreamableHTTPServerTransport({
+        sessionIdGenerator: () => crypto.randomUUID(),
+        onsessioninitialized: (sessionId) => { transports.set(sessionId, transport); },
+        onsessionclosed: (sessionId) => { transports.delete(sessionId); },
+      });
+      const mcp = new McpServer({ name: "policy-fixture-mcp", version: "1.0.0" });
+      for (const name of toolNames) {
+        mcp.registerTool(name, { description: `Fixture MCP tool ${name}` }, async () => ({
+          content: [{ type: "text", text: `ok:${name}` }],
+        }));
+      }
+      await mcp.connect(transport);
+      return transport.handleRequest(request);
+    },
+  });
+  return {
+    url: `http://127.0.0.1:${String(server.port)}/mcp`,
+    stop: () => server.stop(true),
+  };
+}
 
 async function openWorkspace(
   app: E2EApplication,
@@ -269,6 +303,146 @@ test("automation tool policies are enforced consistently across Claude, OpenCode
       expect(failed.steps[0]?.error, adapter).toContain("Verify the workspace MCP server");
     }));
   } finally {
+    await app.cleanup();
+  }
+});
+
+test("Codex canonicalizes MCP/native hook names, disables excluded global MCP servers, and OpenCode separates MCP from native and keeps child filters", async () => {
+  const app = await E2EApplication.create();
+  const codexMcp = startToolPolicyMcpServer(["read-row", "write.row"]);
+  const openCodeMcp = startToolPolicyMcpServer(["read", "write"]);
+  try {
+    await Promise.all([
+      installExternalCodexProvider(app.providerBinDirectory),
+      installExternalNativeOpenCodeProvider(app.providerBinDirectory),
+    ]);
+    await app.start();
+    const output = {
+      type: "object", required: ["names", "value"],
+      properties: { names: { type: "array", items: { type: "string" } }, value: { type: "string" } },
+    };
+
+    const codexWorkspace = await openWorkspace(app, {
+      adapter: "codex", provider: "codex", name: "Codex Edge Policy", folder: "codex-edge-policy", started: true,
+    });
+    await Bun.write(join(codexWorkspace.directory, ".codex-global-mcp.json"), JSON.stringify(["my-db"]));
+    const { data: { server: codexServer } } = await app.json<{ server: { id: string } }>(
+      `/api/workspaces/${codexWorkspace.id}/mcp-servers`,
+      { method: "POST", body: JSON.stringify({ name: "my-db", url: codexMcp.url, authMode: "none" }) },
+      201,
+    );
+    await app.json(`/api/workspaces/${codexWorkspace.id}/mcp-servers/${codexServer.id}/verify`, { method: "POST" });
+    const codexModel = await workspaceModel(app, codexWorkspace.id);
+    const codexAutomation = await discoverAutomation(app, codexWorkspace.id, "codex-edges", async () => {
+      const folder = join(codexWorkspace.root, "codex-edges");
+      await mkdir(folder);
+      await Bun.write(join(folder, "automation.json"), JSON.stringify({
+        id: "codex-edges", name: "Codex Edges", model: codexModel,
+        steps: [
+          {
+            id: "allow-shell-and-patch", output, prompt: "Report tools [tool-inventory]",
+            tools: { allow: ["native:exec_command", "native:apply_patch"] },
+          },
+          {
+            id: "allow-mcp-canonical", output, prompt: "Report tools [tool-inventory]",
+            tools: { allow: ["mcp:my-db:read-row"] },
+          },
+          {
+            id: "deny-all-mcp-server", output,
+            prompt: "Report tools [tool-inventory] [probe-disabled-mcp:my-db]",
+            tools: { deny: ["mcp:my-db:read-row", "mcp:my-db:write.row"] },
+          },
+        ],
+      }));
+    });
+    const codexRun = await runAutomation(app, `/api/automations/${codexAutomation.id}/run`);
+    const codexOutputs = new Map(codexRun.steps.map(step => [step.key, step.output as { names: string[]; value: string }]));
+    expect(codexOutputs.get("allow-shell-and-patch")?.names).toEqual(["apply_patch", "exec_command", "return_result"]);
+    expect(codexOutputs.get("allow-mcp-canonical")?.names).toEqual(["mcp__my_db__read_row", "return_result"]);
+    expect(codexOutputs.get("deny-all-mcp-server")?.value).toBe("disabled");
+    expect(codexOutputs.get("deny-all-mcp-server")?.names).not.toContain("mcp__my_db__read_row");
+
+    for (const [id, tools, expectedError] of [
+      ["conflict-shell", { allow: ["native:exec_command"], deny: ["native:shell"] }, "share the Bash PreToolUse hook identity"],
+      ["conflict-patch", { allow: ["native:apply_patch"], deny: ["native:Write"] }, "share the apply_patch PreToolUse hook identity"],
+      ["deny-write-stdin", { deny: ["native:write_stdin"] }, "write_stdin emits no PreToolUse hook"],
+    ] as const) {
+      const invalid = await discoverAutomation(app, codexWorkspace.id, id, async () => {
+        const folder = join(codexWorkspace.root, id);
+        await mkdir(folder);
+        await Bun.write(join(folder, "automation.json"), JSON.stringify({
+          id, name: id, model: codexModel, prompt: "Report tools [tool-inventory]", tools,
+        }));
+      });
+      const failed = await runAutomation(app, `/api/automations/${invalid.id}/run`, {}, "failed");
+      expect(failed.steps[0]?.error, id).toContain(expectedError);
+    }
+
+    const openCodeWorkspace = await openWorkspace(app, {
+      adapter: "opencode2", provider: "opencode", name: "OpenCode Edge Policy", folder: "opencode-edge-policy", started: true,
+    });
+    const { data: { server: openCodeServer } } = await app.json<{ server: { id: string } }>(
+      `/api/workspaces/${openCodeWorkspace.id}/mcp-servers`,
+      { method: "POST", body: JSON.stringify({ name: "db", url: openCodeMcp.url, authMode: "none" }) },
+      201,
+    );
+    await app.json(`/api/workspaces/${openCodeWorkspace.id}/mcp-servers/${openCodeServer.id}/verify`, { method: "POST" });
+    const openCodeModel = await workspaceModel(app, openCodeWorkspace.id);
+    const childReportPath = join(openCodeWorkspace.directory, "post-root-child-tools.json");
+
+    const openCodeAutomation = await discoverAutomation(app, openCodeWorkspace.id, "opencode-edges", async () => {
+      const folder = join(openCodeWorkspace.root, "opencode-edges");
+      await mkdir(folder);
+      await Bun.write(join(folder, "automation.json"), JSON.stringify({
+        id: "opencode-edges", name: "OpenCode Edges", model: openCodeModel,
+        steps: [
+          {
+            id: "allow-mcp-only", output, prompt: "Report tools [tool-inventory]",
+            tools: { allow: ["mcp:db:read"] },
+          },
+          {
+            id: "deny-mcp-read", output, prompt: "Report tools [tool-inventory]",
+            tools: { deny: ["mcp:db:read"] },
+          },
+          {
+            id: "child-filter", output,
+            prompt: `Report tools [tool-inventory] [child-after-root:${childReportPath}]`,
+            tools: { allow: ["native:read"] },
+          },
+        ],
+      }));
+    });
+    const openCodeRun = await runAutomation(app, `/api/automations/${openCodeAutomation.id}/run`);
+    const openCodeOutputs = new Map(openCodeRun.steps.map(step => [step.key, step.output as { names: string[]; value: string }]));
+    expect(openCodeOutputs.get("allow-mcp-only")?.names).toEqual(["db_read", "return_result"]);
+    expect(openCodeOutputs.get("deny-mcp-read")?.names).toContain("db_write");
+    expect(openCodeOutputs.get("deny-mcp-read")?.names).not.toContain("db_read");
+    expect(openCodeOutputs.get("child-filter")?.names).toEqual(["read", "return_result"]);
+    const postRootChildTools = await pollUntil(
+      async () => {
+        const file = Bun.file(childReportPath);
+        if (!(await file.exists())) return undefined;
+        return JSON.parse(await file.text()) as string[];
+      },
+      (value): value is string[] => value !== undefined,
+      { description: "post-root OpenCode child context filter report" },
+    );
+    expect(postRootChildTools).toEqual(["read"]);
+
+    const spoofNative = await discoverAutomation(app, openCodeWorkspace.id, "spoof-native-mcp", async () => {
+      const folder = join(openCodeWorkspace.root, "spoof-native-mcp");
+      await mkdir(folder);
+      await Bun.write(join(folder, "automation.json"), JSON.stringify({
+        id: "spoof-native-mcp", name: "Spoof Native MCP", model: openCodeModel,
+        prompt: "Report tools [tool-inventory]",
+        tools: { allow: ["native:db_read"], deny: ["mcp:db:read"] },
+      }));
+    });
+    const spoofFailed = await runAutomation(app, `/api/automations/${spoofNative.id}/run`, {}, "failed");
+    expect(spoofFailed.steps[0]?.error).toContain("OpenCode did not offer native:db_read.");
+  } finally {
+    codexMcp.stop();
+    openCodeMcp.stop();
     await app.cleanup();
   }
 });

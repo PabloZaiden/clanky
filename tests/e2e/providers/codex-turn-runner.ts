@@ -15,16 +15,34 @@ import { LIST_SECRETS_TOOL, formatListedSecrets, isListSecretsRequest } from "./
 
 const TOOL_NAME = "clanky_list_workspaces";
 
+function codexFixtureMatcherInputs(toolName: string): readonly string[] {
+  if (
+    toolName === "exec_command"
+    || toolName === "shell"
+    || toolName === "shell_command"
+    || toolName === "bash"
+    || toolName === "local_shell"
+    || toolName === "Bash"
+  ) {
+    return ["Bash"];
+  }
+  if (toolName === "apply_patch") return ["apply_patch", "Write", "Edit"];
+  if (toolName === "spawn_agent") return ["spawn_agent", "Agent"];
+  return [toolName];
+}
+
 function runCodexPreToolUseHook(thread: ActiveTurn["thread"], toolName: string): { denied: boolean; reason?: string } {
   const hooks = isRecord(thread.config?.["hooks"]) ? thread.config["hooks"] : undefined;
   const groups = Array.isArray(hooks?.["PreToolUse"]) ? hooks["PreToolUse"] : [];
+  const matcherInputs = codexFixtureMatcherInputs(toolName);
   for (const group of groups) {
     if (!isRecord(group) || typeof group["matcher"] !== "string" || !Array.isArray(group["hooks"])) continue;
-    if (!new RegExp(group["matcher"]).test(toolName)) continue;
+    const matcher = new RegExp(group["matcher"]);
+    if (!matcherInputs.some((input) => matcher.test(input))) continue;
     for (const handler of group["hooks"]) {
       if (!isRecord(handler) || typeof handler["command"] !== "string") continue;
       const run = Bun.spawnSync(["sh", "-c", handler["command"]], {
-        stdin: Buffer.from(JSON.stringify({ tool_name: toolName })),
+        stdin: Buffer.from(JSON.stringify({ tool_name: matcherInputs[0] })),
       });
       const stdout = run.stdout.toString().trim();
       if (!stdout) continue;
@@ -288,15 +306,39 @@ export async function runCodexTurn(
       ...(config["tools.update_plan.enabled"] === false ? [] : ["update_plan"]),
       "apply_patch",
     ];
-    const names = [...dynamicNames, ...enabledBuiltins]
+    const mcpHookNames: string[] = [];
+    const disabledMcpKeys = new Set<string>();
+    const rawMcpServers = isRecord(config["mcp_servers"]) ? config["mcp_servers"] : undefined;
+    if (rawMcpServers) {
+      for (const [serverKey, entry] of Object.entries(rawMcpServers)) {
+        if (!isRecord(entry)) continue;
+        if (entry["enabled"] === false) {
+          disabledMcpKeys.add(serverKey);
+          continue;
+        }
+        if (Array.isArray(entry["enabled_tools"])) {
+          const ns = serverKey.replace(/[^A-Za-z0-9_]/g, "_") || "_";
+          const prefixedNs = ns.startsWith("mcp__") ? ns : `mcp__${ns}`;
+          for (const tool of entry["enabled_tools"]) {
+            if (typeof tool !== "string") continue;
+            const sanitizedTool = tool.replace(/[^A-Za-z0-9_]/g, "_") || "_";
+            mcpHookNames.push(`${prefixedNs.replace(/_+$/, "")}__${sanitizedTool.replace(/^_+/, "")}`);
+          }
+        }
+      }
+    }
+    const names = [...dynamicNames, ...enabledBuiltins, ...mcpHookNames]
       .filter((name) => !runCodexPreToolUseHook(thread, name).denied)
       .sort();
     const probe = /\[probe-native:([^\]\r\n]+)\]/.exec(prompt)?.[1];
+    const probeDisabledMcp = /\[probe-disabled-mcp:([^\]\r\n]+)\]/.exec(prompt)?.[1];
     let value: unknown = "none";
     if (names.includes("custom_quote")) {
       const response = await runDynamicTool(active, rpc, "custom_quote", { tickets: 3 });
       const parsed = JSON.parse(response.text) as { result?: unknown; code?: string };
       value = parsed.result ?? parsed.code ?? "none";
+    } else if (probeDisabledMcp) {
+      value = disabledMcpKeys.has(probeDisabledMcp) ? "disabled" : "enabled";
     } else if (probe) {
       value = runCodexPreToolUseHook(thread, probe).denied ? "denied" : "allowed";
     }

@@ -226,12 +226,19 @@ export class CodexSessionService {
     const { config: base, globalMcpServerKeys } = await codexQuestionConfig(
       this.dependencies.runtime,
       questionPolicy,
-      { scoped, dynamicToolNames, selectedMcp },
+      { scoped, dynamicToolNames, selectedMcp, allMcpServers: mcpServers },
     );
     const selectedKeys = new Set(selectedMcp.map((entry) => entry.endpoint.serverKey));
+    const excludedWorkspaceKeys = new Set(
+      mcpServers
+        .map((endpoint) => endpoint.serverKey)
+        .filter((key) => !selectedKeys.has(key)),
+    );
     const disabledGlobal = scoped?.policy.allow
       ? globalMcpServerKeys.filter((key) => !selectedKeys.has(key))
-      : [];
+      : scoped
+        ? globalMcpServerKeys.filter((key) => excludedWorkspaceKeys.has(key))
+        : [];
     if (selectedMcp.length === 0 && disabledGlobal.length === 0) {
       return base;
     }

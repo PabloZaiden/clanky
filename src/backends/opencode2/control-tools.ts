@@ -18,12 +18,12 @@ import { listSecretsToolDefinition, SecretCoordinator, secretToolDefinition } fr
 import { LIST_SECRETS_TOOL_NAME, SECRET_TOOL_NAME } from "@/shared/harness-secrets";
 import { resolveStdioCommandWithCwd, type HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 import type { AutomationProviderTools } from "@/contracts/schemas/automation";
+import { permitsTool } from "@/shared/automation-workflow";
 import {
   allowedNativeToolNames,
   deniedNativeToolNames,
   permitsSecretTool,
   requiredPolicyTools,
-  selectWorkspaceMcpServers,
   validateWorkspaceMcpReferences,
 } from "../provider-tool-policy";
 
@@ -44,7 +44,10 @@ const ConfigSchema = z.object({
 interface OpenCodeToolFilter {
   mode: "allow" | "deny";
   nativeNames: string[];
-  mcpWireNames: string[];
+  allowedMcpWireNames: string[];
+  deniedMcpWireNames: string[];
+  knownMcpWireNames: string[];
+  mcpServerPrefixes: string[];
   requiredNative: string[];
   requiredMcp: Array<{ id: string; candidates: string[] }>;
   denyQuestion: boolean;
@@ -60,16 +63,21 @@ interface ControlConversation {
   generation: number;
 }
 
+function sanitizeOpenCodeIdentifier(value: string): string {
+  return value.replace(/[^a-zA-Z0-9_-]/g, "_") || "_";
+}
+
 function mcpWireCandidates(serverKey: string, toolName: string): string[] {
   const raw = `${serverKey}_${toolName}`;
-  const sanitized = raw.replace(/[^a-zA-Z0-9_-]/g, "_") || "_";
+  const sanitized = sanitizeOpenCodeIdentifier(raw);
   return sanitized === raw ? [raw] : [raw, sanitized];
 }
 
-function buildOpenCodeToolFilter(
+export function buildOpenCodeToolFilter(
   binding: HarnessConversationBinding,
   scoped: AutomationProviderTools,
   mcpServers: readonly HarnessMcpProxyEndpoint[],
+  extraMcpServerKeys: readonly string[] = [],
 ): OpenCodeToolFilter {
   const { policy } = scoped;
   const denyQuestion = binding.questionPolicy !== "interactive";
@@ -78,37 +86,79 @@ function buildOpenCodeToolFilter(
     const [, serverKey, toolName] = id.split(":");
     return { id, candidates: mcpWireCandidates(serverKey!, toolName!) };
   });
+
+  const mcpServerPrefixes = new Set<string>();
+  for (const serverKey of [...mcpServers.map((endpoint) => endpoint.serverKey), ...extraMcpServerKeys]) {
+    mcpServerPrefixes.add(`${serverKey}_`);
+    mcpServerPrefixes.add(`${sanitizeOpenCodeIdentifier(serverKey)}_`);
+  }
+
+  const wireToCanonical = new Map<string, Set<string>>();
+  const recordMcpTool = (serverKey: string, toolName: string) => {
+    const canonicalId = `mcp:${serverKey}:${toolName}`;
+    for (const candidate of mcpWireCandidates(serverKey, toolName)) {
+      let ids = wireToCanonical.get(candidate);
+      if (!ids) {
+        ids = new Set();
+        wireToCanonical.set(candidate, ids);
+      }
+      ids.add(canonicalId);
+    }
+  };
+  for (const endpoint of mcpServers) {
+    const tools = scoped.mcp.find((server) => server.serverId === endpoint.serverId)?.tools ?? [];
+    for (const toolName of tools) {
+      recordMcpTool(endpoint.serverKey, toolName);
+    }
+  }
+  for (const id of [...(policy.allow ?? []), ...(policy.add ?? []), ...(policy.deny ?? [])]) {
+    if (!id.startsWith("mcp:")) continue;
+    const [, serverKey, toolName] = id.split(":");
+    if (serverKey && toolName) recordMcpTool(serverKey, toolName);
+  }
+
+  const allowedMcpWireNames: string[] = [];
+  const deniedMcpWireNames: string[] = [];
+  for (const [wireName, canonicalIds] of wireToCanonical) {
+    let permittedCount = 0;
+    for (const id of canonicalIds) {
+      if (permitsTool(policy, id)) permittedCount += 1;
+    }
+    if (permittedCount > 0 && permittedCount < canonicalIds.size) {
+      throw new HarnessError(
+        "harness_unsupported_feature",
+        `OpenCode cannot enforce different tool policy rules for ${[...canonicalIds].join(" and ")} because they share the MCP wire tool name ${wireName}.`,
+      );
+    }
+    if (permittedCount === canonicalIds.size) {
+      allowedMcpWireNames.push(wireName);
+    } else {
+      deniedMcpWireNames.push(wireName);
+    }
+  }
+
+  const knownMcpWireNames = [...wireToCanonical.keys()];
   if (policy.allow) {
     const nativeNames = allowedNativeToolNames(policy).filter((name) => !denyQuestion || name !== "question");
-    const mcpWireNames = new Set<string>();
-    for (const { endpoint, tools } of selectWorkspaceMcpServers(mcpServers, scoped)) {
-      const names = tools === "*"
-        ? (scoped.mcp.find((server) => server.serverId === endpoint.serverId)?.tools ?? [])
-        : tools;
-      for (const toolName of names) {
-        for (const candidate of mcpWireCandidates(endpoint.serverKey, toolName)) mcpWireNames.add(candidate);
-      }
-    }
     return {
       mode: "allow",
       nativeNames,
-      mcpWireNames: [...mcpWireNames],
+      allowedMcpWireNames,
+      deniedMcpWireNames,
+      knownMcpWireNames,
+      mcpServerPrefixes: [...mcpServerPrefixes],
       requiredNative,
       requiredMcp,
       denyQuestion,
     };
   }
-  const mcpWireNames = new Set<string>();
-  for (const id of policy.deny ?? []) {
-    if (!id.startsWith("mcp:")) continue;
-    const [, serverKey, toolName] = id.split(":");
-    if (!serverKey || !toolName) continue;
-    for (const candidate of mcpWireCandidates(serverKey, toolName)) mcpWireNames.add(candidate);
-  }
   return {
     mode: "deny",
     nativeNames: deniedNativeToolNames(policy),
-    mcpWireNames: [...mcpWireNames],
+    allowedMcpWireNames,
+    deniedMcpWireNames,
+    knownMcpWireNames,
+    mcpServerPrefixes: [...mcpServerPrefixes],
     requiredNative,
     requiredMcp,
     denyQuestion,
@@ -118,6 +168,7 @@ function buildOpenCodeToolFilter(
 export class OpenCodeControlTools {
   private readonly conversations = new Map<string, ControlConversation>();
   private readonly pending = new Set<Promise<Response>>();
+  private extraMcpServerKeys: string[] = [];
   private server?: Bun.Server<undefined>;
   private toolService?: ClankyControlToolService;
   private pluginDirectory?: string;
@@ -178,6 +229,7 @@ export class OpenCodeControlTools {
       const existingMcp = (config["mcp"] && typeof config["mcp"] === "object" && !Array.isArray(config["mcp"]))
         ? (config["mcp"] as Record<string, unknown>)
         : {};
+      this.extraMcpServerKeys = Object.keys(existingMcp);
       const workspaceMcpEntries = Object.fromEntries(
         this.mcpServers.map((endpoint) => {
           if (endpoint.transport === "stdio") {
@@ -267,7 +319,9 @@ export class OpenCodeControlTools {
         ...(inventory?.tools ?? []),
         ...secretTools,
       ];
-      const filter = scoped ? buildOpenCodeToolFilter(binding, scoped, this.mcpServers) : undefined;
+      const filter = scoped
+        ? buildOpenCodeToolFilter(binding, scoped, this.mcpServers, this.extraMcpServerKeys)
+        : undefined;
       this.conversations.set(binding.nativeId, {
         binding, definitions, childDefinitions: secretTools, filter, interrupting: false, generation: 0,
       });
@@ -457,7 +511,7 @@ export class OpenCodeControlTools {
     if (path === "/context") {
       return Response.json({
         tools: active ? permittedTools : [],
-        filter: active && conversation?.filter
+        filter: conversation?.filter
           ? (isChild
             ? { ...conversation.filter, requiredNative: [], requiredMcp: [] }
             : conversation.filter)
