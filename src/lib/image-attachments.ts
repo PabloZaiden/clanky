@@ -88,6 +88,40 @@ export function revokeComposerAttachments(attachments: ComposerAttachment[]): vo
   });
 }
 
+export function stripComposerAttachmentPreviewUrls(
+  attachments: readonly ComposerAttachment[],
+): ComposerAttachment[] {
+  return attachments.map((attachment) => {
+    if (isRestoredComposerAttachment(attachment)) {
+      const { previewUrl: _removed, ...rest } = attachment;
+      return rest;
+    }
+    const { previewUrl: _removed, ...rest } = attachment;
+    return rest;
+  });
+}
+
+export function hydrateComposerAttachments(
+  attachments: readonly ComposerAttachment[],
+): ComposerAttachment[] {
+  const restored = attachments.filter(isRestoredComposerAttachment);
+  const hydratedRestored = createRestoredComposerAttachments(
+    restored.map((item) => item.existingAttachment),
+  );
+  let restoredIndex = 0;
+  return attachments.map((attachment) => {
+    if (isRestoredComposerAttachment(attachment)) {
+      const next = hydratedRestored[restoredIndex++]!;
+      return { ...next, id: attachment.id };
+    }
+    const kind = getMessageAttachmentKind(attachment);
+    return {
+      ...attachment,
+      ...(kind === "image" ? { previewUrl: URL.createObjectURL(attachment.file) } : {}),
+    };
+  });
+}
+
 function createInlineImagePreviewUrl(data: string, mimeType: string): string | undefined {
   try {
     const binary = atob(data);

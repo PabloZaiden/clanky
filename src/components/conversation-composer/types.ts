@@ -27,6 +27,13 @@ export interface ConversationComposerStatus {
   onCancel?: () => void;
 }
 
+export interface ConversationComposerPendingSubmission {
+  readonly status: "submitting" | "failed";
+  readonly message: string;
+  readonly attachments: readonly ComposerAttachment[];
+  readonly error: string | null;
+}
+
 export interface ConversationComposerVoice extends UseVoiceRecorderResult {
   available: boolean;
   registerDraft: (appendTranscript: (text: string) => void) => () => void;
@@ -43,6 +50,9 @@ export interface ConversationComposerProps {
   externallyBusy?: boolean;
   disabled?: boolean;
   status?: ConversationComposerStatus;
+  pendingSubmission?: ConversationComposerPendingSubmission | null;
+  completedSubmissionId?: number;
+  onDraftChange?: () => void;
   attachmentPreviewChatId?: string;
   questionAnswerInputFocused?: boolean;
   voice: ConversationComposerVoice;
