@@ -157,16 +157,41 @@ export class CopilotEventTranslator {
   }
 
   private translateFailure(event: Extract<SessionEvent, { type: "session.error" }>, principal: boolean): HarnessEventPayload {
-    const { errorType, errorCode } = event.data;
+    const { errorType, errorCode, statusCode, retryAfterSeconds } = event.data;
+    if (errorType === "authentication" || errorCode === "no_account" || statusCode === 401) {
+      if (principal) this.principalPromptActive = false;
+      return {
+        type: "error",
+        code: "harness_authentication_required",
+        message: event.data.message,
+        details: {
+          provider: "copilot",
+          adapter: "copilot",
+          errorType,
+          ...(errorCode ? { errorCode } : {}),
+          ...(statusCode !== undefined ? { statusCode } : {}),
+        },
+      };
+    }
     const kind: ProviderLimit["kind"] | undefined = errorCode === "billing_not_configured" ? "billing"
       : errorType === "quota" || errorCode === "quota_exceeded" || errorCode === "session_quota_exceeded"
-        || errorCode === "user_weekly_rate_limited" ? "quota"
+        || errorCode === "user_weekly_rate_limited" || errorCode === "ai_credit_soft_cap_exhausted" ? "quota"
         : errorType === "rate_limit" ? "rate_limit" : undefined;
-    const classified = providerFailure(kind ? { kind, ...(kind === "quota" ? { retryAt: this.quotaRetryAt } : {}) } : undefined);
+    const retryAt = kind === "quota" || kind === "rate_limit"
+      ? (kind === "quota" ? this.quotaRetryAt : undefined)
+        ?? providerRetryAt(retryAfterSeconds !== undefined && retryAfterSeconds >= 0
+          ? Date.now() + retryAfterSeconds * 1000 : undefined)
+      : undefined;
+    const classified = providerFailure(kind ? { kind, ...(retryAt ? { retryAt } : {}) } : undefined);
     const failure = {
       code: classified.code,
       message: event.data.message,
-      details: { ...classified.details, errorType, ...(errorCode ? { errorCode } : {}) },
+      details: {
+        ...classified.details,
+        errorType,
+        ...(errorCode ? { errorCode } : {}),
+        ...(statusCode !== undefined ? { statusCode } : {}),
+      },
     };
     if (!principal || event.data.errorType !== "query") {
       if (principal) this.principalPromptActive = false;

@@ -23,7 +23,11 @@ function pinPresentation(node: SidebarNode) {
   if (!node.pinnable || node.onActivate) return;
   const pinIcon = <NameMark name={node.title} />;
   switch (node.route?.view) {
-    case "chat": return { pinIcon, pinGroup: "Chats", pinGroupIcon: <ChatIcon /> };
+    case "chat": return {
+      pinIcon: <span className="contents" data-clanky-chat-selection={node.route["chatId"]}>{pinIcon}</span>,
+      pinGroup: "Chats",
+      pinGroupIcon: <ChatIcon />,
+    };
     case "automation": return { pinIcon, pinGroup: "Automations", pinGroupIcon: <AutomationIcon /> };
     case "terminal": return { pinIcon, pinGroup: "Terminals", pinGroupIcon: <TerminalIcon /> };
     case "execution-host": return { pinIcon, pinGroup: "Workers", pinGroupIcon: <ServerIcon />, badgeAppearance: "text" as const };
