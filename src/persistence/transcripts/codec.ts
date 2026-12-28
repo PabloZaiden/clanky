@@ -75,6 +75,13 @@ export function isPersistedMessage(value: unknown): value is PersistedMessage {
         && value["attachments"].every(isMessageAttachment)
       )
     )
+    && (
+      value["submissionIds"] === undefined
+      || (
+        Array.isArray(value["submissionIds"])
+        && value["submissionIds"].every(isString)
+      )
+    )
   );
 }
 

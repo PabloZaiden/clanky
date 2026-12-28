@@ -542,7 +542,7 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
     const persistentChat = (await application.json<Chat>(`/api/chats/${persistentChatId}`)).data;
     expect(persistentChat.config.liveVoiceGlobal).toBe(true);
     expect(persistentChat.config.workspaceId).toBe(workspace.id);
-    expect(persistentChat.config.name).toBe("Live Voice");
+    expect(persistentChat.config.name).toBe("Voice project - 2");
 
     // Persistent Live Voice chat is visible in normal chat listings, but excluded when excludeLiveVoiceGlobal=true.
     const allCompactChats = (await application.json<{ items: Array<{ id: string }> }>("/api/chats?view=compact")).data;
@@ -577,6 +577,12 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
         && snapshot.transcript.messages.some((message) => message.role === "assistant"),
       { description: "persistent global Live Voice turn persisted", timeoutMs: LIFECYCLE_TIMEOUT_MS },
     );
+    const namedPersistentChat = await pollUntil(
+      async () => (await application.json<Chat>(`/api/chats/${persistentChatId}`)).data,
+      (chat) => chat.config.name !== persistentChat.config.name && chat.config.name.length > 0,
+      { description: "persistent global Live Voice chat auto-named", timeoutMs: LIFECYCLE_TIMEOUT_MS },
+    );
+    expect(namedPersistentChat.config.name).not.toBe("Voice project - 2");
     await application.json(`/api/voice/live/${globalClientSession.call.id}/close`, {
       method: "POST",
       body: JSON.stringify({ clientId }),

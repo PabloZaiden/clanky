@@ -6,7 +6,7 @@ import { z } from "zod";
 import { HarnessDiagnosticSchema } from "./harness-diagnostics";
 import { ExecutionHostBindingSchema } from "./execution-host";
 import { HARNESS_ADAPTER_IDS } from "@/shared/harness-events";
-import { MAX_NATIVE_ACTIVITIES } from "@/shared/harness-control";
+import { MAX_ACCEPTED_SUBMISSION_IDS, MAX_NATIVE_ACTIVITIES } from "@/shared/harness-control";
 import { MAX_QUESTION_ANSWER_LENGTH } from "@/shared/harness-questions";
 import { getMessageAttachmentKind, MESSAGE_ATTACHMENT_LIMIT } from "@/shared/message-attachments";
 import { MessageAttachmentsSchema } from "./conversation";
@@ -154,6 +154,7 @@ export const HarnessConversationStateSchema = z.object({
       content: z.string(),
       attachments: MessageAttachmentsSchema.optional(),
       timestamp: z.string().min(1),
+      submissionIds: z.array(z.string().min(1)).optional(),
     }),
     requeueOnLimit: z.array(z.object({
       id: z.string().min(1),
@@ -161,6 +162,7 @@ export const HarnessConversationStateSchema = z.object({
       attachments: MessageAttachmentsSchema.optional(),
       createdAt: z.string().min(1),
       clientId: z.string().min(1).optional(),
+      submissionId: z.string().min(1).optional(),
     })).optional(),
     restoreStatusOnLimit: z.literal("done").optional(),
     restoreCompletedAtOnLimit: z.string().min(1).optional(),
@@ -217,6 +219,7 @@ export const HarnessConversationStateSchema = z.object({
       z.object({ status: z.literal("unknown"), inputId: z.string() }),
     ]),
   })).max(1000).optional(),
+  acceptedSubmissionIds: z.array(z.string().min(1)).max(MAX_ACCEPTED_SUBMISSION_IDS).optional(),
   integrity: z.literal("invalid").optional(),
   questions: z.array(z.object({
     requestId: z.string().min(1).max(500), conversation: HarnessConversationBindingSchema,

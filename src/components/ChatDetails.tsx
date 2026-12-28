@@ -256,6 +256,7 @@ export function ChatDetails({
   const composerProps = useChatComposerAdapter({
     chat,
     chatId,
+    transcriptMessages: transcript.messages,
     isEmbedded,
     isActive,
     isExternallyBusy,

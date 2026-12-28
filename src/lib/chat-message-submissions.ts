@@ -1,8 +1,11 @@
-import type {
-  Chat,
-  ComposerAttachment,
-  MessageAttachment,
-  ModelConfig,
+import {
+  hasAcceptedChatSubmission,
+  type Chat,
+  type ChatSnapshot,
+  type ComposerAttachment,
+  type MessageAttachment,
+  type ModelConfig,
+  type PersistedMessage,
 } from "@/shared";
 import {
   getClientSession,
@@ -14,18 +17,28 @@ import type { ConversationComposerPendingSubmission } from "../components/conver
 import type { ChatSendMessageHandler } from "../components/chat-details/types";
 import { apiRequest } from "./api-client";
 import { getClankyClientId } from "./clanky-client-id";
-import { clearStoredConversationComposerDraft } from "./conversation-composer-drafts";
+import {
+  clearStoredConversationComposerDraft,
+  clearStoredConversationComposerDraftIfPendingSubmission,
+  getStoredConversationComposerDraft,
+  saveStoredConversationComposerDraft,
+} from "./conversation-composer-drafts";
 import {
   stripComposerAttachmentPreviewUrls,
   uploadComposerAttachments,
   type AttachmentUploadProgress,
 } from "./image-attachments";
-import { isAbortError } from "./request-lifecycle";
+import {
+  isAbortError,
+  isTransientTransportError,
+  SNAPSHOT_REQUEST_TIMEOUT_MS,
+} from "./request-lifecycle";
 
 export interface ChatMessageSubmissionSnapshot {
   readonly pendingSubmission: ConversationComposerPendingSubmission | null;
   readonly uploadProgress: AttachmentUploadProgress | null;
   readonly completedSubmissionId: number;
+  readonly acceptedSubmissionId: string | null;
 }
 
 export interface MountedChatComposerCallbacks {
@@ -40,6 +53,7 @@ export interface StartChatMessageSubmissionOptions {
   message: string | null;
   model: ModelConfig | null;
   attachments: readonly ComposerAttachment[];
+  submissionId?: string;
   isActive: boolean;
   sendMessage?: ChatSendMessageHandler;
   onUnmountedChatSnapshot?: (chat: Chat) => void;
@@ -56,15 +70,19 @@ interface ActiveOrFailedSubmission {
   status: "submitting" | "failed";
   message: string;
   attachments: ComposerAttachment[];
+  submissionId: string | null;
   uploadProgress: AttachmentUploadProgress | null;
   error: string | null;
   controller: AbortController | null;
+  reconciled?: boolean;
+  wakeReconcile?: () => void;
 }
 
 interface ChatSubmissionRecord {
   chatId: string;
   entry: ActiveOrFailedSubmission | null;
   completedSubmissionId: number;
+  acceptedSubmissionId: string | null;
   version: number;
   pendingDeletions: number;
   snapshot: ChatMessageSubmissionSnapshot;
@@ -76,7 +94,13 @@ const EMPTY_SNAPSHOT: ChatMessageSubmissionSnapshot = {
   pendingSubmission: null,
   uploadProgress: null,
   completedSubmissionId: 0,
+  acceptedSubmissionId: null,
 };
+
+const RECONCILE_TRANSIENT_BACKOFF_MS = [350, 800] as const;
+const RECONCILE_CONFIRM_DELAY_MS = 250;
+const RECONCILE_STARTING_POLL_MS = 500;
+const RECONCILE_STARTING_MAX_MS = 120_000;
 
 const records = new Map<string, ChatSubmissionRecord>();
 let lastObservedScope = "";
@@ -103,10 +127,12 @@ function createSnapshot(record: ChatSubmissionRecord): ChatMessageSubmissionSnap
           message: record.entry.message,
           attachments: record.entry.attachments,
           error: record.entry.error,
+          submissionId: record.entry.submissionId,
         }
       : null,
     uploadProgress: record.entry?.uploadProgress ?? null,
     completedSubmissionId: record.completedSubmissionId,
+    acceptedSubmissionId: record.acceptedSubmissionId,
   };
 }
 
@@ -142,8 +168,9 @@ function abortAndClearRecordsForMismatch(currentScope: string): void {
     } else if (record.pendingDeletions > 0) {
       record.version += 1;
     }
-    if (record.completedSubmissionId !== 0) {
+    if (record.completedSubmissionId !== 0 || record.acceptedSubmissionId !== null) {
       record.completedSubmissionId = 0;
+      record.acceptedSubmissionId = null;
       changed = true;
     }
     if (changed) {
@@ -173,6 +200,7 @@ function getOrCreateRecord(chatId: string): ChatSubmissionRecord {
       chatId,
       entry: null,
       completedSubmissionId: 0,
+      acceptedSubmissionId: null,
       version: 0,
       pendingDeletions: 0,
       snapshot: EMPTY_SNAPSHOT,
@@ -274,6 +302,211 @@ export function discardChatMessageSubmission(chatId: string): void {
   pruneIfIdle(chatId, record);
 }
 
+export function reconcileChatMessageSubmission(
+  chatId: string,
+  chat: Pick<Chat, "state">,
+  transcriptMessages?: readonly Pick<PersistedMessage, "role" | "submissionIds">[],
+): boolean {
+  syncSubmissionSessionScope();
+  const currentScope = getSubmissionSessionScope();
+  if (!currentScope) {
+    return false;
+  }
+
+  const record = records.get(chatId);
+  if (
+    record?.entry
+    && record.entry.scope === currentScope
+    && record.entry.submissionId
+    && hasAcceptedChatSubmission(chat, record.entry.submissionId, transcriptMessages)
+  ) {
+    const acceptedId = record.entry.submissionId;
+    const entry = record.entry;
+    entry.reconciled = true;
+    const controller = entry.controller;
+    clearStoredConversationComposerDraft(`chat:${chatId}`);
+    record.entry = null;
+    record.acceptedSubmissionId = acceptedId;
+    record.version += 1;
+    record.completedSubmissionId += 1;
+    entry.wakeReconcile?.();
+    if (controller && !controller.signal.aborted) {
+      controller.abort();
+    }
+    notifyRecord(record);
+    pruneIfIdle(chatId, record);
+    return true;
+  }
+
+  const draftId = `chat:${chatId}`;
+  const stored = getStoredConversationComposerDraft(draftId);
+  if (
+    stored?.pendingSubmissionId
+    && hasAcceptedChatSubmission(chat, stored.pendingSubmissionId, transcriptMessages)
+  ) {
+    const acceptedId = stored.pendingSubmissionId;
+    clearStoredConversationComposerDraftIfPendingSubmission(draftId, acceptedId);
+    const activeRecord = records.get(chatId);
+    if (activeRecord) {
+      activeRecord.acceptedSubmissionId = acceptedId;
+      activeRecord.version += 1;
+      activeRecord.completedSubmissionId += 1;
+      notifyRecord(activeRecord);
+      pruneIfIdle(chatId, activeRecord);
+    }
+    return true;
+  }
+
+  return false;
+}
+
+function isHiddenOrOffline(): boolean {
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+    return true;
+  }
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return true;
+  }
+  return false;
+}
+
+function waitForForegroundAndOnline(
+  entry: ActiveOrFailedSubmission,
+  signal: AbortSignal,
+): Promise<void> {
+  if (!isHiddenOrOffline() || signal.aborted || entry.reconciled) {
+    return Promise.resolve();
+  }
+  if (typeof document === "undefined" || typeof window === "undefined") {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    const finish = (): void => {
+      document.removeEventListener("visibilitychange", onUpdate);
+      window.removeEventListener("online", onUpdate);
+      window.removeEventListener("focus", onUpdate);
+      signal.removeEventListener("abort", finish);
+      if (entry.wakeReconcile === finish) {
+        entry.wakeReconcile = undefined;
+      }
+      resolve();
+    };
+    const onUpdate = (): void => {
+      if (!isHiddenOrOffline() || signal.aborted || entry.reconciled) {
+        finish();
+      }
+    };
+    entry.wakeReconcile = finish;
+    document.addEventListener("visibilitychange", onUpdate);
+    window.addEventListener("online", onUpdate);
+    window.addEventListener("focus", onUpdate);
+    signal.addEventListener("abort", finish, { once: true });
+    onUpdate();
+  });
+}
+
+function waitInterruptibleDelay(
+  ms: number,
+  entry: ActiveOrFailedSubmission,
+  signal: AbortSignal,
+): Promise<void> {
+  if (ms <= 0 || signal.aborted || entry.reconciled) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    const finish = (): void => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      if (entry.wakeReconcile === finish) {
+        entry.wakeReconcile = undefined;
+      }
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    entry.wakeReconcile = finish;
+    signal.addEventListener("abort", finish, { once: true });
+  });
+}
+
+async function probeAcceptedSubmission(
+  chatId: string,
+  submissionId: string,
+  entry: ActiveOrFailedSubmission,
+  signal: AbortSignal,
+  isStillCurrent: () => boolean,
+): Promise<{ accepted: true; snapshot: ChatSnapshot } | { accepted: false }> {
+  let cleanMissCount = 0;
+  let transientAttempt = 0;
+  let startingObservedAt: number | null = null;
+
+  while (isStillCurrent() && !entry.reconciled) {
+    await waitForForegroundAndOnline(entry, signal);
+    if (!isStillCurrent() || entry.reconciled) {
+      return { accepted: false };
+    }
+
+    const probeController = new AbortController();
+    const onCallerAbort = () => probeController.abort(signal.reason);
+    const timeoutHandle = setTimeout(() => {
+      probeController.abort(new DOMException("The request timed out.", "TimeoutError"));
+    }, SNAPSHOT_REQUEST_TIMEOUT_MS);
+    signal.addEventListener("abort", onCallerAbort, { once: true });
+
+    try {
+      const snapshot = await apiRequest<ChatSnapshot>(
+        `/api/chats/${encodeURIComponent(chatId)}/snapshot`,
+        {
+          signal: probeController.signal,
+          action: "Verify chat message delivery",
+          fallbackMessage: "Failed to verify chat message delivery",
+        },
+      );
+      if (!isStillCurrent() || entry.reconciled) {
+        return { accepted: false };
+      }
+      if (hasAcceptedChatSubmission(snapshot, submissionId, snapshot.transcript.messages)) {
+        return { accepted: true, snapshot };
+      }
+      if (snapshot.state.status === "starting") {
+        // Server dispatch is still preparing/connecting and has neither admitted nor failed yet.
+        startingObservedAt ??= Date.now();
+        if (Date.now() - startingObservedAt < RECONCILE_STARTING_MAX_MS) {
+          cleanMissCount = 0;
+          await waitInterruptibleDelay(RECONCILE_STARTING_POLL_MS, entry, signal);
+          continue;
+        }
+      }
+      cleanMissCount += 1;
+      if (cleanMissCount >= 2) {
+        return { accepted: false };
+      }
+      await waitInterruptibleDelay(RECONCILE_CONFIRM_DELAY_MS, entry, signal);
+    } catch (probeError) {
+      if (!isStillCurrent() || entry.reconciled) {
+        return { accepted: false };
+      }
+      if (!isTransientTransportError(probeError, signal)) {
+        return { accepted: false };
+      }
+      if (isHiddenOrOffline()) {
+        // App went back to background or lost connectivity while probing; wait again.
+        continue;
+      }
+      const backoffMs = RECONCILE_TRANSIENT_BACKOFF_MS[transientAttempt];
+      if (backoffMs === undefined) {
+        return { accepted: false };
+      }
+      transientAttempt += 1;
+      await waitInterruptibleDelay(backoffMs, entry, signal);
+    } finally {
+      clearTimeout(timeoutHandle);
+      signal.removeEventListener("abort", onCallerAbort);
+    }
+  }
+
+  return { accepted: false };
+}
+
 export function prepareChatMessageSubmissionDeletion(
   chatId: string,
 ): ChatMessageSubmissionDeletionHandle {
@@ -293,6 +526,7 @@ export function prepareChatMessageSubmissionDeletion(
     scope,
     message: record.entry.message,
     attachments: record.entry.attachments,
+    submissionId: record.entry.submissionId,
     error: record.entry.status === "failed" ? record.entry.error : null,
   };
   const controller = record.entry.controller;
@@ -336,6 +570,7 @@ export function prepareChatMessageSubmissionDeletion(
           status: "failed",
           message: backup.message,
           attachments: backup.attachments,
+          submissionId: backup.submissionId,
           uploadProgress: null,
           error: backup.error,
           controller: null,
@@ -354,6 +589,7 @@ export async function startChatMessageSubmission({
   message,
   model,
   attachments,
+  submissionId: providedSubmissionId,
   isActive,
   sendMessage,
   onUnmountedChatSnapshot,
@@ -369,6 +605,8 @@ export async function startChatMessageSubmission({
     return false;
   }
 
+  const hasPayload = Boolean(message) || attachments.length > 0;
+  const submissionId = hasPayload ? (providedSubmissionId ?? crypto.randomUUID()) : null;
   const controller = new AbortController();
   const storedAttachments = stripComposerAttachmentPreviewUrls(attachments);
   const entry: ActiveOrFailedSubmission = {
@@ -376,6 +614,7 @@ export async function startChatMessageSubmission({
     status: "submitting",
     message: message ?? "",
     attachments: storedAttachments,
+    submissionId,
     uploadProgress: null,
     error: null,
     controller,
@@ -399,6 +638,8 @@ export async function startChatMessageSubmission({
     }
   };
 
+  let messageRequestStarted = false;
+
   try {
     if (model) {
       const updatedChat = await apiRequest<Chat>(`/api/chats/${chatId}`, {
@@ -416,12 +657,13 @@ export async function startChatMessageSubmission({
       deliverChatSnapshot(record, updatedChat, onUnmountedChatSnapshot);
     }
 
-    if (!message && attachments.length === 0) {
+    if (!hasPayload) {
       if (!isStillCurrent()) {
         clearIfEntryStillActive();
         return false;
       }
       record.entry = null;
+      record.acceptedSubmissionId = null;
       record.version += 1;
       record.completedSubmissionId += 1;
       notifyRecord(record);
@@ -464,11 +706,24 @@ export async function startChatMessageSubmission({
       return false;
     }
 
+    if (submissionId) {
+      saveStoredConversationComposerDraft(`chat:${chatId}`, {
+        message: message ?? "",
+        attachments: uploadedAttachments,
+        pendingSubmissionId: submissionId,
+      });
+    }
+
+    messageRequestStarted = true;
     if (sendMessage) {
       const nextChat = await sendMessage({
         message: message ?? undefined,
         attachments: uploadedAttachments,
+        ...(submissionId ? { submissionId } : {}),
       });
+      if (entry.reconciled) {
+        return;
+      }
       if (!isStillCurrent()) {
         clearIfEntryStillActive();
         return false;
@@ -483,11 +738,15 @@ export async function startChatMessageSubmission({
           message,
           attachments: uploadedAttachments,
           clientId: getClankyClientId(),
+          ...(submissionId ? { submissionId } : {}),
         }),
         signal: controller.signal,
         action: "Send chat message",
         fallbackMessage: "Failed to send chat message",
       });
+      if (entry.reconciled) {
+        return;
+      }
       if (!isStillCurrent()) {
         clearIfEntryStillActive();
         return false;
@@ -508,18 +767,76 @@ export async function startChatMessageSubmission({
       }
     }
 
+    if (entry.reconciled) {
+      return;
+    }
     if (!isStillCurrent()) {
       clearIfEntryStillActive();
       return false;
     }
     record.entry = null;
+    record.acceptedSubmissionId = submissionId;
     record.version += 1;
     record.completedSubmissionId += 1;
     notifyRecord(record);
     pruneIfIdle(chatId, record);
     return;
   } catch (error) {
-    if (controller.signal.aborted || isAbortError(error)) {
+    if (entry.reconciled) {
+      return;
+    }
+    if (controller.signal.aborted) {
+      clearIfEntryStillActive();
+      return false;
+    }
+
+    if (
+      messageRequestStarted
+      && !sendMessage
+      && submissionId
+      && isTransientTransportError(error, controller.signal)
+      && isStillCurrent()
+    ) {
+      const probe = await probeAcceptedSubmission(
+        chatId,
+        submissionId,
+        entry,
+        controller.signal,
+        isStillCurrent,
+      );
+      if (entry.reconciled) {
+        return;
+      }
+      if (!isStillCurrent()) {
+        clearIfEntryStillActive();
+        return false;
+      }
+      if (probe.accepted) {
+        clearStoredConversationComposerDraft(`chat:${chatId}`);
+        const snapshotChat: Chat = {
+          config: probe.snapshot.config,
+          state: {
+            ...probe.snapshot.state,
+            messages: [],
+            logs: [],
+            toolCalls: [],
+          },
+        };
+        deliverChatSnapshot(record, snapshotChat, onUnmountedChatSnapshot);
+        for (const adapter of record.mountedAdapters) {
+          void adapter.refreshChat();
+        }
+        record.entry = null;
+        record.acceptedSubmissionId = submissionId;
+        record.version += 1;
+        record.completedSubmissionId += 1;
+        notifyRecord(record);
+        pruneIfIdle(chatId, record);
+        return;
+      }
+    }
+
+    if (!messageRequestStarted && isAbortError(error)) {
       clearIfEntryStillActive();
       return false;
     }
@@ -529,7 +846,10 @@ export async function startChatMessageSubmission({
       return false;
     }
 
-    const errorMessage = error instanceof Error ? error.message : String(error);
+    const normalizedError = isAbortError(error)
+      ? new Error("Failed to send chat message", { cause: error })
+      : error;
+    const errorMessage = normalizedError instanceof Error ? normalizedError.message : String(normalizedError);
     if (message !== null || attachments.length > 0) {
       entry.status = "failed";
       entry.uploadProgress = null;
@@ -546,6 +866,6 @@ export async function startChatMessageSubmission({
     if (record.mountedAdapters.size === 0) {
       onBackgroundFailure?.(errorMessage);
     }
-    throw error;
+    throw normalizedError;
   }
 }

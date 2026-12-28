@@ -17,6 +17,35 @@ export type HarnessQuestionPolicy = "interactive" | "unattended";
 /** Bounds a single native inventory, not the paginated archive of saved transcripts. */
 export const MAX_NATIVE_ACTIVITIES = 10_000;
 
+/** Bounds durable per-chat accepted submission receipts for idempotency and draft reconciliation. */
+export const MAX_ACCEPTED_SUBMISSION_IDS = 200;
+
+export function retainAcceptedSubmissionIds(
+  existing: readonly string[] | undefined,
+  added: readonly (string | undefined)[] | undefined,
+): string[] | undefined {
+  if (!added || added.length === 0) {
+    return existing ? [...existing] : undefined;
+  }
+  const next = existing ? [...existing] : [];
+  let changed = false;
+  for (const id of added) {
+    if (!id) continue;
+    const index = next.indexOf(id);
+    if (index !== -1) {
+      next.splice(index, 1);
+    }
+    next.push(id);
+    changed = true;
+  }
+  if (!changed) {
+    return existing ? [...existing] : undefined;
+  }
+  return next.length > MAX_ACCEPTED_SUBMISSION_IDS
+    ? next.slice(next.length - MAX_ACCEPTED_SUBMISSION_IDS)
+    : next;
+}
+
 export interface HarnessConversationBinding {
   adapter: HarnessNativeReferences["adapter"];
   nativeId: string;
@@ -138,6 +167,7 @@ export interface DeferredQueuedChatMessage {
   attachments?: MessageAttachment[];
   createdAt: string;
   clientId?: string;
+  submissionId?: string;
 }
 
 export interface HarnessDeferredTurn {
@@ -148,6 +178,7 @@ export interface HarnessDeferredTurn {
     content: string;
     attachments?: MessageAttachment[];
     timestamp: string;
+    submissionIds?: string[];
   };
   requeueOnLimit?: DeferredQueuedChatMessage[];
   restoreStatusOnLimit?: "done";
@@ -171,6 +202,7 @@ export interface HarnessConversationState {
   historyRecovery?: HarnessHistoryRecovery;
   historyRecoveryCleanup?: HarnessHistoryRecovery[];
   inputs?: HarnessInputReceipt[];
+  acceptedSubmissionIds?: string[];
   integrity?: "invalid";
   questions?: HarnessQuestionRequest[];
 }

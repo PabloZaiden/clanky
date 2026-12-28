@@ -25,7 +25,6 @@ import type { LiveVoiceAvailabilityResponse } from "@/contracts/schemas/voice";
 const log = createLogger("core:live-voice-manager");
 const LEASE_MS = 30_000;
 const RETENTION_MS = 10 * 60_000;
-const DEFAULT_GLOBAL_LIVE_VOICE_CHAT_NAME = "Live Voice";
 
 interface LiveVoiceSessionOptions {
   sdp: string;
@@ -189,7 +188,6 @@ export class LiveVoiceManager {
     }
 
     return await chatManager.createChat({
-      name: DEFAULT_GLOBAL_LIVE_VOICE_CHAT_NAME,
       workspaceId: workspace.id,
       modelProviderID: quickChat.model.providerID,
       modelID: quickChat.model.modelID,

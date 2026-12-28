@@ -132,6 +132,7 @@ export interface ChatMessageOptions {
   attachments?: MessageAttachment[];
   transcriptMessage?: MessageData;
   clientId?: string;
+  submissionId?: string;
 }
 
 export interface NormalizedChatMessageInput {
@@ -139,6 +140,8 @@ export interface NormalizedChatMessageInput {
   attachments: MessageAttachment[];
   transcriptMessage?: MessageData;
   clientId?: string;
+  submissionId?: string;
+  submissionIds?: string[];
 }
 
 export interface ChatDirectoryResolution {

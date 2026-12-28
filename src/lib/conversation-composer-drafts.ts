@@ -18,21 +18,25 @@ const CONVERSATION_COMPOSER_DRAFT_DEBOUNCE_MS = 400;
 export interface StoredConversationComposerDraftData {
   message: string;
   attachments: MessageAttachment[];
+  pendingSubmissionId?: string;
 }
 
 export interface ConversationComposerDraftInput {
   message: string;
   attachments?: readonly MessageAttachment[];
+  pendingSubmissionId?: string;
 }
 
 interface StoredConversationComposerDraft {
   version: typeof CONVERSATION_COMPOSER_DRAFT_VERSION;
   message: string;
   attachments?: MessageAttachment[];
+  pendingSubmissionId?: string;
 }
 
 export interface ConversationComposerDraftPersistence {
   schedule(draft: string | ConversationComposerDraftInput): void;
+  markPendingSubmission(submissionId: string, draft: string | ConversationComposerDraftInput): void;
   flush(): void;
   clear(): void;
 }
@@ -46,6 +50,7 @@ function normalizeDraftInput(
   return {
     message: input.message,
     attachments: input.attachments ? [...input.attachments] : [],
+    ...(input.pendingSubmissionId ? { pendingSubmissionId: input.pendingSubmissionId } : {}),
   };
 }
 
@@ -156,6 +161,12 @@ function isStoredConversationComposerDraft(
       return false;
     }
   }
+  if (
+    candidate["pendingSubmissionId"] !== undefined
+    && (typeof candidate["pendingSubmissionId"] !== "string" || candidate["pendingSubmissionId"].length === 0)
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -221,6 +232,7 @@ export function getStoredConversationComposerDraft(
     return {
       message: parsed.message,
       attachments,
+      ...(parsed.pendingSubmissionId ? { pendingSubmissionId: parsed.pendingSubmissionId } : {}),
     };
   } catch (error) {
     log.warn("Removing invalid conversation composer draft", {
@@ -260,6 +272,7 @@ export function saveStoredConversationComposerDraft(
     version: CONVERSATION_COMPOSER_DRAFT_VERSION,
     message: normalized.message,
     ...(normalized.attachments.length > 0 ? { attachments: normalized.attachments } : {}),
+    ...(normalized.pendingSubmissionId ? { pendingSubmissionId: normalized.pendingSubmissionId } : {}),
   };
 
   try {
@@ -278,6 +291,7 @@ export function saveStoredConversationComposerDraft(
           version: CONVERSATION_COMPOSER_DRAFT_VERSION,
           message: normalized.message,
           ...(blobOnlyAttachments.length > 0 ? { attachments: blobOnlyAttachments } : {}),
+          ...(normalized.pendingSubmissionId ? { pendingSubmissionId: normalized.pendingSubmissionId } : {}),
         };
         storage.setItem(storageKey, JSON.stringify(fallbackDraft));
         return;
@@ -303,6 +317,21 @@ export function clearStoredConversationComposerDraft(conversationId: string): vo
   }
 
   removeStoredDraft(storage, getStorageKey(conversationId));
+}
+
+export function clearStoredConversationComposerDraftIfPendingSubmission(
+  conversationId: string,
+  submissionId: string,
+): boolean {
+  if (!conversationId.trim() || !submissionId) {
+    return false;
+  }
+  const stored = getStoredConversationComposerDraft(conversationId);
+  if (stored?.pendingSubmissionId !== submissionId) {
+    return false;
+  }
+  clearStoredConversationComposerDraft(conversationId);
+  return true;
 }
 
 export function createConversationComposerDraftPersistence(
@@ -341,6 +370,16 @@ export function createConversationComposerDraftPersistence(
         timeoutHandle = null;
         flush();
       }, CONVERSATION_COMPOSER_DRAFT_DEBOUNCE_MS);
+    },
+    markPendingSubmission(submissionId: string, draft: string | ConversationComposerDraftInput): void {
+      cancelScheduledWrite();
+      dirty = false;
+      if (scope !== getClientStorageScope()) return;
+      latestDraft = {
+        ...normalizeDraftInput(draft),
+        pendingSubmissionId: submissionId,
+      };
+      saveStoredConversationComposerDraft(conversationId, latestDraft);
     },
     flush,
     clear(): void {
