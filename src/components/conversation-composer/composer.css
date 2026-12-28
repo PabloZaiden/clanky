@@ -29,6 +29,41 @@
   border-color: var(--wapp-primary);
 }
 
+.clanky-composer-box[data-invalid] {
+  border-color: var(--wapp-danger);
+}
+
+.clanky-composer-box.clanky-question-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 4px 7px 4px 16px;
+}
+
+.clanky-question-composer .clanky-composer-editor {
+  flex: 1;
+  min-width: 0;
+  margin-inline: 0;
+  padding-block: 10.5px;
+}
+
+.clanky-question-composer .clanky-composer-editor textarea:not([aria-hidden]) {
+  height: 23px;
+}
+
+.clanky-question-composer .clanky-composer-editor textarea[aria-hidden] {
+  inset: 10.5px 0 auto;
+  height: 0;
+}
+
+.clanky-question-composer .clanky-composer-editor input {
+  height: 23px;
+}
+
+.clanky-question-composer .clanky-composer-actions {
+  flex: none;
+}
+
 .clanky-composer-feedback:not(:empty) {
   display: grid;
   gap: 6px;
@@ -72,6 +107,26 @@
   color: var(--wapp-muted);
 }
 
+.clanky-composer-editor input {
+  display: block;
+  width: 100%;
+  height: 34px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 17px;
+  line-height: 23px;
+  letter-spacing: 0;
+  outline: none;
+}
+
+.clanky-composer-editor input::placeholder {
+  color: var(--wapp-muted);
+}
+
 .clanky-composer-editor textarea[aria-hidden] {
   position: absolute;
   inset: 0;
@@ -104,6 +159,7 @@
   cursor: pointer;
 }
 
+.clanky-composer-actions > button,
 .clanky-composer-dock .clanky-composer-box button,
 .clanky-queued-list .clanky-queued-message button {
   min-width: 44px;

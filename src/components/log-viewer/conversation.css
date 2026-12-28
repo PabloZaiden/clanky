@@ -17,8 +17,8 @@
 }
 
 .clanky-thread-history > .group {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 240px;
+  /* Estimated heights above the viewport shift the text during upward scrolling. */
+  contain: content;
 }
 
 .clanky-thread-history > [data-message-role="assistant"]:last-child {
