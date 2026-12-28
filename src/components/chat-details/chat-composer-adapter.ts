@@ -17,6 +17,7 @@ import {
   cancelChatMessageSubmission,
   clearFailedChatMessageSubmission,
   getChatMessageSubmissionSnapshot,
+  reconcileChatMessageSubmission,
   registerMountedChatComposer,
   startChatMessageSubmission,
   subscribeChatMessageSubmission,
@@ -41,6 +42,7 @@ function formatUploadStatusLabel(progress: AttachmentUploadProgress): string {
 export function useChatComposerAdapter({
   chat,
   chatId,
+  transcriptMessages,
   isEmbedded,
   isActive,
   isExternallyBusy = false,
@@ -93,6 +95,13 @@ export function useChatComposerAdapter({
     });
   }, [chatId, hasChat]);
 
+  useEffect(() => {
+    if (!chat) {
+      return;
+    }
+    reconcileChatMessageSubmission(chatId, chat, transcriptMessages);
+  }, [chat, chatId, transcriptMessages]);
+
   const cancelUpload = useCallback(() => {
     cancelChatMessageSubmission(chatId);
   }, [chatId]);
@@ -119,12 +128,14 @@ export function useChatComposerAdapter({
     message,
     model,
     attachments,
+    submissionId,
   }: ConversationComposerSubmission): Promise<boolean | void> => (
     startChatMessageSubmission({
       chatId,
       message,
       model,
       attachments,
+      submissionId,
       isActive,
       sendMessage: onSendMessage,
       onUnmountedChatSnapshot,
@@ -187,7 +198,7 @@ export function useChatComposerAdapter({
     return null;
   }
 
-  const { pendingSubmission, uploadProgress, completedSubmissionId } = submissionSnapshot;
+  const { pendingSubmission, uploadProgress, completedSubmissionId, acceptedSubmissionId } = submissionSnapshot;
   let status: ConversationComposerStatus | undefined;
   if (uploadProgress) {
     status = {
@@ -215,6 +226,7 @@ export function useChatComposerAdapter({
     status,
     pendingSubmission,
     completedSubmissionId,
+    acceptedSubmissionId,
     onDraftChange: handleDraftChange,
     voice,
     onSubmit: submit,

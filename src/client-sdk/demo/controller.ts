@@ -23,7 +23,8 @@ import {
   demoChat, demoConfig, demoMeshStatus, demoTerminal, demoTranscript, demoWorkspace,
 } from "./data";
 import { DemoTerminal } from "./terminal";
-import type { Chat, ChatSnapshot, ExecutionHostDescriptor, HarnessActivitySnapshot, WorkspaceFileEntry, WorkspaceFileNode } from "@/shared";
+import { hasAcceptedChatSubmission, type Chat, type ChatSnapshot, type ExecutionHostDescriptor, type HarnessActivitySnapshot, type WorkspaceFileEntry, type WorkspaceFileNode } from "@/shared";
+import { retainAcceptedSubmissionIds } from "@/shared/harness-control";
 import type { SubagentList } from "@/shared/subagent";
 import type { CreateChatRequest } from "@/contracts";
 
@@ -243,13 +244,32 @@ export class DemoController {
       if (method === "POST" && action === "messages") {
         const input = parse(SendChatMessageRequestSchema, body);
         if (input.attachments.length) throw new DemoError(422, "demo_attachments_unavailable", "Demo: send text only. Attachments are not uploaded or processed.");
+        if (input.submissionId && hasAcceptedChatSubmission(chat, input.submissionId)) {
+          return { success: true, chatId: chat.config.id, chat };
+        }
         if (chat.state.messages.length >= 100) throw new DemoError(409, "demo_message_limit", "Demo: this chat is full. Create another chat or reload to reset.");
         const timestamp = new Date().toISOString();
         chat.state.messages.push(
-          { id: crypto.randomUUID(), role: "user", content: input.message ?? "", timestamp },
+          {
+            id: crypto.randomUUID(),
+            role: "user",
+            content: input.message ?? "",
+            timestamp,
+            ...(input.submissionId ? { submissionIds: [input.submissionId] } : {}),
+          },
           { id: crypto.randomUUID(), role: "assistant", timestamp,
             content: "Demo simulated response: your message was received in this browser only. No AI model was called and no commands or file changes were made. Try opening Demo Observatory's Code Explorer or this chat's Diff view." },
         );
+        if (input.submissionId) {
+          const acceptedSubmissionIds = retainAcceptedSubmissionIds(
+            chat.state.harness?.acceptedSubmissionIds,
+            [input.submissionId],
+          );
+          chat.state.harness = {
+            ...chat.state.harness,
+            ...(acceptedSubmissionIds ? { acceptedSubmissionIds } : {}),
+          };
+        }
         chat.state.revision++;
         chat.state.lastUserMessageAt = timestamp;
         chat.state.lastActivityAt = timestamp;

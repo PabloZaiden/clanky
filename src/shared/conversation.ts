@@ -18,6 +18,7 @@ export interface PersistedMessage {
   attachments?: MessageAttachment[];
   timestamp: string;
   question?: QuestionMessageData;
+  submissionIds?: string[];
 }
 
 export interface PersistedToolCall extends ToolCallRecord {}

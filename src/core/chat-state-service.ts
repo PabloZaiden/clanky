@@ -48,6 +48,7 @@ import type {
   TranscriptSnapshotOptions,
 } from "@/shared";
 import { createTranscriptChangeSet } from "@/shared";
+import { retainAcceptedSubmissionIds } from "@/shared/harness-control";
 import type { ChatSnapshot, ToolCallRecord } from "@/shared";
 import type { ChatEvent } from "@/shared/events";
 import { createTimestamp } from "@/shared/events";
@@ -595,6 +596,13 @@ export class ChatStateService implements ChatStatePort {
       const nextQueuedMessages = standaloneBlocked && options?.requeueMessages?.length
         ? prependQueuedMessages(current.state.queuedMessages, options.requeueMessages)
         : current.state.queuedMessages;
+      const requeuedSubmissionIds = standaloneBlocked && options?.requeueMessages?.length
+        ? options.requeueMessages.map((entry) => entry.submissionId)
+        : undefined;
+      const acceptedSubmissionIds = retainAcceptedSubmissionIds(
+        current.state.harness?.acceptedSubmissionIds,
+        requeuedSubmissionIds,
+      );
       const nextState: ChatState = {
         ...current.state,
         messages: nextMessages,
@@ -608,6 +616,7 @@ export class ChatStateService implements ChatStatePort {
         completedAt,
         harness: {
           ...current.state.harness,
+          ...(acceptedSubmissionIds ? { acceptedSubmissionIds } : {}),
           lastFailure: readHarnessDiagnostic(details) ?? current.state.harness?.lastFailure,
           deferredTurn: undefined,
           providerLimit: limit ? {

@@ -9,6 +9,7 @@ export interface ConversationComposerSubmission {
   message: string | null;
   model: ModelConfig | null;
   attachments: ComposerAttachment[];
+  submissionId?: string;
 }
 
 export interface ConversationComposerDraft {
@@ -32,6 +33,7 @@ export interface ConversationComposerPendingSubmission {
   readonly message: string;
   readonly attachments: readonly ComposerAttachment[];
   readonly error: string | null;
+  readonly submissionId: string | null;
 }
 
 export interface ConversationComposerVoice extends UseVoiceRecorderResult {
@@ -52,6 +54,7 @@ export interface ConversationComposerProps {
   status?: ConversationComposerStatus;
   pendingSubmission?: ConversationComposerPendingSubmission | null;
   completedSubmissionId?: number;
+  acceptedSubmissionId?: string | null;
   onDraftChange?: () => void;
   attachmentPreviewChatId?: string;
   questionAnswerInputFocused?: boolean;

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import { isStandaloneChat, type Chat } from "@/shared";
+import { reconcileChatMessageSubmission } from "../lib/chat-message-submissions";
 import { reconcileAnswerDrafts } from "../lib/conversation-composer-drafts";
 import {
   hasSameChatPresentation,
@@ -19,6 +20,9 @@ export function useOwnedChatActivityState() {
 
   useEffect(() => {
     reconcileAnswerDrafts(chats);
+    for (const chat of chats) {
+      reconcileChatMessageSubmission(chat.config.id, chat);
+    }
   }, [chats]);
 
   const publish = useCallback((next: Chat[]): void => {
