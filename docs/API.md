@@ -948,6 +948,26 @@ the chat still retains its provisional name; manually chosen names are
 preserved. If generation fails, the provisional name remains and the failure is
 logged.
 
+### Agent configurations for interactive chats
+
+`GET /api/workspaces/:id/agents` lists agent configurations discovered under
+`.clanky/agents/*/agent.json` and `.clanky/automations/*/automation.json` on
+the workspace's execution host, reporting validation issues per entry when a
+manifest cannot be compiled.
+
+`POST /api/chats` and `POST /api/execution-hosts/:kind/:id/chats` accept an
+optional `agentConfig` object (`{ path }` pointing to an `agent.json` or
+`automation.json` file or folder, or `{ automationRunId, automationStep? }` to
+preload an automation run's prompt, tools, skills, inputs, and step outputs).
+Supported agent manifest fields are `prompt`/`promptFile`, `contextFiles`,
+`contextModule` (Node 24 TypeScript module returning `{ sections }` or a
+string), `skills` (relative `SKILL.md` directories), `customTools`, `tools`
+(`allow`/`add`/`deny`), `model`, `inheritInstructions` (default `true`), and
+`inheritSkills` (default `true`). Invalid or unreadable configurations return
+HTTP 400 (`invalid_agent_config`). Resolved chat metadata is exposed on
+`chat.config.agentProfile` and enforced across all supported providers
+(`copilot`, `claude`, `opencode2`, `codex`).
+
 ### Parent-linked subagent chats
 
 `POST /api/chats` and `POST /api/execution-hosts/:kind/:id/chats` accept an

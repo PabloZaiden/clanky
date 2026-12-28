@@ -16,6 +16,7 @@ import { workspaceExecRoutes } from "./exec";
 import { workspaceIconRoutes } from "./icons";
 import { workspaceMcpRoutes } from "./mcp-servers";
 import { workspaceSecretsRoutes } from "./secrets";
+import { workspaceAgentsRoutes } from "./agents";
 import { workspaceSubscriptionLimitsRoutes } from "./subscription-limits";
 
 export const workspacesRoutes = defineRoutes({
@@ -27,5 +28,6 @@ export const workspacesRoutes = defineRoutes({
   ...workspaceIconRoutes,
   ...workspaceMcpRoutes,
   ...workspaceSecretsRoutes,
+  ...workspaceAgentsRoutes,
   ...workspaceSubscriptionLimitsRoutes,
 });

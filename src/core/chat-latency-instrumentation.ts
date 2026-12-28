@@ -6,6 +6,7 @@ export type ChatLatencyStage =
   | "workspace_lookup"
   | "name_stats"
   | "worktree_preparation"
+  | "agent_profile_resolution"
   | "chat_persistence"
   | "message_persistence"
   | "backend_connection"

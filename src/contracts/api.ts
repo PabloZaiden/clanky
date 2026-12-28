@@ -52,6 +52,10 @@ export type {
   ListCliSessionsResponse,
   ReadCliSessionResponse,
 } from "./schemas/cli-session-import";
+export type {
+  ChatAgentConfigInputDto,
+  ListWorkspaceAgentsResponse,
+} from "./schemas/agent-profile";
 
 export type RestartAutomaticWorkspacesRequest =
   z.infer<typeof RestartAutomaticWorkspacesRequestSchema>;

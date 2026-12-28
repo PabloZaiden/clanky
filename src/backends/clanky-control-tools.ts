@@ -3,6 +3,7 @@
  */
 import { z } from "zod";
 import { AutomationProviderToolsSchema, MAX_AUTOMATION_TOOL_SELECTION } from "@/contracts/schemas/automation";
+import { AgentSkillInventorySchema } from "@/contracts/schemas/agent-profile";
 import { ClankyControlContextSchema, type ClankyControlContext } from "@/shared/clanky-control";
 import {
   requestControlTool, controlToolTransportFailure, type ControlToolConnection,
@@ -15,6 +16,7 @@ const log = createLogger("backends:clanky-control-tools");
 
 const ToolInventorySchema = z.object({
   providerTools: AutomationProviderToolsSchema.optional(),
+  skills: AgentSkillInventorySchema.optional(),
   tools: z.array(z.object({
     name: z.string().regex(/^[A-Za-z0-9_-]+$/).max(128),
     description: z.string().max(30_000),

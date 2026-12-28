@@ -190,6 +190,8 @@ const API_DOMAIN_ERROR_CODES = {
   invalid_path: true,
   root_not_mutable: true,
   invalid_file_name: true,
+  invalid_agent_config: true,
+  agent_bundle_missing: true,
   upload_session_not_found: true,
   upload_session_target_mismatch: true,
   upload_size_exceeded: true,
@@ -586,6 +588,14 @@ const CHAT_EXECUTION_HOST_MAPPINGS = {
   },
   parent_chat_invalid: {
     status: 400,
+    messageFromDetails: (error) => error.message,
+  },
+  invalid_agent_config: {
+    status: 400,
+    messageFromDetails: (error) => error.message,
+  },
+  agent_bundle_missing: {
+    status: 409,
     messageFromDetails: (error) => error.message,
   },
   execution_host_directory_invalid: {

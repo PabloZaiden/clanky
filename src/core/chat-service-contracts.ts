@@ -43,6 +43,7 @@ import type { LiveTranscriptState } from "./transcript-stream-projection";
 import type { ReplyToChatQuestionRequest } from "@/contracts/api";
 import type { HarnessAdapter } from "@/shared/harness-events";
 import type { ChatRepositoryBaseSelection } from "@/shared/repository-group";
+import type { ChatAgentBundle, ChatAgentConfigInput, ChatAgentProfile } from "@/shared/agent-profile";
 
 export type ChatPullRequestRefreshTrigger =
   | boolean
@@ -50,13 +51,16 @@ export type ChatPullRequestRefreshTrigger =
 
 export interface CreateChatOptions {
   automationContext?: ChatConfig["automationContext"];
+  agentConfig?: ChatAgentConfigInput;
+  agentProfile?: ChatAgentProfile;
+  agentBundle?: ChatAgentBundle;
   chatId?: string;
   name?: string;
   workspaceId: string;
   scope?: ChatConfig["scope"];
   parentChatId?: string;
-  modelProviderID: string;
-  modelID: string;
+  modelProviderID?: string;
+  modelID?: string;
   modelVariant?: string;
   useWorktree?: boolean;
   useSelectedBranchForWorktree?: boolean;
@@ -85,14 +89,15 @@ export interface CreateExecutionHostChatOptions extends Pick<
   CreateChatOptions,
   "initialStatus" | "initialStartupStage" | "initialMessages" | "initialToolCalls"
 > {
+  agentConfig?: ChatAgentConfigInput;
   chatId?: string;
   name?: string;
   parentChatId?: string;
   adapter: HarnessAdapter;
   executionHost: ExecutionHostBinding;
   directory: string;
-  modelProviderID: string;
-  modelID: string;
+  modelProviderID?: string;
+  modelID?: string;
   modelVariant?: string;
   startWithPlan?: boolean;
   isPrivate?: boolean;
@@ -179,7 +184,7 @@ export interface ChatStatePort {
   }>;
   getMostRecentWorkspaceChatModel(workspaceId: string): Promise<RecentWorkspaceChatModel | null>;
   getMostRecentExecutionHostChatModel(targetKey: string): Promise<RecentExecutionHostChatModel | null>;
-  saveNewChat(chat: Chat): Promise<void>;
+  saveNewChat(chat: Chat, agentBundle?: ChatAgentBundle): Promise<void>;
   updateConfig(chatId: string, config: ChatConfig, options?: { expectedName?: string }): Promise<Chat | null>;
   updateState(
     chat: Chat,

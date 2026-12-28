@@ -31,6 +31,8 @@ import { LIST_SECRETS_TOOL_NAME, SECRET_TOOL_NAME, type WorkspaceSecretResolver 
 import { z } from "zod";
 import type { HarnessUsageSnapshot, SubscriptionLimitsSnapshot, TokenCounts } from "@/shared/harness-usage";
 import { buildAgentInstructions } from "@/shared/agent-instructions";
+import { prepareChatSkills, type PreparedChatSkills } from "../../core/harness-skills";
+import type { AgentSkillInventory } from "@/shared/agent-profile";
 import { controlResultContent } from "@/shared/control-tool-result";
 import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 import type { AutomationProviderTools } from "@/contracts/schemas/automation";
@@ -89,6 +91,8 @@ export class CodexSessionService {
   private rateLimitsUnsupported = false;
   private closing = false;
   private controlTools?: ClankyControlToolService;
+  private readonly stagedSkills = new Map<string, PreparedChatSkills>();
+  private customExtraRootsActive = false;
   readonly secrets: SecretCoordinator;
 
   constructor(private readonly dependencies: {
@@ -124,9 +128,12 @@ export class CodexSessionService {
     }
     const [, controlInventory] = await Promise.all([
       options.model ? this.dependencies.catalog.requireModel(options.model) : Promise.resolve(undefined),
-      options.ownership.controlTools ? this.nativeControlInventory(options.ownership.controlChatId) : Promise.resolve({ tools: [], scoped: undefined }),
+      options.ownership.controlTools ? this.nativeControlInventory(options.ownership.controlChatId) : Promise.resolve({ tools: [], scoped: undefined, skills: undefined }),
     ]);
     const scoped = controlInventory.scoped;
+    if (options.ownership.controlTools) {
+      await this.syncExtraSkillRoots(options.ownership.controlChatId ?? options.directory, controlInventory.skills);
+    }
     const dynamicTools: DynamicToolSpec[] = [...controlInventory.tools];
     if (permitsSecretTool(options.ownership.secretFiles === 1, secretToolDefinition.name, scoped)) {
       dynamicTools.push({ type: "function", ...secretToolDefinition });
@@ -142,7 +149,7 @@ export class CodexSessionService {
     const developerInstructions = await this.instructions({
       ...options.ownership,
       htmlArtifacts: dynamicTools.some((tool) => tool.name === "clanky_html_render") ? 1 : undefined,
-    }, dynamicTools.some((tool) => tool.name === "clanky_list_operations"), options.customInstructions);
+    }, dynamicTools.some((tool) => tool.name === "clanky_list_operations"), options.customInstructions, controlInventory.skills?.inheritBase !== false);
     const result = await this.dependencies.runtime.rpc.request("thread/start", {
       cwd: options.directory, model: options.model, ephemeral: false,
       approvalPolicy: "never", sandbox: "danger-full-access", allowProviderModelFallback: false,
@@ -189,8 +196,11 @@ export class CodexSessionService {
   private async resumeNative(binding: HarnessConversationBinding, options?: ResumeSessionOptions): Promise<AgentSession> {
     const controlInventory = binding.controlTools
       ? await this.nativeControlInventory(binding.controlChatId)
-      : { tools: [], scoped: undefined };
+      : { tools: [], scoped: undefined, skills: undefined };
     const scoped = controlInventory.scoped;
+    if (binding.controlTools) {
+      await this.syncExtraSkillRoots(binding.controlChatId ?? binding.nativeId, controlInventory.skills);
+    }
     const dynamicToolNames = [
       ...controlInventory.tools.map((tool) => tool.name),
       ...(permitsSecretTool(binding.secretFiles === 1, secretToolDefinition.name, scoped) ? [secretToolDefinition.name] : []),
@@ -206,6 +216,7 @@ export class CodexSessionService {
         binding,
         controlInventory.tools.some((tool) => tool.name === "clanky_list_operations"),
         options?.customInstructions,
+        controlInventory.skills?.inheritBase !== false,
       ),
     });
     if (result.thread.cwd !== binding.directory || result.thread.parentThreadId !== null) {
@@ -279,12 +290,14 @@ export class CodexSessionService {
     binding: Pick<HarnessConversationBinding, "controlTools" | "controlChatId" | "htmlArtifacts" | "questionPolicy" | "secretFiles">,
     operationTools = false,
     customInstructions?: string,
+    baseSkills = true,
   ): Promise<string | undefined> {
     const guidance = [
       buildAgentInstructions({
         controlTools: binding.controlTools,
         operationTools,
         htmlArtifacts: binding.htmlArtifacts === 1,
+        baseSkills,
         chatId: binding.controlChatId,
         customInstructions,
       }),
@@ -554,6 +567,9 @@ export class CodexSessionService {
   close(): void {
     this.controlTools?.close();
     for (const conversation of this.conversations.values()) this.endControlTurn(conversation);
+    for (const staged of this.stagedSkills.values()) void staged.cleanup();
+    this.stagedSkills.clear();
+    this.customExtraRootsActive = false;
     this.unsubscribe();
     this.unsubscribeFailure();
     this.dependencies.events.closeAll();
@@ -726,6 +742,7 @@ export class CodexSessionService {
   private async nativeControlInventory(chatId?: string): Promise<{
     tools: DynamicToolSpec[];
     scoped?: AutomationProviderTools;
+    skills?: AgentSkillInventory;
   }> {
     const inventory = await this.getControlToolService().inventory({ chatId });
     return {
@@ -736,7 +753,21 @@ export class CodexSessionService {
         inputSchema: definition.inputSchema,
       })),
       scoped: inventory.providerTools,
+      skills: inventory.skills,
     };
+  }
+
+  private async syncExtraSkillRoots(key: string, skills?: AgentSkillInventory): Promise<void> {
+    const hasCustom = Boolean(skills && (skills.bundles.length > 0 || skills.inheritBase === false));
+    if (!hasCustom && !this.customExtraRootsActive) return;
+    const previous = this.stagedSkills.get(key);
+    const staged = await prepareChatSkills(skills);
+    this.stagedSkills.set(key, staged);
+    await this.dependencies.runtime.rpc.request("skills/extraRoots/set", {
+      extraRoots: staged.directories,
+    });
+    this.customExtraRootsActive = hasCustom;
+    if (previous) await previous.cleanup();
   }
 
   private getControlToolService(): ClankyControlToolService {

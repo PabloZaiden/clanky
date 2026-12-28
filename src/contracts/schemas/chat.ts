@@ -11,6 +11,7 @@ import { EntityNameSchema, MessageAttachmentsSchema } from "./conversation";
 import { AgentProviderSchema } from "./workspace";
 import { ChatRepositoryBasesSchema, RepositoryNameSchema } from "./repository-group";
 import { CollaborationResourceIdSchema } from "./collaboration";
+import { ChatAgentConfigInputSchema } from "./agent-profile";
 
 export const ChatAutomationContextSchema = z.union([
   z.strictObject({ runId: CollaborationResourceIdSchema, step: z.string().min(1).optional() }),
@@ -25,11 +26,12 @@ export const ChatDiffFileQuerySchema = z.object({
 
 export const CreateChatRequestSchema = z.object({
   automationContext: ChatAutomationContextSchema.optional(),
+  agentConfig: ChatAgentConfigInputSchema.optional(),
   name: z.string().trim().max(100, "name cannot exceed 100 characters").optional(),
   workspaceId: z.string().min(1, "workspaceId is required"),
   parentChatId: z.string().trim().min(1, "parentChatId must be non-empty when provided").max(500).optional(),
   directory: z.string().trim().min(1, "directory is required").optional(),
-  model: ModelConfigSchema,
+  model: ModelConfigSchema.optional(),
   useWorktree: z.boolean({ error: "useWorktree is required and must be a boolean (true or false)" }),
   useSelectedBranchForWorktree: z.boolean().optional(),
   useChatNameAsBranch: z.boolean().optional(),
@@ -37,7 +39,16 @@ export const CreateChatRequestSchema = z.object({
   baseBranch: z.string().min(1, "baseBranch must be non-empty when provided").optional(),
   repositoryBases: ChatRepositoryBasesSchema.optional(),
   quick: z.boolean().default(false),
-}).strict().superRefine(validateSelectedWorktreeBranch);
+}).strict().superRefine((value, ctx) => {
+  validateSelectedWorktreeBranch(value, ctx);
+  if (!value.model && !value.agentConfig) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "model is required unless agentConfig provides a default model",
+      path: ["model"],
+    });
+  }
+});
 
 export function validateSelectedWorktreeBranch(value: {
   useSelectedBranchForWorktree?: boolean;
@@ -73,13 +84,22 @@ export function validateSelectedWorktreeBranch(value: {
 }
 
 export const CreateExecutionHostChatRequestSchema = z.object({
+  agentConfig: ChatAgentConfigInputSchema.optional(),
   name: z.string().trim().max(100, "name cannot exceed 100 characters").optional(),
   parentChatId: z.string().trim().min(1, "parentChatId must be non-empty when provided").max(500).optional(),
   directory: z.string().trim().min(1, "directory is required"),
   adapter: z.enum(HARNESS_ADAPTER_IDS),
-  model: ModelConfigSchema,
+  model: ModelConfigSchema.optional(),
   startWithPlan: z.boolean().optional(),
-}).strict();
+}).strict().superRefine((value, ctx) => {
+  if (!value.model && !value.agentConfig) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "model is required unless agentConfig provides a default model",
+      path: ["model"],
+    });
+  }
+});
 
 export const UpdateChatRequestSchema = z.object({
   name: EntityNameSchema.optional(),

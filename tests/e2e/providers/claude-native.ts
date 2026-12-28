@@ -209,8 +209,8 @@ async function execute(frame: Record<string, unknown>): Promise<void> {
   let answer: string;
   const secret = secretRequest(prompt);
   if (prompt.includes("[agent-instructions-check]")) {
-    const plugin = argument("--plugin-dir");
-    answer = await instructionReport(appendedSystemPrompt, plugin ? [join(plugin, "skills")] : []);
+    const plugins = allArguments("--plugin-dir");
+    answer = await instructionReport(appendedSystemPrompt, plugins.map((plugin) => join(plugin, "skills")));
   } else if (prompt.includes("[tool-inventory]")) {
     const names = [
       ...allowedBuiltins.filter((name) => !disallowedTools.has(name)),
@@ -224,7 +224,9 @@ async function execute(frame: Record<string, unknown>): Promise<void> {
     } else if (probe) {
       value = (await runPreToolUseHooks(probe, {})) ? "denied" : "allowed";
     }
-    await call("return_result", { names, value });
+    if (names.includes("return_result")) {
+      await call("return_result", { names, value });
+    }
     answer = JSON.stringify({ names, value });
   } else if (prompt.startsWith("Subagent secret check: ")) {
     const spec = JSON.parse(prompt.slice("Subagent secret check: ".length)) as { saved: string; missing: string };

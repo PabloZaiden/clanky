@@ -189,7 +189,13 @@ function extractMcpServerKeys(params: Record<string, unknown>): string[] {
 function execute(session: Session): void {
   if (session.prompt.includes("[tool-inventory]")) {
     const names = session.offered?.map(tool => tool.name).sort() ?? [];
-    const report = (value: unknown) => requestTool(session, "return_result", { names, value });
+    const report = (value: unknown) => {
+      if (names.includes("return_result")) {
+        requestTool(session, "return_result", { names, value });
+      } else {
+        finish(session, JSON.stringify({ names, value }));
+      }
+    };
     if (names.includes("custom_quote")) {
       requestTool(session, "custom_quote", {}, error => {
         if ((error as { code?: string }).code !== "invalid_arguments") return finish(session, "Expected input rejection");

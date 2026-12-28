@@ -27,7 +27,7 @@ import type { HarnessUsageSnapshot, SubscriptionLimitsSnapshot, TokenCounts } fr
 import type { ClankyControlContext } from "@/shared/clanky-control";
 import type { ControlToolConnection } from "../../core/control-tool-transport";
 import { buildAgentInstructions } from "@/shared/agent-instructions";
-import { harnessSkills } from "../../core/harness-skills";
+import { prepareChatSkills, type PreparedChatSkills } from "../../core/harness-skills";
 import { controlResultContent } from "@/shared/control-tool-result";
 import { isReadRecord as isRecord } from "@/shared/record";
 import { ListSecretsSchema, RequestSecretSchema } from "@/contracts/schemas/harness-secret";
@@ -97,6 +97,7 @@ interface Conversation {
   pump: Promise<void>;
   closing: boolean;
   admitting: boolean;
+  stagedSkills?: PreparedChatSkills;
   active?: { context?: ClankyControlContext; abort: AbortController };
   ownedSubagents: Set<string>;
   pendingSecretCalls: PendingSecretCall[];
@@ -417,10 +418,8 @@ export class ClaudeBackend implements Backend {
       if (!conversation) throw new HarnessError("harness_session_not_owned", "The Claude conversation is not initialized.");
       return conversation;
     };
-    const [mcp, skills] = await Promise.all([
-      this.nativeTools(binding, current),
-      binding.controlTools ? harnessSkills() : undefined,
-    ]);
+    const mcp = await this.nativeTools(binding, current);
+    const stagedSkills = binding.controlTools ? await prepareChatSkills(mcp?.skills) : undefined;
     const scoped = mcp?.scoped;
     const selectedMcp = selectWorkspaceMcpServers(this.mcpServers, scoped);
     const knownServerKeys = [...this.mcpServers.map((endpoint) => endpoint.serverKey)]
@@ -484,13 +483,16 @@ export class ClaudeBackend implements Backend {
       return {};
     };
     const options: Options = {
-      ...(skills ? { plugins: [{ type: "local", path: skills.plugin }] } : {}),
+      ...(stagedSkills && stagedSkills.plugins.length > 0
+        ? { plugins: stagedSkills.plugins.map((path) => ({ type: "local", path })) }
+        : {}),
       systemPrompt: {
         type: "preset", preset: "claude_code",
         append: buildAgentInstructions({
           controlTools: binding.controlTools,
           operationTools: mcp?.operationTools === true,
           htmlArtifacts: mcp?.htmlArtifacts === true,
+          baseSkills: mcp?.skills?.inheritBase !== false,
           chatId: binding.controlChatId,
           customInstructions,
         }),
@@ -545,22 +547,29 @@ export class ClaudeBackend implements Backend {
         SubagentStop: [{ hooks: [subagentLifecycle] }],
       },
     };
-    const native = runtime.open(options, (state, sessionId) => {
-      if (!conversation || sessionId !== binding.nativeId || conversation.closing) return;
-      if (state === "running" && !conversation.active && !conversation.faulted && !conversation.translator.interrupted) {
-        this.beginTurn(conversation, undefined);
-      }
-      this.finishIdleTurn(conversation);
-      if (state === "idle" && !conversation.pendingTerminal && !conversation.admitting
-        && !conversation.translator.processing && conversation.active && !conversation.active.context) {
-        this.endTurn(conversation);
-      }
-      this.events.publish(binding.nativeId, { type: "activity.changed", scope: { kind: "principal" } });
-      for (const changed of conversation.activityChanged) changed();
-    });
+    let native: ReturnType<typeof runtime.open>;
+    try {
+      native = runtime.open(options, (state, sessionId) => {
+        if (!conversation || sessionId !== binding.nativeId || conversation.closing) return;
+        if (state === "running" && !conversation.active && !conversation.faulted && !conversation.translator.interrupted) {
+          this.beginTurn(conversation, undefined);
+        }
+        this.finishIdleTurn(conversation);
+        if (state === "idle" && !conversation.pendingTerminal && !conversation.admitting
+          && !conversation.translator.processing && conversation.active && !conversation.active.context) {
+          this.endTurn(conversation);
+        }
+        this.events.publish(binding.nativeId, { type: "activity.changed", scope: { kind: "principal" } });
+        for (const changed of conversation.activityChanged) changed();
+      });
+    } catch (error) {
+      await stagedSkills?.cleanup();
+      throw error;
+    }
     conversation = {
       native, translator, info: { id: binding.nativeId, binding, model, title, createdAt: new Date().toISOString() },
       pump: Promise.resolve(), closing: false, admitting: false,
+      stagedSkills,
       ownedSubagents: new Set(), pendingSecretCalls: [],
       receivedInputs: new Set(), activityChanged: new Set(),
       limitsObservedAtMs: 0, rateLimitEvents: new Map(), limitsFetchedAt: 0, limitsDirty: false, limitsUnavailable: false,
@@ -694,7 +703,7 @@ export class ClaudeBackend implements Backend {
       ...(allowRequestSecret ? [{ ...secretToolDefinition, inputSchema: z.toJSONSchema(RequestSecretSchema) }] : []),
       ...(allowListSecrets ? [{ ...listSecretsToolDefinition, inputSchema: z.toJSONSchema(ListSecretsSchema) }] : []),
     ];
-    if (!tools.length && !scoped) return undefined;
+    if (!tools.length && !scoped && !inventory?.skills) return undefined;
     let server: ReturnType<typeof createSdkMcpServer> | undefined;
     if (tools.length) {
       server = createSdkMcpServer({ name: "clanky", version: "1.0.0" });
@@ -728,6 +737,7 @@ export class ClaudeBackend implements Backend {
     return {
       server,
       scoped,
+      skills: inventory?.skills,
       allowRequestSecret,
       allowListSecrets,
       registeredNames: new Set(tools.map((tool) => tool.name)),
@@ -1093,6 +1103,10 @@ export class ClaudeBackend implements Backend {
     this.endTurn(conversation);
     this.cancelQuestions(id);
     try { await conversation.native.close(); await conversation.pump; } finally {
+      if (conversation.stagedSkills) {
+        await conversation.stagedSkills.cleanup();
+        conversation.stagedSkills = undefined;
+      }
       this.conversations.delete(id);
       this.events.closeSession(id);
     }

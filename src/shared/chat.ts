@@ -22,6 +22,7 @@ import { isQuestionOpen } from "./harness-questions";
 import type { TokenUsageSummary } from "./harness-usage";
 import type { CollaborationCreator } from "./collaboration";
 import type { HarnessAdapter } from "./harness-events";
+import type { ChatAgentProfile } from "./agent-profile";
 
 export type { ModelConfig };
 
@@ -59,6 +60,7 @@ export type ChatSource =
 export interface ChatConfig {
   id: string;
   automationContext?: { runId: string; step?: string } | { folder: string; repository?: string };
+  agentProfile?: ChatAgentProfile;
   creator?: CollaborationCreator;
   name: string;
   workspaceId?: string;

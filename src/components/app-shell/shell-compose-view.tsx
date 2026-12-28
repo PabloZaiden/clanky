@@ -90,12 +90,16 @@ export function ComposeView(props: ComposeViewProps) {
   if (kind === "chat") {
     const { runId, step, folder, ownerRepository } = props.route;
     const back = automationBackRoute(props.route);
-    const context = runId ? { runId, step } : folder ? { folder, repository: ownerRepository } : undefined;
+    const isAgentRun = props.route["agentRun"] === "1" && Boolean(runId);
+    const context = !isAgentRun
+      ? (runId ? { runId, step } : folder ? { folder, repository: ownerRepository } : undefined)
+      : undefined;
     if (back && !composeWorkspace) return <ErrorState title="Workspace unavailable" />;
     return (
       <ComposeChatView
-        key={runId ?? props.route["automationId"] ?? "chat"}
+        key={`${runId ?? props.route["automationId"] ?? "chat"}:${isAgentRun ? "agent" : "edit"}`}
         automationLink={back && context ? { back, context } : undefined}
+        initialAgentRun={isAgentRun && runId ? { runId, step, back } : undefined}
         composeWorkspace={composeWorkspace}
         returnToHome={props.returnToHome}
         chats={chats}

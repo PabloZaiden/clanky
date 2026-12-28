@@ -5,6 +5,7 @@
  */
 
 export * from "./file-system";
+export * from "./agent-profile";
 export * from "./environments";
 export * from "./github-references";
 export * from "./provider-auth";

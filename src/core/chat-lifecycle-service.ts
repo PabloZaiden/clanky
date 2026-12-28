@@ -57,6 +57,13 @@ import type { KeyedOperationQueue } from "../utils/keyed-operation-queue";
 import type { ChatHistoryExportService } from "./chat-history-export-service";
 import { conversationAttachmentService } from "./conversation-attachment-service";
 import { resourcePrivacyEventEmitter } from "./event-emitter";
+import { preferencesManager } from "./preferences-manager";
+import {
+  assertBundleInstructionsWithinLimit,
+  resolveChatAgentProfile,
+  type ResolvedChatAgentProfile,
+} from "./agent-profile-loader";
+import type { ModelConfig } from "@/shared/model";
 
 const log = createLogger("chat-lifecycle-service");
 
@@ -79,18 +86,39 @@ function createChatState(id: string, options: CreateChatOptions | CreateExecutio
   return state;
 }
 
+function resolveChatModelConfig(
+  options: CreateChatOptions | CreateExecutionHostChatOptions,
+  defaultModel?: ModelConfig,
+): ModelConfig {
+  if (options.modelProviderID && options.modelID) {
+    return {
+      providerID: options.modelProviderID,
+      modelID: options.modelID,
+      variant: options.modelVariant ?? "",
+    };
+  }
+  if (defaultModel) {
+    return {
+      providerID: defaultModel.providerID,
+      modelID: defaultModel.modelID,
+      variant: defaultModel.variant ?? "",
+    };
+  }
+  throw new DomainError(
+    "invalid_agent_config",
+    "A model must be provided because the selected agent configuration does not define a default model.",
+  );
+}
+
 function sharedChatConfig(
   options: CreateChatOptions | CreateExecutionHostChatOptions,
   parentChat: Chat | undefined,
   now: string,
+  model: ModelConfig,
 ) {
   return {
     ...(parentChat ? { parentChatId: parentChat.config.id } : {}),
-    model: {
-      providerID: options.modelProviderID,
-      modelID: options.modelID,
-      variant: options.modelVariant ?? "",
-    },
+    model,
     startWithPlan: options.startWithPlan === true,
     autoApprovePermissions: true,
     ...(options.isPrivate === true || (options.isPrivate === undefined && parentChat?.config.isPrivate === true)
@@ -280,11 +308,14 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     const nextGeneratedSuffix = chatNameStats
       ? Math.max(chatNameStats.standaloneChatCount + 1, chatNameStats.maxGeneratedSuffix + 1)
       : 1;
-    const name = explicitName || buildGeneratedChatName(workspace.name, nextGeneratedSuffix);
-    const chat: Chat = {
+    const provisionalModel: ModelConfig = (options.modelProviderID && options.modelID)
+      ? { providerID: options.modelProviderID, modelID: options.modelID, variant: options.modelVariant ?? "" }
+      : { providerID: "", modelID: "", variant: "" };
+    const provisionalName = explicitName || buildGeneratedChatName(workspace.name, nextGeneratedSuffix);
+    const baseChat: Chat = {
       config: {
         id,
-        name,
+        name: provisionalName,
         workspaceId: options.workspaceId,
         source: {
           kind: "workspace",
@@ -292,8 +323,9 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         },
         executionHostBinding: workspace.executionHostBinding,
         scope,
-        ...sharedChatConfig(options, parentChat, now),
+        ...sharedChatConfig(options, parentChat, now, provisionalModel),
         automationContext: options.automationContext,
+        ...(options.agentProfile ? { agentProfile: options.agentProfile } : {}),
         directory: options.directory ?? workspace.directory,
         useWorktree,
         useSelectedBranchForWorktree:
@@ -306,15 +338,17 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       state,
     };
 
+    // When agentConfig is supplied with useWorktree, prepare the worktree first so
+    // manifest loading, contextFiles, skills, and contextModule run against the target branch checkout.
     const shouldPrepareWorktreeOnCreate =
-      chat.config.useWorktree && (options.prepareWorktreeOnCreate ?? false);
-    const prepareBeforeSave = shouldPrepareWorktreeOnCreate && !groupExecution;
-    const initialChat = prepareBeforeSave || !chat.config.useWorktree
-      ? chat
+      baseChat.config.useWorktree && (Boolean(options.agentConfig) || (options.prepareWorktreeOnCreate ?? false));
+    const prepareBeforeSave = shouldPrepareWorktreeOnCreate && (!groupExecution || Boolean(options.agentConfig));
+    const initialChat = prepareBeforeSave || !baseChat.config.useWorktree
+      ? baseChat
       : {
-          ...chat,
+          ...baseChat,
           state: {
-            ...chat.state,
+            ...baseChat.state,
             startupStage: "preparing_workspace" as const,
           },
         };
@@ -333,20 +367,88 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         }
       : initialChat;
 
+    const cleanupPreparedWorktree = async () => {
+      if (prepareBeforeSave && preparedChat.state.worktree) {
+        try {
+          await this.worktree.cleanupWorktree(preparedChat);
+        } catch (cleanupError) {
+          log.warn("Failed to clean up worktree after aborted chat creation", {
+            chatId: id,
+            error: String(cleanupError),
+          });
+        }
+      }
+    };
+
+    let resolvedAgent: ResolvedChatAgentProfile | undefined;
+    let agentBundleToPersist = options.agentBundle;
+    try {
+      if (options.agentConfig) {
+        const agentBaseDirectory = preparedChat.state.worktree?.worktreePath
+          ?? options.directory
+          ?? workspace.directory;
+        const executor = await executionHostService.getCommandExecutor(workspace.executionHostBinding, {
+          directory: agentBaseDirectory,
+          operationId: `chat-agent-init:${id}`,
+          sshKeyTarget: { kind: "workspace", id: workspace.id },
+          provider: workspace.serverSettings.agent.provider,
+          localUserId: requireExecutionOwnerUser().id,
+        });
+        try {
+          resolvedAgent = await timer.measure("agent_profile_resolution", () =>
+            resolveChatAgentProfile({
+              executor,
+              baseDirectory: agentBaseDirectory,
+              input: options.agentConfig!,
+              chatId: id,
+              workspaceId: workspace.id,
+            }),
+          );
+        } finally {
+          closeCommandExecutor(executor);
+        }
+        agentBundleToPersist = resolvedAgent.bundle;
+      }
+
+      const finalModel = resolveChatModelConfig(options, resolvedAgent?.defaultModel);
+      const finalProfile = resolvedAgent?.profile ?? options.agentProfile;
+      const finalName = explicitName || (finalProfile?.name
+        ? `${finalProfile.name} (${nextGeneratedSuffix})`
+        : buildGeneratedChatName(workspace.name, nextGeneratedSuffix));
+
+      if (agentBundleToPersist) {
+        const userInstructions = workspace.includeUserInstructions
+          ? await preferencesManager.getAgentInstructions(requireExecutionOwnerUser().id)
+          : undefined;
+        assertBundleInstructionsWithinLimit(agentBundleToPersist, {
+          userInstructions,
+          workspaceInstructions: workspace.agentInstructions,
+          automationContext: options.automationContext,
+          agentProfile: finalProfile,
+        });
+      }
+
+      preparedChat = {
+        ...preparedChat,
+        config: {
+          ...preparedChat.config,
+          name: finalName,
+          model: finalModel,
+          ...(finalProfile ? { agentProfile: finalProfile } : {}),
+        },
+      };
+    } catch (error) {
+      await cleanupPreparedWorktree();
+      throw error;
+    }
+
     const persistAndEmit = async () => {
       try {
-        await timer.measure("chat_persistence", () => this.state.saveNewChat(preparedChat));
+        await timer.measure("chat_persistence", async () => {
+          await this.state.saveNewChat(preparedChat, agentBundleToPersist);
+        });
       } catch (error) {
-        if (prepareBeforeSave && preparedChat.state.worktree) {
-          try {
-            await this.worktree.cleanupWorktree(preparedChat);
-          } catch (cleanupError) {
-            log.warn("Failed to clean up worktree after aborted chat creation", {
-              chatId: id,
-              error: String(cleanupError),
-            });
-          }
-        }
+        await cleanupPreparedWorktree();
         throw error;
       }
       this.state.emitChatCreated(preparedChat, now);
@@ -356,7 +458,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     } else {
       await persistAndEmit();
     }
-    if (groupExecution && shouldPrepareWorktreeOnCreate) {
+    if (groupExecution && shouldPrepareWorktreeOnCreate && !prepareBeforeSave) {
       try {
         preparedChat = await this.worktree.ensureWorktree(preparedChat);
       } catch (error) {
@@ -473,6 +575,31 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     );
     const id = options.chatId ?? crypto.randomUUID();
     const parentChat = await this.resolveParentChat(options.parentChatId, id);
+    let resolvedAgent: ResolvedChatAgentProfile | undefined;
+    if (options.agentConfig) {
+      const executor = await executionHostService.getCommandExecutor(options.executionHost, {
+        directory: options.directory,
+        operationId: `chat-agent-init:${id}`,
+        sshKeyTarget: { kind: "host", host: options.executionHost.host },
+        localUserId: requireExecutionOwnerUser().id,
+      });
+      try {
+        resolvedAgent = await resolveChatAgentProfile({
+          executor,
+          baseDirectory: options.directory,
+          input: options.agentConfig,
+          chatId: id,
+        });
+      } finally {
+        closeCommandExecutor(executor);
+      }
+    }
+    const finalModel = resolveChatModelConfig(options, resolvedAgent?.defaultModel);
+    if (resolvedAgent) {
+      assertBundleInstructionsWithinLimit(resolvedAgent.bundle, {
+        agentProfile: resolvedAgent.profile,
+      });
+    }
     const state = {
       ...createChatState(id, options),
       connectionStatus: "disconnected" as const,
@@ -481,7 +608,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     const chat: Chat = {
       config: {
         id,
-        name: options.name?.trim() || `${options.executionHost.targetKey} chat`,
+        name: options.name?.trim() || resolvedAgent?.profile.name || `${options.executionHost.targetKey} chat`,
         source: {
           kind: "execution_host",
           adapter: options.adapter,
@@ -490,14 +617,15 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         },
         executionHostBinding: options.executionHost,
         scope: parentChat ? "subagent" : "workspace",
-        ...sharedChatConfig(options, parentChat, now),
+        ...sharedChatConfig(options, parentChat, now, finalModel),
+        ...(resolvedAgent ? { agentProfile: resolvedAgent.profile } : {}),
         directory: options.directory,
         useWorktree: false,
       },
       state,
     };
     const persistAndEmit = async () => {
-      await this.state.saveNewChat(chat);
+      await this.state.saveNewChat(chat, resolvedAgent?.bundle);
       this.state.emitChatCreated(chat, now);
     };
     if (parentChat) {

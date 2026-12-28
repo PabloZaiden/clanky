@@ -3,6 +3,7 @@ import type { PersistedMessage } from "@/shared/conversation";
 import { DEFAULT_CHAT_CONFIG } from "@/shared/chat";
 import { ChatWorktreeGroupSchema } from "@/contracts/schemas/repository-group";
 import { ChatAutomationContextSchema } from "@/contracts/schemas/chat";
+import { ChatAgentProfileSchema } from "@/contracts/schemas/agent-profile";
 import { HARNESS_ADAPTER_IDS } from "@/shared/harness-events";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { requireResourcePersistenceUserId } from "../ownership";
@@ -40,6 +41,7 @@ export const ALLOWED_CHAT_COLUMNS = new Set([
   "start_with_plan",
   "planning_kickoff_message_id",
   "automation_context_json",
+  "agent_profile_json",
   "auto_approve_permissions",
   "skip_base_branch_sync",
   "base_branch",
@@ -224,6 +226,7 @@ export async function chatToRow(chat: Chat, db: SqlExecutor): Promise<Record<str
     start_with_plan: config.startWithPlan ? 1 : 0,
     planning_kickoff_message_id: config.planningKickoffMessageId ?? null,
     automation_context_json: config.automationContext ? JSON.stringify(config.automationContext) : null,
+    agent_profile_json: config.agentProfile ? JSON.stringify(config.agentProfile) : null,
     auto_approve_permissions: config.autoApprovePermissions === false ? 0 : 1,
     skip_base_branch_sync: config.skipBaseBranchSync ? 1 : 0,
     base_branch: config.baseBranch ?? null,
@@ -263,6 +266,8 @@ export function rowToChat(row: Record<string, unknown>): Chat {
     planningKickoffMessageId: (row["planning_kickoff_message_id"] as string | null) ?? undefined,
     automationContext: typeof row["automation_context_json"] === "string"
       ? ChatAutomationContextSchema.parse(JSON.parse(row["automation_context_json"])) : undefined,
+    agentProfile: typeof row["agent_profile_json"] === "string"
+      ? ChatAgentProfileSchema.parse(JSON.parse(row["agent_profile_json"])) : undefined,
     autoApprovePermissions: row["auto_approve_permissions"] === undefined
       || row["auto_approve_permissions"] === null
       || row["auto_approve_permissions"] === 1,

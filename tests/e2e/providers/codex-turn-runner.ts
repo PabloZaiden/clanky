@@ -342,7 +342,9 @@ export async function runCodexTurn(
     } else if (probe) {
       value = runCodexPreToolUseHook(thread, probe).denied ? "denied" : "allowed";
     }
-    await runDynamicTool(active, rpc, "return_result", { names, value });
+    if (names.includes("return_result")) {
+      await runDynamicTool(active, rpc, "return_result", { names, value });
+    }
     return finishTurn(JSON.stringify({ names, value }));
   }
   if (isListSecretsRequest(prompt)) {

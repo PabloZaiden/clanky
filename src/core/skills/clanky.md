@@ -42,7 +42,9 @@ availability. A chat and an unattended run can have different permissions.
   with separate arguments, not shell command strings.
 - For delegated work use `clanky_create_chat` with `parentChat: "current"`,
   without `open: true` (or `parentChatId` with this chat's ID on a creation
-  operation). This keeps the child under the parent's Activity.
+  operation). This keeps the child under the parent's Activity. Pass
+  `agentConfig` (`{ path }` or `{ automationRunId, automationStep }`) to run
+  a chat with a reusable agent configuration or an automation run's context.
   Create a standalone chat only when requested. List children with
   `clanky_list_chats` and `parentChat: "current"`. Use the returned ID to
   read, follow up or interrupt. Sending or steering is not completion.

@@ -42,6 +42,12 @@ the code examples as described below.
   Schedules need a local start, IANA timezone, interval and required inputs.
   Only default-branch or workspace-directory files feed schedules, subject
   to workspace opt-in and local pauses. Git merge is not a separate publish.
+- Shared agent configurations under `.clanky/agents/<folder>/agent.json` can
+  be referenced via `"agent": ".clanky/agents/<folder>"` at the automation
+  root or on individual prompt steps, and prompt steps also accept
+  `contextFiles`, `contextModule`, `skills`, `inheritInstructions`, and
+  `inheritSkills`. Interactive chats can load any `agent.json`,
+  `automation.json`, or completed automation run via `agentConfig`.
 
 ## Give an agent tools
 
