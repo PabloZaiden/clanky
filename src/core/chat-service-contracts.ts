@@ -44,6 +44,10 @@ import type { ReplyToChatQuestionRequest } from "@/contracts/api";
 import type { HarnessAdapter } from "@/shared/harness-events";
 import type { ChatRepositoryBaseSelection } from "@/shared/repository-group";
 
+export type ChatPullRequestRefreshTrigger =
+  | boolean
+  | { immediate?: boolean; requestedAt?: number; ifUnresolvedSince?: number };
+
 export interface CreateChatOptions {
   automationContext?: ChatConfig["automationContext"];
   chatId?: string;
@@ -185,10 +189,15 @@ export interface ChatStatePort {
       expectedStatus?: ChatStatus;
       streaming?: boolean;
       completedTurn?: boolean;
+      refreshPullRequests?: ChatPullRequestRefreshTrigger;
       /** null preserves work recency for transport-only status transitions. */
       statusChangedAt?: string | null;
     },
   ): Promise<Chat>;
+  schedulePullRequestRefresh(
+    chat: Chat,
+    options?: { immediate?: boolean; requestedAt?: number; ifUnresolvedSince?: number },
+  ): void;
   mutateState(
     chatId: string,
     update: (current: Chat) => ChatState | undefined,

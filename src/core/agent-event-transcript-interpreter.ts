@@ -222,6 +222,19 @@ export class AgentEventTranscriptInterpreter {
     timestamp: string,
     kind: AgentTranscriptBlockKind,
   ): AgentEventTranscriptResult {
+    const completeResponseBlock = kind === "response"
+      && event.type === "message.delta"
+      && event.complete === true;
+    if (completeResponseBlock && event.content.length === 0) {
+      const flushedBlocks = this.state.activeBlockKind === "response"
+        ? this.flushActiveBlock(timestamp)
+        : [];
+      return {
+        ...this.createResult(flushedBlocks.length > 0),
+        flushedBlocks,
+      };
+    }
+
     const flushedBlocks = this.startBlock(kind, timestamp);
     if (event.content.length === 0) {
       return {
@@ -241,6 +254,14 @@ export class AgentEventTranscriptInterpreter {
     } else {
       this.state.activeReasoningContent += event.content;
       this.state.reasoningContent += event.content;
+    }
+
+    if (completeResponseBlock) {
+      flushedBlocks.push(...this.flushActiveBlock(timestamp));
+      return {
+        ...this.createResult(true),
+        flushedBlocks,
+      };
     }
 
     const checkpointRequested =

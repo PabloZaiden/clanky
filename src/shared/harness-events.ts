@@ -53,7 +53,7 @@ export type HarnessEventPayload =
   | { type: "activity.changed"; activity?: HarnessActivity }
   | { type: "user.message"; content: string; messageId?: string }
   | { type: "message.start"; messageId: string }
-  | { type: "message.delta"; content: string; messageId?: string }
+  | { type: "message.delta"; content: string; messageId?: string; complete?: boolean }
   | {
       type: "message.complete";
       content: string;

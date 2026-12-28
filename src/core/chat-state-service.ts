@@ -53,7 +53,7 @@ import type { ChatEvent } from "@/shared/events";
 import { createTimestamp } from "@/shared/events";
 import { ChatBusyError, hasRemoteChatContinuity, isStandaloneChat, shouldIncludeConversationTranscriptLog } from "@/shared";
 import { chatEventEmitter, SimpleEventEmitter, subagentEventEmitter } from "./event-emitter";
-import type { ChatStatePort, MarkChatErrorOptions } from "./chat-service-contracts";
+import type { ChatPullRequestRefreshTrigger, ChatStatePort, MarkChatErrorOptions } from "./chat-service-contracts";
 import { closeOpenQuestions, formatHarnessQuestions, reconcileQuestionAnswerAdmissions } from "@/shared/harness-questions";
 import { KeyedOperationQueue } from "../utils/keyed-operation-queue";
 import { HarnessError } from "../backends/harness-errors";
@@ -264,10 +264,22 @@ export class ChatStateService implements ChatStatePort {
       expectedStatus?: ChatStatus;
       streaming?: boolean;
       completedTurn?: boolean;
+      refreshPullRequests?: ChatPullRequestRefreshTrigger;
       statusChangedAt?: string | null;
     } = {},
   ): Promise<Chat> {
     return this.mutations.run(chat.config.id, () => this.persistState(chat, state, options));
+  }
+
+  schedulePullRequestRefresh(
+    chat: Chat,
+    options: { immediate?: boolean; requestedAt?: number; ifUnresolvedSince?: number } = { immediate: true },
+  ): void {
+    void new ChatDirectoryService(this).refreshPullRequests(chat, options).catch((error: unknown) => {
+      log.warn("Could not schedule the pull request refresh", {
+        chatId: chat.config.id, errorType: error instanceof Error ? error.name : "unknown",
+      });
+    });
   }
 
   mutateState(
@@ -335,6 +347,7 @@ export class ChatStateService implements ChatStatePort {
       expectedStatus?: ChatStatus;
       streaming?: boolean;
       completedTurn?: boolean;
+      refreshPullRequests?: ChatPullRequestRefreshTrigger;
       statusChangedAt?: string | null;
       revertAttachmentBlobs?: {
         blobIds: readonly string[];
@@ -456,12 +469,12 @@ export class ChatStateService implements ChatStatePort {
       });
       this.emitParentSubagentChanged(updated, statusTimestamp);
     }
-    if (options.completedTurn) {
-      void new ChatDirectoryService(this).refreshPullRequests(updated, { completedTurn: true }).catch((error: unknown) => {
-        log.warn("Could not schedule the post-turn pull request refresh", {
-          chatId: updated.config.id, errorType: error instanceof Error ? error.name : "unknown",
-        });
-      });
+    const refreshPullRequests = options.refreshPullRequests ?? options.completedTurn;
+    if (refreshPullRequests) {
+      this.schedulePullRequestRefresh(
+        updated,
+        typeof refreshPullRequests === "object" ? refreshPullRequests : { immediate: true },
+      );
     }
     for (const message of questionMessages) {
       this.emitter.emit({

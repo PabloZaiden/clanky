@@ -57,6 +57,7 @@ import type {
   ChatSessionPort,
   ChatStatePort,
   ChatWorktreePort,
+  ChatPullRequestRefreshTrigger,
   DispatchMessageOptions,
   MarkChatErrorOptions,
   NormalizedChatMessageInput,
@@ -216,6 +217,8 @@ interface ChatStreamConsumptionState {
   completedResponse?: { nativeMessageId: string | null; transcriptMessageId: string };
   deletionCheckpointed?: boolean;
   passiveMessage?: boolean;
+  pullRequestRefreshRequestedAt?: number;
+  restoredPendingRefresh?: Set<string>;
 }
 
 interface ChatPromptStartOptions {
@@ -1376,8 +1379,11 @@ export class ChatConversationService implements ChatConversationPort {
       });
       await this.selectNativeMessage(chatId, entry, { ...event, messageId: event.messageId }, recovered);
       if (event.type === "message.delta" && event.delivery) {
+        const currentLength = streamState.interpreter.state.responseContent.length;
         const content = reconcileHarnessDelta(event.content, streamState.interpreter.state.responseContent, event.delivery.offset);
-        if (!content) return;
+        const currentCompletion = event.complete
+          && (event.delivery.offset === undefined || event.delivery.offset + event.content.length >= currentLength);
+        if (!content && !currentCompletion) return;
         event = { ...event, content };
       }
     }
@@ -1385,7 +1391,13 @@ export class ChatConversationService implements ChatConversationPort {
       const state = streamState.interpreter.state;
       const id = `mesh-reasoning:${event.delivery.executionId}:${event.reasoningId}`;
       if (state.activeBlockKind !== "reasoning" || state.currentReasoningLogId !== id) {
-        await this.flushChatStreamBlocksAfterMetadataReload(chatId, streamState, streamState.interpreter.flushActiveBlocks());
+        await this.flushChatStreamBlocksAfterMetadataReload(
+          chatId,
+          streamState,
+          streamState.interpreter.flushActiveBlocks(),
+          { refreshPullRequests: !recovered },
+        );
+        streamState.pullRequestRefreshRequestedAt = undefined;
         const previous = streamState.transcriptMemory.logs.get(id)
           ?? (await this.state.getChat(chatId))?.state.logs.find((entry) => entry.id === id);
         const content = previous?.details?.["responseContent"];
@@ -1451,6 +1463,7 @@ export class ChatConversationService implements ChatConversationPort {
     }
     if (event.type === "request.error") {
       await this.flushChatStreamBlocksAfterMetadataReload(chatId, streamState, streamState.interpreter.flushActiveBlocks());
+      streamState.pullRequestRefreshRequestedAt = undefined;
       streamState.interpreter.acknowledgeCheckpoint();
       native.pendingMessages.clear();
       native.currentMessageId = undefined;
@@ -1607,8 +1620,11 @@ export class ChatConversationService implements ChatConversationPort {
     }
     if (event.type === "message.start") return;
     if (event.type === "message.delta" && event.delivery) {
+      const currentLength = interpreter.state.responseContent.length;
       const content = reconcileHarnessDelta(event.content, interpreter.state.responseContent, event.delivery.offset);
-      if (!content) return;
+      const currentCompletion = event.complete
+        && (event.delivery.offset === undefined || event.delivery.offset + event.content.length >= currentLength);
+      if (!content && !currentCompletion) return;
       event = { ...event, content };
     }
     const streamState: ChatStreamConsumptionState = { ...entry.streamState!, interpreter, passiveMessage: true };
@@ -1655,6 +1671,8 @@ export class ChatConversationService implements ChatConversationPort {
       interpreter.state.responseContent = segments.map((message) => message.content).join("");
       interpreter.state.totalResponseLength = interpreter.state.responseContent.length;
       interpreter.state.responseSegmentCount = segments.length;
+      streamState.restoredPendingRefresh ??= new Set();
+      streamState.restoredPendingRefresh.add(event.messageId);
     }
     native.unfinishedMessageIds.add(event.messageId);
     if (!recovered) await this.recordNativeMessageCheckpoint(chatId, entry);
@@ -2083,6 +2101,7 @@ export class ChatConversationService implements ChatConversationPort {
     chatId: string,
     streamState: ChatStreamConsumptionState,
     blocks: AgentEventTranscriptBlock[],
+    options: { refreshPullRequests?: boolean } = {},
   ): Promise<void> {
     if (blocks.length === 0 || streamState.deletionCheckpointed) {
       return;
@@ -2090,7 +2109,7 @@ export class ChatConversationService implements ChatConversationPort {
     if (!await this.reloadChatStreamMetadata(chatId, streamState)) {
       throw new Error(`Chat not found while flushing stream blocks: ${chatId}`);
     }
-    await this.flushChatStreamBlocks(streamState, blocks);
+    await this.flushChatStreamBlocks(streamState, blocks, undefined, options);
   }
 
   private async handleChatStreamEvent(
@@ -2172,15 +2191,35 @@ export class ChatConversationService implements ChatConversationPort {
     ) {
       return { stop: true };
     }
-    const flushBlocks = () => this.flushChatStreamBlocks(streamState, transcriptResult.flushedBlocks, now);
+    const flushBlocks = () => this.flushChatStreamBlocks(
+      streamState,
+      transcriptResult.flushedBlocks,
+      now,
+      { refreshPullRequests: !recovered },
+    );
     switch (event.type) {
       case "user.message":
+        streamState.pullRequestRefreshRequestedAt = undefined;
+        break;
+
+      case "activity.changed":
+        streamState.pullRequestRefreshRequestedAt = undefined;
         break;
 
       case "message.delta": {
         if (transcriptResult.flushedBlocks.length > 0) await flushBlocks();
+        else if (!recovered && event.complete) {
+          const messageId = event.messageId ?? streamState.interpreter.state.currentMessageId ?? undefined;
+          if (messageId && streamState.restoredPendingRefresh?.delete(messageId)
+            && streamState.interpreter.state.responseContent.trim().length > 0) {
+            const requestedAt = Date.now();
+            this.state.schedulePullRequestRefresh(streamState.chat, { immediate: true, requestedAt });
+            streamState.pullRequestRefreshRequestedAt = requestedAt;
+          }
+        }
         const delta = transcriptResult.responseDelta;
         if (delta) {
+          streamState.pullRequestRefreshRequestedAt = undefined;
           if (delta.isFirstInBlock && !streamState.passiveMessage && !recovered) {
             const turn = this.activeStreams.get(chatId)?.native?.measurement;
             if (turn) turn.firstResponseAt ??= now;
@@ -2202,6 +2241,7 @@ export class ChatConversationService implements ChatConversationPort {
 
       case "reasoning.delta": {
         if (transcriptResult.flushedBlocks.length > 0) await flushBlocks();
+        streamState.pullRequestRefreshRequestedAt = undefined;
         const delta = transcriptResult.reasoningDelta;
         if (delta) {
           streamState.chat = await this.emitChatLog(streamState.chat, "agent", "AI reasoning...", {
@@ -2219,11 +2259,8 @@ export class ChatConversationService implements ChatConversationPort {
 
       case "tool.start":
       case "tool.complete":
-        await this.flushChatStreamBlocks(
-          streamState,
-          transcriptResult.flushedBlocks,
-          now,
-        );
+        if (transcriptResult.flushedBlocks.length > 0) await flushBlocks();
+        streamState.pullRequestRefreshRequestedAt = undefined;
         if (transcriptResult.tool) {
           if (transcriptResult.tool.isNew && !recovered && event.scope.kind === "principal") {
             const counts = this.activeStreams.get(chatId)?.native?.measurement?.tools;
@@ -2268,13 +2305,21 @@ export class ChatConversationService implements ChatConversationPort {
         }
         break;
 
-      case "message.complete":
+      case "message.complete": {
         if (!streamState.passiveMessage && !recovered && (event.content.length || event.attachments?.length)) {
           const turn = this.activeStreams.get(chatId)?.native?.measurement;
           if (turn) turn.firstResponseAt ??= now;
         }
+        const messageId = event.messageId ?? streamState.interpreter.state.currentMessageId ?? undefined;
         if (transcriptResult.flushedBlocks.length > 0) await flushBlocks();
+        const restoredPending = messageId
+          ? (streamState.restoredPendingRefresh?.delete(messageId) ?? false)
+          : false;
         const completedMessage = transcriptResult.completedMessage;
+        const shouldRefreshRestored = !recovered
+          && restoredPending
+          && Boolean(completedMessage && completedMessage.message.content.trim().length > 0);
+        const restoredRefreshRequestedAt = shouldRefreshRestored ? Date.now() : undefined;
         if (completedMessage?.message.attachments?.length) {
           streamState.chat = await this.updateStreamingAssistantProgress(streamState.chat, {
             messageId: completedMessage.message.id,
@@ -2286,13 +2331,25 @@ export class ChatConversationService implements ChatConversationPort {
             emitDelta: false,
             emitFullMessage: true,
             preserveActiveMessageId: streamState.passiveMessage,
+            refreshPullRequests: restoredRefreshRequestedAt !== undefined
+              ? { immediate: true, requestedAt: restoredRefreshRequestedAt }
+              : false,
           }, streamState.transcriptMemory);
+        } else if (restoredRefreshRequestedAt !== undefined) {
+          this.state.schedulePullRequestRefresh(streamState.chat, {
+            immediate: true,
+            requestedAt: restoredRefreshRequestedAt,
+          });
+        }
+        if (restoredRefreshRequestedAt !== undefined) {
+          streamState.pullRequestRefreshRequestedAt = restoredRefreshRequestedAt;
         }
         streamState.completedResponse = completedMessage && completedMessage.responseLength > 0 ? {
           nativeMessageId: streamState.interpreter.state.currentMessageId,
           transcriptMessageId: completedMessage.message.id,
         } : undefined;
         break;
+      }
 
       case "prompt.complete": {
         const retained = event.outcome === "completed"
@@ -2300,9 +2357,13 @@ export class ChatConversationService implements ChatConversationPort {
             streamState.interpreter.state.currentMessageId ?? "",
           ) === streamState.interpreter;
         if (!retained) {
+          const flushedBlocks = streamState.interpreter.flushActiveBlocks(now);
+          if (flushedBlocks.some((block) => block.kind === "response" && block.content.trim().length > 0)) {
+            streamState.pullRequestRefreshRequestedAt = undefined;
+          }
           await this.flushChatStreamBlocks(
             streamState,
-            streamState.interpreter.flushActiveBlocks(now),
+            flushedBlocks,
             now,
           );
         }
@@ -2336,9 +2397,14 @@ export class ChatConversationService implements ChatConversationPort {
             lastActivityAt: createTimestamp(),
           }, {
             completedTurn: true,
+            refreshPullRequests: streamState.pullRequestRefreshRequestedAt !== undefined
+              ? { ifUnresolvedSince: streamState.pullRequestRefreshRequestedAt }
+              : true,
             statusChangedAt: backend.harness.capabilities.remoteContinuity === 1 ? event.timestamp ?? now : undefined,
           });
         }
+        streamState.pullRequestRefreshRequestedAt = undefined;
+        streamState.restoredPendingRefresh?.clear();
         streamState.interpreter.acknowledgeCheckpoint();
         if (!this.activeStreams.has(chatId)) {
           return { stop: true };
@@ -2347,6 +2413,7 @@ export class ChatConversationService implements ChatConversationPort {
       }
 
       case "request.error": {
+        streamState.pullRequestRefreshRequestedAt = undefined;
         const diagnostic = logHarnessFailure(new DomainError(event.code, event.message, { details: event.details }), {
           adapter: event.scope.native?.adapter, operation: "observe", chatId,
           conversationId: event.scope.native?.conversationId,
@@ -2361,6 +2428,7 @@ export class ChatConversationService implements ChatConversationPort {
       }
 
       case "error":
+        streamState.pullRequestRefreshRequestedAt = undefined;
         if (this.interruptingChats.has(chatId)) {
           await this.flushChatStreamBlocks(
             streamState,
@@ -2442,6 +2510,7 @@ export class ChatConversationService implements ChatConversationPort {
         break;
 
       case "permission.asked":
+        streamState.pullRequestRefreshRequestedAt = undefined;
         if (!this.permissionHandler) {
           streamState.chat = await this.emitChatError(
             streamState.chat,
@@ -2462,7 +2531,8 @@ export class ChatConversationService implements ChatConversationPort {
 
       case "question.asked":
       case "question.resolved": {
-        await this.flushChatStreamBlocks(streamState, transcriptResult.flushedBlocks, now);
+        if (transcriptResult.flushedBlocks.length > 0) await flushBlocks();
+        streamState.pullRequestRefreshRequestedAt = undefined;
         if (!this.questionHandler) throw new HarnessError("harness_unsupported_feature", "Chat question handling is unavailable.");
         const previous = streamState.completedResponse;
         const reuseMessage = previous && event.type === "question.asked" && (
@@ -2487,9 +2557,12 @@ export class ChatConversationService implements ChatConversationPort {
     streamState: ChatStreamConsumptionState,
     blocks: AgentEventTranscriptBlock[],
     activityTimestamp = createTimestamp(),
+    options: { refreshPullRequests?: boolean } = {},
   ): Promise<void> {
     for (const block of blocks) {
       if (block.kind === "response" && block.messageId) {
+        const refreshPullRequests = Boolean(options.refreshPullRequests && block.content.trim().length > 0);
+        const requestedAt = refreshPullRequests ? Date.now() : undefined;
         streamState.chat = await this.updateStreamingAssistantProgress(streamState.chat, {
           messageId: block.messageId,
           content: block.content,
@@ -2499,7 +2572,13 @@ export class ChatConversationService implements ChatConversationPort {
           emitDelta: false,
           emitFullMessage: true,
           preserveActiveMessageId: streamState.passiveMessage,
+          refreshPullRequests: requestedAt !== undefined ? { immediate: true, requestedAt } : false,
         }, streamState.transcriptMemory);
+        if (requestedAt !== undefined) {
+          streamState.pullRequestRefreshRequestedAt = requestedAt;
+          const currentMessageId = streamState.interpreter.state.currentMessageId;
+          if (currentMessageId) streamState.restoredPendingRefresh?.delete(currentMessageId);
+        }
       } else if (block.kind === "reasoning") {
         streamState.chat = await this.emitChatLog(streamState.chat, "agent", "AI reasoning...", {
           logKind: "reasoning",
@@ -2602,6 +2681,7 @@ export class ChatConversationService implements ChatConversationPort {
       emitDelta,
       emitFullMessage,
       preserveActiveMessageId = false,
+      refreshPullRequests = false,
     }: {
       messageId: string | null;
       content: string;
@@ -2613,6 +2693,7 @@ export class ChatConversationService implements ChatConversationPort {
       emitDelta?: boolean;
       emitFullMessage?: boolean;
       preserveActiveMessageId?: boolean;
+      refreshPullRequests?: ChatPullRequestRefreshTrigger;
     },
     memory: ChatTranscriptMemory,
   ): Promise<Chat> {
@@ -2653,6 +2734,7 @@ export class ChatConversationService implements ChatConversationPort {
     const updated = shouldPersist
       ? await this.updateState(chat, nextState, {
         transcriptChanges: createTranscriptChangeSet(nextState, transcriptUpserts),
+        ...(refreshPullRequests ? { refreshPullRequests } : {}),
       })
       : { config: chat.config, state: nextState };
     if (shouldPersist) {
@@ -3044,6 +3126,7 @@ export class ChatConversationService implements ChatConversationPort {
       expectedStatus?: ChatStatus;
       streaming?: boolean;
       completedTurn?: boolean;
+      refreshPullRequests?: ChatPullRequestRefreshTrigger;
       statusChangedAt?: string | null;
     },
   ): Promise<Chat> {

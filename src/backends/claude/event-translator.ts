@@ -14,6 +14,7 @@ export class ClaudeEventTranslator {
   private readonly tools = new Map<string, { name: string; input: unknown }>();
   private readonly streamed = new Map<string, string>();
   private readonly started = new Set<string>();
+  private readonly textBlocks = new Map<string, boolean>();
   private readonly finished = new Set<string>();
   private readonly snapshots = new Map<string, { id: string; text: string }>();
   private readonly reasoning = new Set<string>();
@@ -50,10 +51,19 @@ export class ClaudeEventTranslator {
         return [];
       }
       const messageId = this.streamIds.get(key);
+      if (event.type === "content_block_start" && messageId) {
+        if (event.content_block.type === "text") {
+          this.textBlocks.set(`${messageId}:${event.index}`, false);
+        }
+        return [];
+      }
       if (event.type === "content_block_delta" && messageId) {
         if (event.delta.type === "text_delta") {
           const start = !this.started.has(messageId);
           this.started.add(messageId);
+          if (event.delta.text.length > 0) {
+            this.textBlocks.set(`${messageId}:${event.index}`, true);
+          }
           this.streamed.set(messageId, (this.streamed.get(messageId) ?? "") + event.delta.text);
           return [
             ...(start ? [wrap({ type: "message.start", messageId })] : []),
@@ -66,11 +76,20 @@ export class ClaudeEventTranslator {
           return [wrap({ type: "reasoning.delta", reasoningId, content: event.delta.thinking })];
         }
       }
+      if (event.type === "content_block_stop" && messageId) {
+        const blockKey = `${messageId}:${event.index}`;
+        const hasText = this.textBlocks.get(blockKey);
+        this.textBlocks.delete(blockKey);
+        return hasText ? [wrap({ type: "message.delta", messageId, content: "", complete: true })] : [];
+      }
       if (event.type === "message_stop" && messageId) {
         const text = this.streamed.get(messageId) ?? "";
         const visible = this.started.delete(messageId);
         this.streamed.delete(messageId);
         this.streamIds.delete(key);
+        for (const blockKey of this.textBlocks.keys()) {
+          if (blockKey.startsWith(`${messageId}:`)) this.textBlocks.delete(blockKey);
+        }
         this.finished.add(messageId);
         if (this.finished.size > 256) this.finished.delete(this.finished.values().next().value!);
         return visible ? [wrap({ type: "message.complete", messageId, content: text })] : [];

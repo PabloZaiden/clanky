@@ -15,6 +15,7 @@ import {
 
 export class OpenCodeEventTranslator {
   private readonly messages = new Map<string, Map<number, string>>();
+  private readonly streamedTextParts = new Map<string, Set<number>>();
   private readonly tools = new Map<string, { name: string; input?: unknown }>();
   private lastSequence?: number;
   private readonly childInputs = new Map<string, string>();
@@ -68,15 +69,32 @@ export class OpenCodeEventTranslator {
         return [wrap({ type: "error", ...translateOpenCodeFailure(event.data.error), message: event.data.error.message }), wrap({ type: "activity.changed" })];
       case "session.step.started":
         return this.startMessage(event.data.assistantMessageID).map(wrap);
-      case "session.text.delta":
-        return [
-          ...this.startMessage(event.data.assistantMessageID).map(wrap),
-          wrap({ type: "message.delta", content: event.data.delta, messageId: event.data.assistantMessageID }),
-        ];
+      case "session.text.delta": {
+        const events = this.startMessage(event.data.assistantMessageID).map(wrap);
+        if (event.data.delta.length > 0) {
+          let streamed = this.streamedTextParts.get(event.data.assistantMessageID);
+          if (!streamed) {
+            streamed = new Set();
+            this.streamedTextParts.set(event.data.assistantMessageID, streamed);
+          }
+          streamed.add(event.data.ordinal);
+        }
+        events.push(wrap({ type: "message.delta", content: event.data.delta, messageId: event.data.assistantMessageID }));
+        return events;
+      }
       case "session.text.ended": {
         const events = this.startMessage(event.data.assistantMessageID).map(wrap);
         const parts = this.messages.get(event.data.assistantMessageID)!;
         parts.set(event.data.ordinal, event.data.text);
+        const hadDelta = this.streamedTextParts.get(event.data.assistantMessageID)?.delete(event.data.ordinal) ?? false;
+        if (hadDelta || event.data.text.length > 0) {
+          events.push(wrap({
+            type: "message.delta",
+            content: hadDelta ? "" : event.data.text,
+            messageId: event.data.assistantMessageID,
+            complete: true,
+          }));
+        }
         return events;
       }
 
@@ -85,10 +103,12 @@ export class OpenCodeEventTranslator {
         if (!parts) throw new HarnessError("harness_event_gap", "A native step completed without its observed start.");
         const content = [...parts.entries()].sort(([left], [right]) => left - right).map(([, text]) => text).join("\n");
         this.messages.delete(event.data.assistantMessageID);
+        this.streamedTextParts.delete(event.data.assistantMessageID);
         return [wrap({ type: "message.complete", content, messageId: event.data.assistantMessageID })];
       }
       case "session.step.failed":
         this.messages.delete(event.data.assistantMessageID);
+        this.streamedTextParts.delete(event.data.assistantMessageID);
         return [];
       case "session.reasoning.delta":
         return [wrap({ type: "reasoning.delta", content: event.data.delta,
