@@ -260,7 +260,7 @@ export function useTranscriptResource<TResource, TSnapshot>(
   const initialCacheUrl = buildSnapshotUrl(baseUrl);
   const initialCached = readTranscriptCache<TResource>(initialCacheUrl);
   const [localResource, setLocalResource] = useState<TResource | null>(
-    initialCached ? (options.mergeResource?.(initialResource, initialCached.resource) ?? initialCached.resource) : initialResource,
+    initialResource ?? initialCached?.resource ?? null,
   );
   const [transcript, setTranscriptState] = useState<ChatTranscript>(
     () => initialCached?.transcript ?? createEmptyTranscript(),
@@ -399,12 +399,20 @@ export function useTranscriptResource<TResource, TSnapshot>(
       hasBaselineRef.current = true;
       committedResource = cachedInitial.resource;
       committedTranscript = cachedInitial.transcript;
-      const mergedInitial = settings.current.mergeResource?.(
-        settings.current.initialResource ?? null,
-        cachedInitial.resource,
-      ) ?? cachedInitial.resource;
-      resourceRef.current = mergedInitial;
-      setResource(mergedInitial);
+      // Keep cached snapshots isolated from live shared/caller resource metadata;
+      // only seed from the cache when no live resource is present yet.
+      const existingResource = settings.current.resourceState
+        ? getResource()
+        : settings.current.initialResource ?? null;
+      if (existingResource !== null) {
+        resourceRef.current = existingResource;
+        if (!settings.current.resourceState) {
+          setLocalResource(existingResource);
+        }
+      } else {
+        resourceRef.current = cachedInitial.resource;
+        setResource((current) => current ?? cachedInitial.resource);
+      }
       setTranscript(withToolDetails(cachedInitial.transcript));
       setLoading(false);
     } else {
@@ -626,7 +634,7 @@ export function useTranscriptResource<TResource, TSnapshot>(
       historyController.current?.abort();
       historyController.current = null;
     };
-  }, [baseUrl, clearResource, resourceId, resourceLabel, setResource, setTranscript, withToolDetails]);
+  }, [baseUrl, clearResource, getResource, resourceId, resourceLabel, setResource, setTranscript, withToolDetails]);
 
   const { status: realtimeStatus } = useRealtime<ContentEvent>({
     targets: { [STREAMS[stream].target]: resourceId },
