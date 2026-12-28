@@ -18,6 +18,45 @@ export function BranchOption({ label = "Base branch", ...props }: ComponentProps
   );
 }
 
+export function ChatSelectOption({
+  id,
+  icon,
+  label,
+  valueLabel,
+  value,
+  disabled,
+  onChange,
+  children,
+}: {
+  id: string;
+  icon?: ReactNode;
+  label: string;
+  valueLabel: string;
+  value: string;
+  disabled?: boolean;
+  onChange: (value: string) => void;
+  children: ReactNode;
+}) {
+  return (
+    <div className="relative flex min-h-[57px] items-center gap-3.5 rounded-lg px-2.5 py-2 focus-within:outline-2 focus-within:outline-(--wapp-primary) has-[select:disabled]:opacity-60">
+      {icon}
+      <span className="shrink-0 text-base font-medium" aria-hidden="true">{label}</span>
+      <span className="ml-auto min-w-0 truncate" aria-hidden="true">{valueLabel}</span>
+      <DestinationIcon name="down" />
+      <select
+        id={id}
+        aria-label={label}
+        value={value}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.value)}
+        className="absolute inset-0 m-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-default"
+      >
+        {children}
+      </select>
+    </div>
+  );
+}
+
 export function ChatOption({ icon, label, checked, disabled, onChange }: {
   icon?: ReactNode;
   label: string;
