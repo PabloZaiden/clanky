@@ -194,7 +194,11 @@
   color: var(--wapp-muted);
 }
 
-:where(:root:not([data-wapp-touch])) .clanky-work-disclosure:hover {
+button.clanky-work-disclosure {
+  cursor: pointer;
+}
+
+:where(:root:not([data-wapp-touch])) button.clanky-work-disclosure:hover {
   color: var(--wapp-text);
 }
 
@@ -218,11 +222,6 @@
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-}
-
-[data-tool-group-inline="true"] .clanky-work-row {
-  margin-left: -6px;
-  width: calc(100% + 6px);
 }
 
 .clanky-work-list-scroll {
