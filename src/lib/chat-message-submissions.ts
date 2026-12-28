@@ -9,6 +9,7 @@ import {
   getClientStorageScope,
   subscribeClientSession,
 } from "@/platform/web/client-session";
+import { clankyClientRuntime } from "@/platform/web/runtime";
 import type { ConversationComposerPendingSubmission } from "../components/conversation-composer/types";
 import type { ChatSendMessageHandler } from "../components/chat-details/types";
 import { apiRequest } from "./api-client";
@@ -45,7 +46,13 @@ export interface StartChatMessageSubmissionOptions {
   onBackgroundFailure?: (error: string) => void;
 }
 
+export interface ChatMessageSubmissionDeletionHandle {
+  discard: () => void;
+  restore: () => void;
+}
+
 interface ActiveOrFailedSubmission {
+  scope: string;
   status: "submitting" | "failed";
   message: string;
   attachments: ComposerAttachment[];
@@ -55,10 +62,11 @@ interface ActiveOrFailedSubmission {
 }
 
 interface ChatSubmissionRecord {
-  scope: string;
   chatId: string;
   entry: ActiveOrFailedSubmission | null;
   completedSubmissionId: number;
+  version: number;
+  pendingDeletions: number;
   snapshot: ChatMessageSubmissionSnapshot;
   listeners: Set<() => void>;
   mountedAdapters: Set<MountedChatComposerCallbacks>;
@@ -71,11 +79,17 @@ const EMPTY_SNAPSHOT: ChatMessageSubmissionSnapshot = {
 };
 
 const records = new Map<string, ChatSubmissionRecord>();
-let sessionSubscriptionInitialized = false;
 let lastObservedScope = "";
 
-function recordKey(scope: string, chatId: string): string {
-  return `${scope}\0${chatId}`;
+function getSubmissionSessionScope(): string {
+  const runtime = clankyClientRuntime.getSnapshot();
+  const session = getClientSession();
+  const ready = runtime.ready && (!session.enabled || (session.ready && session.authenticated));
+  if (!ready) {
+    return "";
+  }
+  const scope = session.enabled ? getClientStorageScope() : runtime.scope;
+  return `${runtime.generation}:${session.generation}:${scope}`;
 }
 
 function createSnapshot(record: ChatSubmissionRecord): ChatMessageSubmissionSnapshot {
@@ -103,61 +117,71 @@ function notifyRecord(record: ChatSubmissionRecord): void {
   }
 }
 
-function pruneIfIdle(key: string, record: ChatSubmissionRecord): void {
-  if (!record.entry && record.listeners.size === 0 && record.mountedAdapters.size === 0) {
-    records.delete(key);
+function pruneIfIdle(chatId: string, record: ChatSubmissionRecord): void {
+  if (
+    !record.entry
+    && record.pendingDeletions === 0
+    && record.listeners.size === 0
+    && record.mountedAdapters.size === 0
+  ) {
+    records.delete(chatId);
   }
 }
 
-function abortAndClearRecordsForMismatch(currentScope: string, clearAll: boolean): void {
-  for (const [key, record] of Array.from(records.entries())) {
-    if (!clearAll && record.scope === currentScope) {
-      continue;
+function abortAndClearRecordsForMismatch(currentScope: string): void {
+  for (const [chatId, record] of Array.from(records.entries())) {
+    let changed = false;
+    if (record.entry && (currentScope === "" || record.entry.scope !== currentScope)) {
+      const controller = record.entry.controller;
+      record.entry = null;
+      record.version += 1;
+      if (controller && !controller.signal.aborted) {
+        controller.abort();
+      }
+      changed = true;
+    } else if (record.pendingDeletions > 0) {
+      record.version += 1;
     }
-    const controller = record.entry?.controller;
-    record.entry = null;
-    if (controller && !controller.signal.aborted) {
-      controller.abort();
+    if (record.completedSubmissionId !== 0) {
+      record.completedSubmissionId = 0;
+      changed = true;
     }
-    notifyRecord(record);
-    pruneIfIdle(key, record);
+    if (changed) {
+      notifyRecord(record);
+    }
+    pruneIfIdle(chatId, record);
   }
 }
 
-function ensureSessionSubscription(): void {
-  if (sessionSubscriptionInitialized) {
+function syncSubmissionSessionScope(): void {
+  const currentScope = getSubmissionSessionScope();
+  if (currentScope === lastObservedScope) {
     return;
   }
-  sessionSubscriptionInitialized = true;
-  lastObservedScope = getClientStorageScope();
-  subscribeClientSession(() => {
-    const session = getClientSession();
-    const currentScope = getClientStorageScope();
-    const loggedOut = session.enabled && !session.authenticated;
-    if (loggedOut || currentScope !== lastObservedScope) {
-      lastObservedScope = currentScope;
-      abortAndClearRecordsForMismatch(currentScope, loggedOut);
-    }
-  });
+  lastObservedScope = currentScope;
+  abortAndClearRecordsForMismatch(currentScope);
 }
 
-function getOrCreateRecord(scope: string, chatId: string): { key: string; record: ChatSubmissionRecord } {
-  ensureSessionSubscription();
-  const key = recordKey(scope, chatId);
-  let record = records.get(key);
+clankyClientRuntime.subscribe(syncSubmissionSessionScope);
+subscribeClientSession(syncSubmissionSessionScope);
+lastObservedScope = getSubmissionSessionScope();
+
+function getOrCreateRecord(chatId: string): ChatSubmissionRecord {
+  let record = records.get(chatId);
   if (!record) {
     record = {
-      scope,
       chatId,
       entry: null,
       completedSubmissionId: 0,
+      version: 0,
+      pendingDeletions: 0,
       snapshot: EMPTY_SNAPSHOT,
       listeners: new Set(),
       mountedAdapters: new Set(),
     };
-    records.set(key, record);
+    records.set(chatId, record);
   }
-  return { key, record };
+  return record;
 }
 
 function deliverChatSnapshot(
@@ -175,21 +199,29 @@ function deliverChatSnapshot(
 }
 
 export function getChatMessageSubmissionSnapshot(chatId: string): ChatMessageSubmissionSnapshot {
-  ensureSessionSubscription();
-  const key = recordKey(getClientStorageScope(), chatId);
-  return records.get(key)?.snapshot ?? EMPTY_SNAPSHOT;
+  const currentScope = getSubmissionSessionScope();
+  if (!currentScope) {
+    return EMPTY_SNAPSHOT;
+  }
+  const record = records.get(chatId);
+  if (!record) {
+    return EMPTY_SNAPSHOT;
+  }
+  if (record.entry && record.entry.scope !== currentScope) {
+    return EMPTY_SNAPSHOT;
+  }
+  return record.snapshot;
 }
 
 export function subscribeChatMessageSubmission(
   chatId: string,
   listener: () => void,
 ): () => void {
-  const scope = getClientStorageScope();
-  const { key, record } = getOrCreateRecord(scope, chatId);
+  const record = getOrCreateRecord(chatId);
   record.listeners.add(listener);
   return () => {
     record.listeners.delete(listener);
-    pruneIfIdle(key, record);
+    pruneIfIdle(chatId, record);
   };
 }
 
@@ -197,18 +229,16 @@ export function registerMountedChatComposer(
   chatId: string,
   callbacks: MountedChatComposerCallbacks,
 ): () => void {
-  const scope = getClientStorageScope();
-  const { key, record } = getOrCreateRecord(scope, chatId);
+  const record = getOrCreateRecord(chatId);
   record.mountedAdapters.add(callbacks);
   return () => {
     record.mountedAdapters.delete(callbacks);
-    pruneIfIdle(key, record);
+    pruneIfIdle(chatId, record);
   };
 }
 
 export function cancelChatMessageSubmission(chatId: string): void {
-  const key = recordKey(getClientStorageScope(), chatId);
-  const record = records.get(key);
+  const record = records.get(chatId);
   const controller = record?.entry?.status === "submitting" ? record.entry.controller : null;
   if (controller && !controller.signal.aborted) {
     controller.abort();
@@ -216,29 +246,107 @@ export function cancelChatMessageSubmission(chatId: string): void {
 }
 
 export function clearFailedChatMessageSubmission(chatId: string): void {
-  const key = recordKey(getClientStorageScope(), chatId);
-  const record = records.get(key);
-  if (!record || record.entry?.status !== "failed") {
+  const record = records.get(chatId);
+  if (!record) {
+    return;
+  }
+  record.version += 1;
+  if (record.entry?.status !== "failed") {
     return;
   }
   record.entry = null;
   notifyRecord(record);
-  pruneIfIdle(key, record);
+  pruneIfIdle(chatId, record);
 }
 
 export function discardChatMessageSubmission(chatId: string): void {
-  const key = recordKey(getClientStorageScope(), chatId);
-  const record = records.get(key);
+  const record = records.get(chatId);
   if (!record) {
     return;
   }
   const controller = record.entry?.controller;
   record.entry = null;
+  record.version += 1;
   if (controller && !controller.signal.aborted) {
     controller.abort();
   }
   notifyRecord(record);
-  pruneIfIdle(key, record);
+  pruneIfIdle(chatId, record);
+}
+
+export function prepareChatMessageSubmissionDeletion(
+  chatId: string,
+): ChatMessageSubmissionDeletionHandle {
+  syncSubmissionSessionScope();
+  const scope = getSubmissionSessionScope();
+  const record = records.get(chatId);
+  if (!scope || !record || !record.entry || record.entry.scope !== scope) {
+    return {
+      discard: () => {
+        discardChatMessageSubmission(chatId);
+      },
+      restore: () => {},
+    };
+  }
+
+  const backup = {
+    scope,
+    message: record.entry.message,
+    attachments: record.entry.attachments,
+    error: record.entry.status === "failed" ? record.entry.error : null,
+  };
+  const controller = record.entry.controller;
+  record.pendingDeletions += 1;
+  record.entry = null;
+  record.version += 1;
+  const suspendedVersion = record.version;
+  if (controller && !controller.signal.aborted) {
+    controller.abort();
+  }
+  notifyRecord(record);
+
+  let settled = false;
+  return {
+    discard: () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      record.pendingDeletions = Math.max(0, record.pendingDeletions - 1);
+      if (scope === getSubmissionSessionScope() && records.get(chatId) === record) {
+        discardChatMessageSubmission(chatId);
+      } else {
+        pruneIfIdle(chatId, record);
+      }
+    },
+    restore: () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      record.pendingDeletions = Math.max(0, record.pendingDeletions - 1);
+      if (
+        scope === getSubmissionSessionScope()
+        && records.get(chatId) === record
+        && record.entry === null
+        && record.version === suspendedVersion
+      ) {
+        record.entry = {
+          scope,
+          status: "failed",
+          message: backup.message,
+          attachments: backup.attachments,
+          uploadProgress: null,
+          error: backup.error,
+          controller: null,
+        };
+        record.version += 1;
+        notifyRecord(record);
+        return;
+      }
+      pruneIfIdle(chatId, record);
+    },
+  };
 }
 
 export async function startChatMessageSubmission({
@@ -251,8 +359,12 @@ export async function startChatMessageSubmission({
   onUnmountedChatSnapshot,
   onBackgroundFailure,
 }: StartChatMessageSubmissionOptions): Promise<boolean | void> {
-  const scope = getClientStorageScope();
-  const { key, record } = getOrCreateRecord(scope, chatId);
+  syncSubmissionSessionScope();
+  const scope = getSubmissionSessionScope();
+  if (!scope) {
+    return false;
+  }
+  const record = getOrCreateRecord(chatId);
   if (record.entry?.status === "submitting") {
     return false;
   }
@@ -260,6 +372,7 @@ export async function startChatMessageSubmission({
   const controller = new AbortController();
   const storedAttachments = stripComposerAttachmentPreviewUrls(attachments);
   const entry: ActiveOrFailedSubmission = {
+    scope,
     status: "submitting",
     message: message ?? "",
     attachments: storedAttachments,
@@ -268,11 +381,23 @@ export async function startChatMessageSubmission({
     controller,
   };
   record.entry = entry;
+  record.version += 1;
   notifyRecord(record);
 
   const isStillCurrent = (): boolean => (
-    record.entry === entry && scope === getClientStorageScope()
+    !controller.signal.aborted
+    && record.entry === entry
+    && scope === getSubmissionSessionScope()
   );
+
+  const clearIfEntryStillActive = (): void => {
+    if (record.entry === entry) {
+      record.entry = null;
+      record.version += 1;
+      notifyRecord(record);
+      pruneIfIdle(chatId, record);
+    }
+  };
 
   try {
     if (model) {
@@ -280,21 +405,27 @@ export async function startChatMessageSubmission({
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ model }),
+        signal: controller.signal,
         action: "Update chat model",
         fallbackMessage: "Failed to update chat model",
       });
-      if (scope === getClientStorageScope()) {
-        deliverChatSnapshot(record, updatedChat, onUnmountedChatSnapshot);
+      if (!isStillCurrent()) {
+        clearIfEntryStillActive();
+        return false;
       }
+      deliverChatSnapshot(record, updatedChat, onUnmountedChatSnapshot);
     }
 
     if (!message && attachments.length === 0) {
-      if (isStillCurrent()) {
-        record.entry = null;
-        record.completedSubmissionId += 1;
-        notifyRecord(record);
-        pruneIfIdle(key, record);
+      if (!isStillCurrent()) {
+        clearIfEntryStillActive();
+        return false;
       }
+      record.entry = null;
+      record.version += 1;
+      record.completedSubmissionId += 1;
+      notifyRecord(record);
+      pruneIfIdle(chatId, record);
       return;
     }
 
@@ -307,7 +438,7 @@ export async function startChatMessageSubmission({
           {
             signal: controller.signal,
             onProgress: (progress) => {
-              if (!controller.signal.aborted && isStillCurrent()) {
+              if (isStillCurrent()) {
                 entry.uploadProgress = progress;
                 notifyRecord(record);
               }
@@ -316,11 +447,7 @@ export async function startChatMessageSubmission({
         );
       } catch (error) {
         if (controller.signal.aborted || isAbortError(error)) {
-          if (record.entry === entry) {
-            record.entry = null;
-            notifyRecord(record);
-            pruneIfIdle(key, record);
-          }
+          clearIfEntryStillActive();
           return false;
         }
         throw error;
@@ -332,12 +459,8 @@ export async function startChatMessageSubmission({
       }
     }
 
-    if (controller.signal.aborted || !isStillCurrent()) {
-      if (record.entry === entry) {
-        record.entry = null;
-        notifyRecord(record);
-        pruneIfIdle(key, record);
-      }
+    if (!isStillCurrent()) {
+      clearIfEntryStillActive();
       return false;
     }
 
@@ -346,10 +469,12 @@ export async function startChatMessageSubmission({
         message: message ?? undefined,
         attachments: uploadedAttachments,
       });
-      if (scope === getClientStorageScope()) {
-        clearStoredConversationComposerDraft(`chat:${chatId}`);
-        deliverChatSnapshot(record, nextChat, onUnmountedChatSnapshot);
+      if (!isStillCurrent()) {
+        clearIfEntryStillActive();
+        return false;
       }
+      clearStoredConversationComposerDraft(`chat:${chatId}`);
+      deliverChatSnapshot(record, nextChat, onUnmountedChatSnapshot);
     } else {
       const data = await apiRequest<{ chat?: Chat }>(`/api/chats/${chatId}/messages`, {
         method: "POST",
@@ -359,60 +484,67 @@ export async function startChatMessageSubmission({
           attachments: uploadedAttachments,
           clientId: getClankyClientId(),
         }),
+        signal: controller.signal,
         action: "Send chat message",
         fallbackMessage: "Failed to send chat message",
       });
-      if (scope === getClientStorageScope()) {
-        clearStoredConversationComposerDraft(`chat:${chatId}`);
-        if (data.chat) {
-          deliverChatSnapshot(record, data.chat, onUnmountedChatSnapshot);
-        } else if (record.mountedAdapters.size > 0) {
-          for (const adapter of record.mountedAdapters) {
-            if (adapter.isActive()) {
-              void adapter.refreshChat();
-            } else {
-              adapter.markChatStarting();
-            }
+      if (!isStillCurrent()) {
+        clearIfEntryStillActive();
+        return false;
+      }
+      clearStoredConversationComposerDraft(`chat:${chatId}`);
+      if (data.chat) {
+        deliverChatSnapshot(record, data.chat, onUnmountedChatSnapshot);
+      } else if (record.mountedAdapters.size > 0) {
+        for (const adapter of record.mountedAdapters) {
+          if (adapter.isActive()) {
+            void adapter.refreshChat();
+          } else {
+            adapter.markChatStarting();
           }
-        } else if (!isActive) {
-          // Realtime updates synchronize the chat list when no detail view is mounted.
         }
+      } else if (!isActive) {
+        // Realtime updates synchronize the chat list when no detail view is mounted.
       }
     }
 
-    if (record.entry === entry) {
-      record.entry = null;
-      record.completedSubmissionId += 1;
-      notifyRecord(record);
-      pruneIfIdle(key, record);
+    if (!isStillCurrent()) {
+      clearIfEntryStillActive();
+      return false;
     }
+    record.entry = null;
+    record.version += 1;
+    record.completedSubmissionId += 1;
+    notifyRecord(record);
+    pruneIfIdle(chatId, record);
     return;
   } catch (error) {
     if (controller.signal.aborted || isAbortError(error)) {
-      if (record.entry === entry) {
-        record.entry = null;
-        notifyRecord(record);
-        pruneIfIdle(key, record);
-      }
+      clearIfEntryStillActive();
+      return false;
+    }
+
+    if (!isStillCurrent()) {
+      clearIfEntryStillActive();
       return false;
     }
 
     const errorMessage = error instanceof Error ? error.message : String(error);
-    if (isStillCurrent()) {
-      if (message !== null || attachments.length > 0) {
-        entry.status = "failed";
-        entry.uploadProgress = null;
-        entry.controller = null;
-        entry.error = errorMessage;
-        notifyRecord(record);
-      } else {
-        record.entry = null;
-        notifyRecord(record);
-        pruneIfIdle(key, record);
-      }
-      if (record.mountedAdapters.size === 0) {
-        onBackgroundFailure?.(errorMessage);
-      }
+    if (message !== null || attachments.length > 0) {
+      entry.status = "failed";
+      entry.uploadProgress = null;
+      entry.controller = null;
+      entry.error = errorMessage;
+      record.version += 1;
+      notifyRecord(record);
+    } else {
+      record.entry = null;
+      record.version += 1;
+      notifyRecord(record);
+      pruneIfIdle(chatId, record);
+    }
+    if (record.mountedAdapters.size === 0) {
+      onBackgroundFailure?.(errorMessage);
     }
     throw error;
   }
