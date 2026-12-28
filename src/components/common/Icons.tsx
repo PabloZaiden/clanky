@@ -291,6 +291,14 @@ export function ListIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   );
 }
 
+export function QueuedMessagesIcon({ className = "", size = "h-4 w-4" }: IconProps) {
+  return (
+    <OutlineIcon className={`${size} ${className}`.trim()}>
+      <path d="M4 6h16M4 12h10M4 18h8M18 13v7M14.5 16.5h7" />
+    </OutlineIcon>
+  );
+}
+
 export function GearIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   return (
     <OutlineIcon className={`${size} ${className}`.trim()}>
