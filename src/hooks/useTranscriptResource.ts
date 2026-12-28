@@ -397,7 +397,6 @@ export function useTranscriptResource<TResource, TSnapshot>(
 
     if (cachedInitial) {
       hasBaselineRef.current = true;
-      committedResource = cachedInitial.resource;
       committedTranscript = cachedInitial.transcript;
       // Keep cached snapshots isolated from live shared/caller resource metadata;
       // only seed from the cache when no live resource is present yet.
@@ -406,10 +405,13 @@ export function useTranscriptResource<TResource, TSnapshot>(
         : settings.current.initialResource ?? null;
       if (existingResource !== null) {
         resourceRef.current = existingResource;
-        if (!settings.current.resourceState) {
+        if (settings.current.resourceState) {
+          committedResource = cachedInitial.resource;
+        } else {
           setLocalResource(existingResource);
         }
       } else {
+        committedResource = cachedInitial.resource;
         resourceRef.current = cachedInitial.resource;
         setResource((current) => current ?? cachedInitial.resource);
       }
