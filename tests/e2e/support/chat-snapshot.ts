@@ -5,7 +5,10 @@ import { LIFECYCLE_TIMEOUT_MS } from "./timeouts";
 
 export interface Snapshot {
   state: { status: string; worktree?: { worktreePath?: string } };
-  transcript: { messages: Array<{ id: string; role: string; content: string }> };
+  transcript: {
+    messages: Array<{ id: string; role: string; content: string }>;
+    toolCalls?: Array<{ id: string; name: string; kind: string; summary: string; outputLabel: string }>;
+  };
 }
 
 export async function waitForIdleSnapshot(

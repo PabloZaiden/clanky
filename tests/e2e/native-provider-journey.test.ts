@@ -36,7 +36,10 @@ interface Chat {
 
 interface Snapshot {
   state: Chat["state"];
-  transcript: { messages: Array<{ role: string; content: string }> };
+  transcript: {
+    messages: Array<{ role: string; content: string }>;
+    toolCalls?: Array<{ name: string; kind: string; summary: string; outputLabel: string }>;
+  };
 }
 
 function describeChat({ state }: Chat): string {
@@ -137,8 +140,16 @@ for (const provider of providers) {
           message: 'List this project.\nControl request: [{"name":"clanky_list_workspaces","input":{}}]',
         }),
       });
-      expect((await idle()).transcript.messages.some((message) =>
+      const listWorkspacesSnapshot = await idle();
+      expect(listWorkspacesSnapshot.transcript.messages.some((message) =>
         message.role === "assistant" && message.content.includes(workspace.id))).toBe(true);
+      expect(listWorkspacesSnapshot.transcript.toolCalls).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          kind: "clanky_workspace",
+          summary: "List workspaces",
+          outputLabel: "Result",
+        }),
+      ]));
 
       const chatWithLimits = await pollUntil(
         readChat,

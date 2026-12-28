@@ -64,6 +64,26 @@ function getToolCategoryLabels(kind: ToolCallKind): ToolCategoryLabels {
       return { singular: "subagent", plural: "subagents" };
     case "ask_user":
       return { singular: "question", plural: "questions" };
+    case "clanky_chat":
+      return { singular: "chat action", plural: "chat actions" };
+    case "clanky_workspace":
+      return { singular: "workspace action", plural: "workspace actions" };
+    case "clanky_server":
+      return { singular: "host check", plural: "host checks" };
+    case "clanky_notification":
+      return { singular: "notification", plural: "notifications" };
+    case "clanky_html":
+      return { singular: "visual", plural: "visuals" };
+    case "clanky_operation":
+      return { singular: "Clanky operation", plural: "Clanky operations" };
+    case "clanky_result":
+      return { singular: "result read", plural: "result reads" };
+    case "clanky_ui":
+      return { singular: "UI action", plural: "UI actions" };
+    case "clanky_secret":
+      return { singular: "secret", plural: "secrets" };
+    case "automation_result":
+      return { singular: "automation result", plural: "automation results" };
     case "unknown":
       return { singular: "tool", plural: "tools" };
   }
