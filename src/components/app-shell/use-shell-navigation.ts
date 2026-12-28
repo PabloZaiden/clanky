@@ -49,10 +49,8 @@ export function useShellNavigation({
     setRoute((current) => routeToHash(current) === routeToHash(nextRoute) ? current : nextRoute);
   }, [setRoute]);
   const navigateWithinShell = useCallback((nextRoute: WebAppRoute) => {
-    if (replaceWebAppRoute(nextRoute)) {
-      handleWebRouteChange(nextRoute);
-    }
-  }, [handleWebRouteChange]);
+    replaceWebAppRoute(nextRoute);
+  }, []);
   const focusSidebarSearch = useCallback(() => {
     webAppRootRef.current?.sidebar.focusSearch();
   }, []);

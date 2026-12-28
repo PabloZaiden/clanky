@@ -96,6 +96,8 @@ export interface ToolGroupEntryBase {
   timestamp: string;
   /** Timestamp of the last tool call in the run. */
   lastTimestamp: string;
+  /** Whether this run is the currently active trailing tool block. */
+  isActive: boolean;
 }
 
 export interface ReasoningGroupEntryBase {

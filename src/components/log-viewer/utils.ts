@@ -131,6 +131,7 @@ export function getEntryGroupKey(entry: GroupedEntryBase): string {
 
 function createToolGroupEntry(
   tools: ToolGroupEntryBase["tools"],
+  isActive: boolean,
 ): ToolGroupEntryBase {
   const firstTool = tools[0]!;
   let lastTimestamp = firstTool.completedAt ?? firstTool.timestamp;
@@ -146,6 +147,7 @@ function createToolGroupEntry(
     tools,
     timestamp: firstTool.timestamp,
     lastTimestamp,
+    isActive,
   };
 }
 
@@ -267,7 +269,7 @@ export function groupConsecutiveEntries(
         cursor += 1;
       }
 
-      groupedEntries.push(createToolGroupEntry(consecutiveTools));
+      groupedEntries.push(createToolGroupEntry(consecutiveTools, isActive && cursor >= sorted.length));
       index = cursor - 1;
       continue;
     }
@@ -332,7 +334,11 @@ export function isReasoningLogEntry(logEntry: ConversationLogEntry): boolean {
 export function hasActiveWorkEntry(entries: DisplayEntry[]): boolean {
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index]!;
-    if (entry.type === "reasoning-group" || entry.type === "working-group") {
+    if (
+      entry.type === "tool-group"
+      || entry.type === "reasoning-group"
+      || entry.type === "working-group"
+    ) {
       if (entry.isActive) {
         return true;
       }
@@ -577,7 +583,14 @@ export function buildIncrementalDisplayEntries(
   // Fast path: only hasActiveWork toggled and there is no trailing active work group.
   if (mDiff < 0 && tDiff < 0 && lDiff < 0) {
     const lastEntry = previous.displayEntries[previous.displayEntries.length - 1];
-    if (!lastEntry || (lastEntry.type !== "reasoning-group" && lastEntry.type !== "working-group")) {
+    if (
+      !lastEntry
+      || (
+        lastEntry.type !== "tool-group"
+        && lastEntry.type !== "reasoning-group"
+        && lastEntry.type !== "working-group"
+      )
+    ) {
       return {
         ...previous,
         messages,
