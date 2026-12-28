@@ -1,5 +1,7 @@
 import { useSyncExternalStore, type ReactNode } from "react";
 import {
+  Badge,
+  formatStatusLabel,
   SidebarItemContent,
   type SidebarNode,
 } from "@pablozaiden/webapp/web";
@@ -8,7 +10,7 @@ import { decodeCollaborationResourceReference } from "@/shared/collaboration-ref
 import { formatSidebarRelativeTime } from "../../utils";
 import { ProviderIcon, WorkspaceIdentity } from "../common";
 import { SidebarPullRequestBadge } from "./sidebar-pull-requests";
-import { SidebarQueuedMessagesBadge } from "./sidebar-queued-messages";
+import { getSidebarQueuedMessageCount, SidebarQueuedMessagesBadge } from "./sidebar-queued-messages";
 
 export type ActiveWorkSidebarItemType = "Chat" | "Live Voice" | "Terminal";
 
@@ -70,14 +72,12 @@ function ActiveWorkMetadata({
   chatId,
   lastInteractionAt,
   workspace,
-  queuedBadge,
   prBadge,
 }: {
   itemType: ActiveWorkSidebarItemType;
   chatId?: string;
   lastInteractionAt: string;
   workspace?: Workspace;
-  queuedBadge?: ReactNode;
   prBadge?: ReactNode;
 }) {
   const nowMs = useActiveWorkClock();
@@ -87,8 +87,7 @@ function ActiveWorkMetadata({
       {relativeTime ? (
         <small className="min-w-0 truncate"><time dateTime={lastInteractionAt}>{relativeTime}</time></small>
       ) : null}
-      <span data-clanky-chat-selection={chatId} className="ml-auto inline-flex shrink-0 items-center gap-1.5">
-        {queuedBadge}
+      <span data-clanky-chat-selection={chatId} className="ml-auto inline-flex shrink-0 items-center gap-1">
         {prBadge}
         <small>{itemType}</small>
         {workspace ? (
@@ -121,22 +120,40 @@ export function ActiveWorkSidebarItem({
   const requests = visibleChat && !decodeCollaborationResourceReference(visibleChat.config.id)
     ? visibleChat.pullRequests
     : undefined;
+  const queuedCount = visibleChat ? getSidebarQueuedMessageCount(visibleChat) : 0;
+  const showHeaderQueuedBadge = queuedCount > 0 && Boolean(node.badge) && node.badgeAppearance === "text";
+  const badgeLabel = node.badge ? formatStatusLabel(node.badge) : "";
   return (
-    <SidebarItemContent
-      node={node}
-      titleIcon={pinned && !node.onActivate ? node.pinIcon : undefined}
-      subtitle={workspace && !pinned ? <WorkspaceIdentity workspace={workspace} iconSize="h-3.5 w-3.5"
-        className="mt-0.5 text-xs text-gray-500 dark:text-gray-400" showProviderIcon={false} /> : node.subtitle}
-      metadata={(
-        <ActiveWorkMetadata
-          itemType={itemType}
-          chatId={visibleChat?.config.id}
-          lastInteractionAt={lastInteractionAt}
-          workspace={workspace}
-          queuedBadge={visibleChat ? <SidebarQueuedMessagesBadge chat={visibleChat} /> : undefined}
-          prBadge={requests?.length ? <SidebarPullRequestBadge requests={requests} /> : undefined}
-        />
-      )}
-    />
+    <>
+      <SidebarItemContent
+        node={showHeaderQueuedBadge ? { ...node, badge: undefined } : node}
+        titleIcon={pinned && !node.onActivate ? node.pinIcon : undefined}
+        subtitle={workspace && !pinned ? <WorkspaceIdentity workspace={workspace} iconSize="h-3.5 w-3.5"
+          className="mt-0.5 text-xs text-gray-500 dark:text-gray-400" showProviderIcon={false} /> : node.subtitle}
+        metadata={(
+          <ActiveWorkMetadata
+            itemType={itemType}
+            chatId={visibleChat?.config.id}
+            lastInteractionAt={lastInteractionAt}
+            workspace={workspace}
+            prBadge={requests?.length ? <SidebarPullRequestBadge requests={requests} /> : undefined}
+          />
+        )}
+      />
+      {showHeaderQueuedBadge && visibleChat ? (
+        <span className="col-start-2 row-start-1 inline-flex max-w-full min-w-0 items-center gap-1.5 justify-self-end">
+          <SidebarQueuedMessagesBadge chat={visibleChat} />
+          <Badge
+            variant={node.badgeVariant}
+            appearance="text"
+            className="wapp-sidebar-badge wapp-sidebar-badge-text min-w-0 shrink!"
+            title={badgeLabel}
+            aria-label={badgeLabel}
+          >
+            {badgeLabel}
+          </Badge>
+        </span>
+      ) : null}
+    </>
   );
 }

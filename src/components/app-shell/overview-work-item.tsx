@@ -36,7 +36,6 @@ function CompactWorkItemContent({ node, visibleChat, timestamp }: {
       <span className="min-w-0 flex-1 text-left">
         <span className="flex items-center gap-2">
           <span className="truncate text-base font-medium">{node.title}</span>
-          {visibleChat ? <SidebarQueuedMessagesBadge chat={visibleChat} /> : null}
           {requests?.length ? <SidebarPullRequestBadge requests={requests} /> : null}
         </span>
         <span className="mt-0.5 block truncate text-sm text-(--wapp-muted)">
@@ -44,7 +43,8 @@ function CompactWorkItemContent({ node, visibleChat, timestamp }: {
           <time dateTime={timestamp} title={new Date(timestamp).toLocaleString()}>{relativeTime}</time>
         </span>
       </span>
-      <span className="flex max-w-[35%] shrink-0 flex-col items-end text-sm text-(--wapp-muted)">
+      <span className="flex max-w-[35%] shrink-0 items-center justify-end gap-1.5 text-sm text-(--wapp-muted)">
+        {visibleChat ? <SidebarQueuedMessagesBadge chat={visibleChat} /> : null}
         <StatusBadge variant={node.badgeVariant}>{node.badge}</StatusBadge>
       </span>
       <DestinationIcon name="next" />
