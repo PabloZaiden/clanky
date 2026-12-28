@@ -27,7 +27,7 @@ interface MessageEntryProps {
   isStreaming?: boolean;
   fileLinkContext?: TranscriptFileLinkContext;
   onReadAloud?: (messageId: string) => void;
-  translationLanguages: VoiceTranslationLanguage[];
+  translationLanguages: readonly VoiceTranslationLanguage[];
   onTranslate: (
     sourceText: string,
     targetLanguage: VoiceTranslationLanguage,

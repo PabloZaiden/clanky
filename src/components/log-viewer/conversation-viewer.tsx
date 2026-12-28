@@ -22,13 +22,11 @@ import { LogEntryItem } from "./log-entry-item";
 import { useStickyBottomScroll } from "./use-sticky-bottom-scroll";
 import { useTranscriptImagePreview } from "./use-transcript-image-preview";
 import { useLocalDayKey } from "./use-local-day-key";
-import { useTranslationSettings } from "../../hooks/useTranslationSettings";
+import { useTranslationLanguages } from "../../context/translation-languages-context";
 import { ActivityIndicator } from "./activity-indicator";
 import { ConversationMinimap } from "./conversation-minimap";
 import { GitHubReferenceProvider } from "./github-reference-links";
 import "./conversation.css";
-
-const EMPTY_TRANSLATION_LANGUAGES: VoiceTranslationLanguage[] = [];
 
 export const ConversationViewer = memo(function ConversationViewer(props: ConversationViewerProps) {
   const presentation = useForegroundPresentation(props);
@@ -59,7 +57,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
   loadingTranscript = false,
 }: ConversationViewerProps) {
   const localDayKey = useLocalDayKey();
-  const translationSettings = useTranslationSettings();
+  const translationLanguages = useTranslationLanguages();
   const { error: notifyError } = useToast();
   const translateMessage = useCallback(async (
     text: string,
@@ -186,7 +184,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
       isStreaming={isStreamingMessage}
       fileLinkContext={resolvedFileLinkContext}
       onTranslate={translateMessage}
-      translationLanguages={translationSettings.data?.enabled ? translationSettings.data.languages : EMPTY_TRANSLATION_LANGUAGES}
+      translationLanguages={translationLanguages}
       onTranslationError={handleTranslationError}
       onReadAloud={onReadAloud}
       playingReadAloudKey={isPlaying ? message.id : null}
