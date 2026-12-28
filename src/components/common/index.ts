@@ -42,6 +42,7 @@ export {
   PauseIcon,
   PlayIcon,
   PreviewIcon,
+  QueuedMessagesIcon,
   RefreshIcon,
   SaveIcon,
   ServerIcon,

@@ -16,6 +16,11 @@ import { normalizeGitHubRepositoryUrl } from "../lib/github-repository-url";
 import { getAccountStore } from "../persistence/database";
 import { toCurrentUser } from "../persistence/users";
 import { chatPullRequestCache, type ChatPullRequestRead, type ChatPullRequestTarget } from "./chat-pull-request-cache";
+import { githubReferenceResolver } from "./github-references";
+import type {
+  GitHubReferenceQueryItem,
+  ResolveChatGitHubReferencesResponse,
+} from "@/contracts/schemas/github-references";
 import {
   closeCommandExecutor,
   resolveCommandExecutorDirectory,
@@ -136,6 +141,42 @@ export class ChatDirectoryService {
         throw new DomainError("chat_document_read_failed", `The ${file} document could not be read.`);
       }
       return { exists: true, content };
+    });
+  }
+
+  async resolveGitHubReferences(
+    chatId: string,
+    references: readonly GitHubReferenceQueryItem[],
+  ): Promise<ResolveChatGitHubReferencesResponse> {
+    return this.withDirectory(chatId, async ({ chat, binding, executor, directory }) => {
+      const ownerId = requireExecutionOwnerUserId();
+      const workspace = isWorkspaceChat(chat)
+        ? await this.state.getWorkspace(getChatWorkspaceId(chat))
+        : null;
+      const chatBaseDirectory = chat.config.useWorktree
+        ? chat.config.directory
+        : (chat.state.session?.binding?.directory ?? chat.config.directory);
+      const matchesWorkspaceDirectory = Boolean(
+        workspace && executionPathsEqual(chatBaseDirectory, workspace.directory),
+      );
+      const disableDefaultRepository = Boolean(
+        chat.state.worktree?.group
+        || (workspace?.workspaceType === "multi-git" && matchesWorkspaceDirectory),
+      );
+      const persistedRepoUrl = workspace?.workspaceType === "git" && matchesWorkspaceDirectory
+        ? workspace.repoUrl ?? null
+        : null;
+      return githubReferenceResolver.resolveBatch(
+        {
+          ownerId,
+          hostKey: pullRequestBindingKey(binding),
+          directory,
+          executor,
+          disableDefaultRepository,
+          persistedRepoUrl,
+        },
+        references,
+      );
     });
   }
 

@@ -6,6 +6,7 @@
 
 export * from "./file-system";
 export * from "./environments";
+export * from "./github-references";
 export * from "./provider-auth";
 export * from "./cli-session-import";
 export { CollaborationOperationCatalogSchema } from "./collaboration-operation";
