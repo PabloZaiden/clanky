@@ -36,6 +36,10 @@ import { useChatTrashActions } from "./use-chat-trash-actions";
 import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
 import { useBrowserDownloadSettings } from "../app-settings/browser-download-settings";
 import { WorkspaceReadOnlyContext } from "../../context/workspace-access-context";
+import {
+  EMPTY_TRANSLATION_LANGUAGES,
+  TranslationLanguagesContext,
+} from "../../context/translation-languages-context";
 import { isReadOnlyWorkspaceAction, isReadOnlyWorkspaceRoute } from "../../lib/workspace-access";
 import type { ChatInspection } from "../chat-details/chat-inspection-actions";
 
@@ -618,43 +622,51 @@ export function AppShell() {
     workspaces,
     navigateWithinShell,
   });
+  const translationLanguages = useMemo(
+    () => (translationSettings.data?.enabled && translationSettings.data.languages.length > 0
+      ? translationSettings.data.languages
+      : EMPTY_TRANSLATION_LANGUAGES),
+    [translationSettings.data],
+  );
   return (
-    <WorkspaceReadOnlyContext.Provider value={readOnly}>
-      <WebAppRoot
-        ref={webAppRootRef}
-        appName="Clanky"
-        appIcon={logoPath}
-        homeRoute={HOME_ROUTE}
-        sidebar={sidebarComposition.sidebar}
-        mainOverlay={<>
-          <ShellRuntimeObserver onOwnerChange={setIsOwner} onConfigChange={setFrameworkConfig} />
-          <LiveCameraPreview voice={liveVoice} barExpanded={liveVoiceExpanded} />
-        </>}
-        mainFooter={liveVoice.busy && liveVoiceExpanded
-          ? <LiveVoiceControls voice={liveVoice} expanded onToggleExpanded={() => setLiveVoiceExpanded(false)} />
-          : null}
-        routes={routes}
-        onRouteChange={handleRouteChange}
-        header={{
-          renderTitle: ({ defaultTitle }) => <RouteHeaderTitle
-            key={routeToHash(header.headerOwnerRoute ?? route)}
-            model={header.headerModel}
-            defaultTitle={defaultTitle}
-            onInfo={route.view === "chat" && chatId && activeSelectedChat?.config.id === chatId
-              ? () => openChatInspection({ chatId, view: "info" })
-              : undefined}
-          />,
-          getHeaderActions: () => ({
-            primary: readOnly ? [] : header.directHeaderActions,
-            overflow: readOnly ? header.headerActions?.filter(isReadOnlyWorkspaceAction) : header.headerActions,
-          }),
-        }}
-        settings={{ sections: settingsSections }}
-        version={dashboardData.version ?? undefined}
-      />
-      {dialogs.modals}
-      {trashActions.dialogs}
-    </WorkspaceReadOnlyContext.Provider>
+    <TranslationLanguagesContext.Provider value={translationLanguages}>
+      <WorkspaceReadOnlyContext.Provider value={readOnly}>
+        <WebAppRoot
+          ref={webAppRootRef}
+          appName="Clanky"
+          appIcon={logoPath}
+          homeRoute={HOME_ROUTE}
+          sidebar={sidebarComposition.sidebar}
+          mainOverlay={<>
+            <ShellRuntimeObserver onOwnerChange={setIsOwner} onConfigChange={setFrameworkConfig} />
+            <LiveCameraPreview voice={liveVoice} barExpanded={liveVoiceExpanded} />
+          </>}
+          mainFooter={liveVoice.busy && liveVoiceExpanded
+            ? <LiveVoiceControls voice={liveVoice} expanded onToggleExpanded={() => setLiveVoiceExpanded(false)} />
+            : null}
+          routes={routes}
+          onRouteChange={handleRouteChange}
+          header={{
+            renderTitle: ({ defaultTitle }) => <RouteHeaderTitle
+              key={routeToHash(header.headerOwnerRoute ?? route)}
+              model={header.headerModel}
+              defaultTitle={defaultTitle}
+              onInfo={route.view === "chat" && chatId && activeSelectedChat?.config.id === chatId
+                ? () => openChatInspection({ chatId, view: "info" })
+                : undefined}
+            />,
+            getHeaderActions: () => ({
+              primary: readOnly ? [] : header.directHeaderActions,
+              overflow: readOnly ? header.headerActions?.filter(isReadOnlyWorkspaceAction) : header.headerActions,
+            }),
+          }}
+          settings={{ sections: settingsSections }}
+          version={dashboardData.version ?? undefined}
+        />
+        {dialogs.modals}
+        {trashActions.dialogs}
+      </WorkspaceReadOnlyContext.Provider>
+    </TranslationLanguagesContext.Provider>
   );
 }
 
