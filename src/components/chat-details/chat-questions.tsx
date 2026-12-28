@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { ErrorState } from "@pablozaiden/webapp/web";
+import { ErrorState, FocusPreservingButton } from "@pablozaiden/webapp/web";
 import type { Chat, QueuedChatMessage, TranscriptMessage } from "@/shared";
 import type { HarnessQuestionRequest } from "@/shared/harness-questions";
 import type { QuestionInfo } from "@/shared/harness-events";
@@ -29,7 +29,9 @@ import {
 } from "../../lib/image-attachments";
 import { ImageAttachmentControl, type ImageAttachmentControlHandle } from "../ImageAttachmentControl";
 import { MicrophoneIcon } from "../common";
+import { ArrowUpIcon } from "../common/Icons";
 import { VoiceListeningPanel } from "../conversation-composer/voice-listening-panel";
+import "../conversation-composer/composer.css";
 import { useHarnessInputReconciliationStatuses } from "../harness-input-reconciliation";
 import { getEligibleQueuedQuestionMessages } from "./queued-question-answers";
 import type {
@@ -124,6 +126,7 @@ function formatQueuedPreview(message: QueuedChatMessage): string {
 function QuestionField({
   question, index, requestId, values, custom, attachments, otherAttachments, disabled, numbered,
   directSubmit, availableQueuedMessages, linkedQueuedMessage, focusNonce,
+  canSubmit, submitting, onSubmit,
   onValues, onCustom, onAttachments, onProcessingChange, onSelectQueuedMessage, onUnlinkQueuedMessage,
   voice, onDictate,
 }: {
@@ -133,6 +136,9 @@ function QuestionField({
   availableQueuedMessages: readonly EligibleQueuedQuestionMessage[];
   linkedQueuedMessage?: EligibleQueuedQuestionMessage;
   focusNonce: number;
+  canSubmit: boolean;
+  submitting: boolean;
+  onSubmit: () => void;
   onValues: (values: string[]) => void; onCustom: (value: string) => void;
   attachments: ComposerAttachment[]; otherAttachments: ComposerAttachment[];
   onAttachments: (attachments: ComposerAttachment[]) => void; onProcessingChange: (processing: boolean) => void;
@@ -148,8 +154,21 @@ function QuestionField({
   const limit = getQuestionAnswerLimit(question);
   const overLimit = textAnswer && custom.length > limit;
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const measureRef = useRef<HTMLTextAreaElement>(null);
   const voiceFocused = useRef(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+
+  const fitTextarea = useCallback(() => {
+    const field = textarea.current;
+    const mirror = measureRef.current;
+    if (!field || !mirror || !field.clientWidth) return;
+    const line = Number.parseFloat(getComputedStyle(field).lineHeight);
+    if (!Number.isFinite(line) || line <= 0) return;
+    mirror.value = field.value;
+    const rows = Math.round(mirror.scrollHeight / line);
+    const height = Math.min(8, Math.max(1, rows)) * line;
+    if (height !== field.offsetHeight) field.style.height = `${height}px`;
+  }, []);
 
   useEffect(() => {
     if (disabled || voice || availableQueuedMessages.length <= 1) {
@@ -167,6 +186,25 @@ function QuestionField({
   }, [focusNonce]);
 
   useLayoutEffect(() => {
+    fitTextarea();
+  }, [custom, fitTextarea, textAnswer, voice]);
+
+  useLayoutEffect(() => {
+    const field = textarea.current;
+    if (!textAnswer || voice || !field) return;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fitTextarea);
+    });
+    observer.observe(field);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [fitTextarea, textAnswer, voice]);
+
+  useLayoutEffect(() => {
     const field = textarea.current;
     if (!voice && voiceFocused.current && field) {
       voiceFocused.current = false;
@@ -176,8 +214,10 @@ function QuestionField({
   }, [voice]);
   const label = question.options.length ? "Other answer" : "Your answer";
   const audioOwner = useVoiceAudioOwner();
-  const inputClass = "mt-1 block w-full rounded border border-gray-200 bg-transparent px-2 py-1.5 text-sm text-gray-900 dark:border-gray-700 dark:text-gray-100";
   const canUseQueued = textAnswer && !disabled && !voice && availableQueuedMessages.length > 0;
+  const hasCustomText = custom.trim().length > 0;
+  const canSendCustom = canSubmit && hasCustomText;
+  const canDictateAnswer = Boolean(onDictate) && !disabled && !audioOwner;
 
   return (
     <fieldset disabled={disabled} aria-label={numbered ? `Answer ${index + 1}` : "Answer"} className="min-w-0 space-y-2"
@@ -201,11 +241,11 @@ function QuestionField({
       ))}
       {voice ? <VoiceListeningPanel voice={voice} /> : question.custom !== false && (
         <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label htmlFor={inputId} className="text-xs text-gray-500 dark:text-gray-400">
-              {label}
-            </label>
-            {canUseQueued && (
+          <label htmlFor={inputId} className="sr-only">
+            {label}
+          </label>
+          {canUseQueued && (
+            <div className="flex flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
                 className="py-0.5 text-xs font-medium text-[var(--wapp-primary)] underline decoration-dotted underline-offset-2 hover:opacity-80 disabled:opacity-50"
@@ -222,8 +262,8 @@ function QuestionField({
                   ? `Use Queue #${availableQueuedMessages[0]!.queueNumber}`
                   : "Use queued"}
               </button>
-            )}
-          </div>
+            </div>
+          )}
           {pickerOpen && availableQueuedMessages.length > 1 && (
             <div className="space-y-1 rounded border border-gray-200 bg-[var(--wapp-surface)] p-1 dark:border-gray-700">
               {availableQueuedMessages.map((entry) => {
@@ -267,24 +307,90 @@ function QuestionField({
               </button>
             </div>
           )}
-          <div className="flex items-end gap-1">
-            {textAnswer ? (
-              <textarea id={inputId} ref={textarea} aria-label={label} rows={3} className={`${inputClass} min-w-0 flex-1 resize-y`}
-                minLength={question.minLength} maxLength={limit} aria-invalid={overLimit} value={custom}
-                onPaste={(event) => attachmentControl.current?.handlePaste(event)}
-                onChange={(event) => onCustom(event.target.value)} />
-            ) : (
-              <input id={inputId} aria-label={label} type="number" className={`${inputClass} min-w-0 flex-1`} value={custom}
-                step={question.valueType === "integer" ? 1 : "any"} min={question.minimum} max={question.maximum}
-                onChange={(event) => onCustom(event.target.value)} />
-            )}
-            {textAnswer && onDictate && (
-              <button type="button" aria-label="Dictate answer" title="Dictate answer"
-                className="flex size-11 shrink-0 items-center justify-center rounded-lg text-[var(--wapp-primary)] hover:bg-[var(--wapp-surface-pill)] disabled:opacity-50"
-                disabled={!!audioOwner} onClick={onDictate}>
-                <MicrophoneIcon size="h-5 w-5" />
-              </button>
-            )}
+          <div className="clanky-composer-box clanky-question-composer" data-invalid={overLimit || undefined}>
+            <div
+              className="clanky-composer-editor"
+              onClick={(event) => {
+                if (event.target === event.currentTarget) {
+                  event.currentTarget.querySelector<HTMLElement>("textarea:not([aria-hidden]), input")?.focus();
+                }
+              }}
+            >
+              {textAnswer ? (
+                <>
+                  <textarea
+                    id={inputId}
+                    ref={textarea}
+                    aria-label={label}
+                    placeholder={label}
+                    rows={1}
+                    minLength={question.minLength}
+                    maxLength={limit}
+                    aria-invalid={overLimit}
+                    value={custom}
+                    onPaste={(event) => attachmentControl.current?.handlePaste(event)}
+                    onKeyDown={(event) => {
+                      if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && canSendCustom) {
+                        event.preventDefault();
+                        onSubmit();
+                      }
+                    }}
+                    onChange={(event) => onCustom(event.target.value)}
+                  />
+                  <textarea ref={measureRef} readOnly aria-hidden="true" tabIndex={-1} />
+                </>
+              ) : (
+                <input
+                  id={inputId}
+                  aria-label={label}
+                  placeholder={label}
+                  type="number"
+                  value={custom}
+                  step={question.valueType === "integer" ? 1 : "any"}
+                  min={question.minimum}
+                  max={question.maximum}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && canSendCustom) {
+                      event.preventDefault();
+                      onSubmit();
+                    }
+                  }}
+                  onChange={(event) => onCustom(event.target.value)}
+                />
+              )}
+            </div>
+            <div className="clanky-composer-actions">
+              {textAnswer && (
+                <button
+                  type="button"
+                  aria-label="Dictate answer"
+                  title="Dictate answer"
+                  disabled={!canDictateAnswer}
+                  onClick={onDictate}
+                >
+                  <MicrophoneIcon size="h-5 w-5" />
+                </button>
+              )}
+              <FocusPreservingButton
+                type="button"
+                disabled={!canSendCustom}
+                aria-busy={submitting && hasCustomText ? true : undefined}
+                aria-label="Send answer"
+                title="Send answer"
+                onClick={onSubmit}
+              >
+                <span className="clanky-composer-submit" aria-hidden="true">
+                  {submitting && hasCustomText ? (
+                    <span
+                      className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <ArrowUpIcon size="h-5 w-5" />
+                  )}
+                </span>
+              </FocusPreservingButton>
+            </div>
           </div>
         </div>
       )}
@@ -633,6 +739,9 @@ function QuestionForm({
             availableQueuedMessages={availableQueued}
             linkedQueuedMessage={linkedEntry}
             focusNonce={focusNonces[index]!}
+            canSubmit={canSubmit}
+            submitting={submissionInFlight}
+            onSubmit={() => void submit()}
             values={values[index]!} custom={custom[index]!} disabled={disabled || processing[index]!}
             attachments={attachments[index]!} otherAttachments={attachments.flatMap((group, position) => position === index ? [] : group)}
             voice={dictating && voiceIndex === index ? voice : undefined}
