@@ -1,22 +1,28 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { ModelInfo } from "@/contracts";
 import { DEFAULT_CHAT_INTERRUPT_REASON, formatAttachmentSize } from "@/shared";
-import type { Chat, MessageAttachment } from "@/shared";
+import type { Chat } from "@/shared";
 import { CHAT_STARTUP_STAGE_LABELS } from "@/shared/chat";
 import { createAgentSettings, isAgentProvider } from "@/shared/settings";
+import { useToast } from "@pablozaiden/webapp/web";
 import type {
   ConversationComposerProps,
   ConversationComposerStatus,
   ConversationComposerSubmission,
 } from "../conversation-composer";
+import { useChatActivityState } from "../../hooks/chat-state-context";
 import { executionHostApiPath } from "../../hooks/executionHostActions";
 import { apiRequest } from "../../lib/api-client";
-import { getClankyClientId } from "../../lib/clanky-client-id";
 import {
-  uploadComposerAttachments,
-  type AttachmentUploadProgress,
-} from "../../lib/image-attachments";
-import { isAbortError } from "../../lib/request-lifecycle";
+  cancelChatMessageSubmission,
+  clearFailedChatMessageSubmission,
+  getChatMessageSubmissionSnapshot,
+  registerMountedChatComposer,
+  startChatMessageSubmission,
+  subscribeChatMessageSubmission,
+} from "../../lib/chat-message-submissions";
+import { type AttachmentUploadProgress } from "../../lib/image-attachments";
+import { mergeChatSummarySnapshot, toChatSummarySnapshot } from "../../utils/chat-snapshot";
 import {
   getChatErrorMessage,
 } from "./chat-lifecycle";
@@ -44,105 +50,95 @@ export function useChatComposerAdapter({
   onSendMessage,
   voice,
 }: ChatComposerAdapterOptions): ConversationComposerProps | null {
-  const [uploadProgress, setUploadProgress] = useState<AttachmentUploadProgress | null>(null);
-  const uploadControllerRef = useRef<AbortController | null>(null);
+  const { setChats } = useChatActivityState();
+  const { error: notifyError } = useToast();
+  const hasChat = Boolean(chat);
+  const chatName = chat?.config.name;
+  const callbacksRef = useRef({
+    onChatSnapshot,
+    refreshChat,
+    markChatStarting,
+    isActive,
+  });
+  callbacksRef.current = {
+    onChatSnapshot,
+    refreshChat,
+    markChatStarting,
+    isActive,
+  };
+
+  const subscribeSubmission = useCallback(
+    (listener: () => void) => subscribeChatMessageSubmission(chatId, listener),
+    [chatId],
+  );
+  const getSubmissionSnapshot = useCallback(
+    () => getChatMessageSubmissionSnapshot(chatId),
+    [chatId],
+  );
+  const submissionSnapshot = useSyncExternalStore(
+    subscribeSubmission,
+    getSubmissionSnapshot,
+    getSubmissionSnapshot,
+  );
 
   useEffect(() => {
-    return () => {
-      uploadControllerRef.current?.abort();
-      uploadControllerRef.current = null;
-      setUploadProgress(null);
-    };
-  }, [chatId]);
+    if (!hasChat) {
+      return;
+    }
+    return registerMountedChatComposer(chatId, {
+      onChatSnapshot: (nextChat) => callbacksRef.current.onChatSnapshot(nextChat),
+      refreshChat: () => callbacksRef.current.refreshChat(),
+      markChatStarting: () => callbacksRef.current.markChatStarting(),
+      isActive: () => callbacksRef.current.isActive,
+    });
+  }, [chatId, hasChat]);
 
   const cancelUpload = useCallback(() => {
-    uploadControllerRef.current?.abort();
-  }, []);
+    cancelChatMessageSubmission(chatId);
+  }, [chatId]);
+
+  const handleDraftChange = useCallback(() => {
+    clearFailedChatMessageSubmission(chatId);
+  }, [chatId]);
+
+  const onUnmountedChatSnapshot = useCallback((nextChat: Chat) => {
+    const summary = toChatSummarySnapshot(nextChat);
+    setChats((current) => {
+      if (!current.some((entry) => entry.config.id === summary.config.id)) {
+        return current;
+      }
+      return current.map((entry) => (
+        entry.config.id === summary.config.id
+          ? mergeChatSummarySnapshot(entry, summary)
+          : entry
+      ));
+    });
+  }, [setChats]);
 
   const submit = useCallback(async ({
     message,
     model,
     attachments,
-  }: ConversationComposerSubmission): Promise<boolean | void> => {
-    if (model) {
-      const updatedChat = await apiRequest<Chat>(`/api/chats/${chatId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model }),
-        action: "Update chat model",
-        fallbackMessage: "Failed to update chat model",
-      });
-      onChatSnapshot(updatedChat);
-    }
-
-    if (!message && attachments.length === 0) {
-      return;
-    }
-
-    let uploadedAttachments: MessageAttachment[] = [];
-    if (attachments.length > 0) {
-      const controller = new AbortController();
-      uploadControllerRef.current = controller;
-      try {
-        uploadedAttachments = await uploadComposerAttachments(
-          `/api/chats/${encodeURIComponent(chatId)}`,
-          attachments,
-          {
-            signal: controller.signal,
-            onProgress: (progress) => {
-              if (!controller.signal.aborted) {
-                setUploadProgress(progress);
-              }
-            },
-          },
-        );
-      } catch (error) {
-        if (controller.signal.aborted || isAbortError(error)) {
-          return false;
-        }
-        throw error;
-      } finally {
-        if (uploadControllerRef.current === controller) {
-          uploadControllerRef.current = null;
-        }
-        setUploadProgress(null);
-      }
-    }
-
-    if (onSendMessage) {
-      const nextChat = await onSendMessage({
-        message: message ?? undefined,
-        attachments: uploadedAttachments,
-      });
-      onChatSnapshot(nextChat);
-      return;
-    }
-
-    const data = await apiRequest<{ chat?: Chat }>(`/api/chats/${chatId}/messages`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        message,
-        attachments: uploadedAttachments,
-        clientId: getClankyClientId(),
-      }),
-      action: "Send chat message",
-      fallbackMessage: "Failed to send chat message",
-    });
-    if (data.chat) {
-      onChatSnapshot(data.chat);
-    } else if (isActive) {
-      await refreshChat();
-    } else {
-      markChatStarting();
-    }
-  }, [
+  }: ConversationComposerSubmission): Promise<boolean | void> => (
+    startChatMessageSubmission({
+      chatId,
+      message,
+      model,
+      attachments,
+      isActive,
+      sendMessage: onSendMessage,
+      onUnmountedChatSnapshot,
+      onBackgroundFailure: (errorMessage) => {
+        notifyError(chatName ? `${chatName}: ${errorMessage}` : errorMessage);
+      },
+    })
+  ), [
     chatId,
+    chatName,
     isActive,
-    markChatStarting,
-    onChatSnapshot,
+    notifyError,
     onSendMessage,
-    refreshChat,
+    onUnmountedChatSnapshot,
   ]);
 
   const interrupt = useCallback(async (): Promise<void> => {
@@ -191,6 +187,7 @@ export function useChatComposerAdapter({
     return null;
   }
 
+  const { pendingSubmission, uploadProgress, completedSubmissionId } = submissionSnapshot;
   let status: ConversationComposerStatus | undefined;
   if (uploadProgress) {
     status = {
@@ -214,8 +211,11 @@ export function useChatComposerAdapter({
     loadModels: loadHostModels,
     modelEnabled: !isEmbedded,
     active: isActive,
-    externallyBusy: isExternallyBusy,
+    externallyBusy: isExternallyBusy || pendingSubmission?.status === "submitting",
     status,
+    pendingSubmission,
+    completedSubmissionId,
+    onDraftChange: handleDraftChange,
     voice,
     onSubmit: submit,
     onInterrupt: interrupt,

@@ -17,6 +17,7 @@ import { isStandaloneChat } from "@/shared";
 import { CLANKY_REALTIME_RESOURCES } from "@/shared/realtime";
 import { mergeChatSummarySnapshot, toChatSummarySnapshot } from "../utils/chat-snapshot";
 import { SNAPSHOT_REQUEST_TIMEOUT_MS } from "../lib/request-lifecycle";
+import { prepareChatMessageSubmissionDeletion } from "../lib/chat-message-submissions";
 import { useChatActivityState } from "./chat-state-context";
 
 const log = createLogger("useChats");
@@ -201,6 +202,7 @@ export function useChats(includePrivatePullRequests: boolean): UseChatsResult {
     id: string,
     options?: { onDeleted?: () => void | Promise<void> },
   ): Promise<boolean> => {
+    const submissionDeletion = prepareChatMessageSubmissionDeletion(id);
     try {
       setError(null);
       await mutate(async (signal) => {
@@ -210,10 +212,13 @@ export function useChats(includePrivatePullRequests: boolean): UseChatsResult {
           action: "Delete chat",
           fallbackMessage: "Failed to delete chat",
         });
+        submissionDeletion.discard();
         await options?.onDeleted?.();
       }, (previous) => previous?.filter((chat) => chat.config.id !== id));
+      submissionDeletion.discard();
       return true;
     } catch (deleteError) {
+      submissionDeletion.restore();
       log.error("Failed to delete chat", { chatId: id, error: String(deleteError) });
       setError(String(deleteError));
       return false;
