@@ -128,6 +128,86 @@ export function ToolKindIcon({ kind, failed = false, className = "" }: ToolKindI
           <path d="M12 17h.01" />
         </OutlineIcon>
       );
+    case "clanky_chat":
+      return (
+        <OutlineIcon className={iconClassName}>
+          <path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z" />
+          <path d="M8 9h8M8 13h5" />
+        </OutlineIcon>
+      );
+    case "clanky_workspace":
+      return (
+        <OutlineIcon className={iconClassName}>
+          <path d="M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z" />
+        </OutlineIcon>
+      );
+    case "clanky_server":
+      return (
+        <OutlineIcon className={iconClassName}>
+          <rect x="3" y="4" width="18" height="6" rx="2" />
+          <rect x="3" y="14" width="18" height="6" rx="2" />
+          <line x1="7" y1="7" x2="7.01" y2="7" />
+          <line x1="7" y1="17" x2="7.01" y2="17" />
+        </OutlineIcon>
+      );
+    case "clanky_notification":
+      return (
+        <OutlineIcon className={iconClassName}>
+          <path d="M18 10a6 6 0 0 0-12 0c0 5-2 7-2 7h16s-2-2-2-7" />
+          <path d="M10 21h4" />
+        </OutlineIcon>
+      );
+    case "clanky_html":
+      return (
+        <OutlineIcon className={iconClassName}>
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <path d="M3 9h18" />
+          <path d="m8 16 2.5-2.5L13 16l3.5-4" />
+        </OutlineIcon>
+      );
+    case "clanky_operation":
+      return (
+        <OutlineIcon className={iconClassName}>
+          <line x1="4" y1="6" x2="10" y2="6" />
+          <line x1="14" y1="6" x2="20" y2="6" />
+          <circle cx="12" cy="6" r="2" />
+          <line x1="4" y1="12" x2="6" y2="12" />
+          <line x1="10" y1="12" x2="20" y2="12" />
+          <circle cx="8" cy="12" r="2" />
+          <line x1="4" y1="18" x2="14" y2="18" />
+          <line x1="18" y1="18" x2="20" y2="18" />
+          <circle cx="16" cy="18" r="2" />
+        </OutlineIcon>
+      );
+    case "clanky_result":
+      return (
+        <OutlineIcon className={iconClassName}>
+          <path d="M6 3h9l5 5v13H6Z" />
+          <path d="M15 3v5h5" />
+          <path d="M10 12h6M10 16h4" />
+        </OutlineIcon>
+      );
+    case "clanky_ui":
+      return (
+        <OutlineIcon className={iconClassName}>
+          <rect x="2.5" y="4" width="19" height="13" rx="2" />
+          <path d="M8 21h8M12 17v4" />
+        </OutlineIcon>
+      );
+    case "clanky_secret":
+      return (
+        <OutlineIcon className={iconClassName}>
+          <circle cx="8" cy="15" r="4" />
+          <path d="m10.85 12.15 7.65-7.65M16 7l2 2M13.5 9.5l2 2" />
+        </OutlineIcon>
+      );
+    case "automation_result":
+      return (
+        <OutlineIcon className={iconClassName}>
+          <circle cx="12" cy="12" r="9" />
+          <path d="m8.5 12.5 2.5 2.5 4.5-5" />
+        </OutlineIcon>
+      );
     case "reasoning":
       return (
         <OutlineIcon className={iconClassName}>

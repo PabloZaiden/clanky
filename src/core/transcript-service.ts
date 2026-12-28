@@ -210,6 +210,7 @@ type TranscriptEntry =
       hasInput?: boolean;
       hasOutput?: boolean;
       hasImagePreview?: boolean;
+      resolvedTargetName?: string;
     }
   | {
       kind: "log";
@@ -227,7 +228,7 @@ export function getTranscriptSnapshotEtag(
   const windowKey = window.full ? "full" : window.before ? "page" : window.since ? "range" : "latest";
   const stateRevision = createHash("sha256")
     // Invalidate cached inline attachments and pre-compaction tool summaries when representation changes.
-    .update(JSON.stringify({ snapshotState, window, representation: "tool-summary-v3" }) ?? "undefined")
+    .update(JSON.stringify({ snapshotState, window, representation: "tool-summary-v4" }) ?? "undefined")
     .digest("hex")
     .slice(0, 16);
   return `${transcriptRevision}:state-${stateRevision}:${windowKey}`;
@@ -273,6 +274,7 @@ function createTranscriptEntryFromStorage(
       ...(entry.toolHasInput !== undefined ? { hasInput: entry.toolHasInput } : {}),
       ...(entry.toolHasOutput !== undefined ? { hasOutput: entry.toolHasOutput } : {}),
       ...(entry.toolHasImagePreview !== undefined ? { hasImagePreview: entry.toolHasImagePreview } : {}),
+      ...(entry.toolResolvedTargetName !== undefined ? { resolvedTargetName: entry.toolResolvedTargetName } : {}),
     };
   }
   if (entry.kind === "log" && isRecord(entry.payload)) {
@@ -312,6 +314,7 @@ export function createTranscriptFromStoragePage(
         hasInput: entry.hasInput,
         hasOutput: entry.hasOutput,
         hasImagePreview: entry.hasImagePreview,
+        resolvedTargetName: entry.resolvedTargetName,
       }));
   const loadedResponses = messages.filter(isCountedAssistantResponse).length;
 

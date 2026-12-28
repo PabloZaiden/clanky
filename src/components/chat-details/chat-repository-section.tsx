@@ -30,46 +30,68 @@ export function ChatRepositorySection({ chatId, selectedRepository }: { chatId: 
     }
   }
 
+  const details = repository && repository.isGitRepo ? (
+    <>
+      {repository.branch ? (
+        <button
+          type="button"
+          className={`-my-1 min-w-0 py-1 font-medium text-[var(--wapp-text)] hover:underline ${
+            selectedRepository
+              ? "mr-auto text-left font-mono [overflow-wrap:anywhere]"
+              : "truncate text-right"
+          }`}
+          title={repository.branch}
+          aria-label={`Copy branch ${repository.branch}`}
+          onClick={() => void copyBranch()}
+        >
+          {repository.branch}
+        </button>
+      ) : (
+        <span className={`font-medium text-[var(--wapp-text)] ${selectedRepository ? "mr-auto" : "min-w-0 truncate"}`}>
+          Detached HEAD
+        </span>
+      )}
+      {repository.hasChanges !== undefined ? (
+        <span className="shrink-0 whitespace-nowrap text-xs">
+          {repository.hasChanges ? "Uncommitted changes" : "Clean"}
+        </span>
+      ) : null}
+      {repository.pullRequestLookup === "found" && repository.pullRequest ? (
+        <a
+          href={repository.pullRequest.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="-my-1 flex shrink-0 self-center items-center gap-1 py-1 whitespace-nowrap font-medium text-[var(--wapp-primary)] hover:underline"
+          title={`Pull request #${repository.pullRequest.number} (${repository.pullRequest.state})`}
+          aria-label={`Pull request #${repository.pullRequest.number}, ${repository.pullRequest.state}`}
+        >
+          <PullRequestIcon state={repository.pullRequest.state} className={PULL_REQUEST_STATE_COLORS[repository.pullRequest.state]} />
+          #{repository.pullRequest.number}
+        </a>
+      ) : repository.pullRequestLookup === "unavailable" ? (
+        <span className="shrink-0 whitespace-nowrap text-xs" role="status" title={repository.message ?? "Pull request lookup unavailable."} aria-label="Pull request lookup unavailable">PR unavailable</span>
+      ) : null}
+    </>
+  ) : null;
+
   return (
-    <div className={`flex min-h-11 min-w-0 items-center gap-2 text-sm text-[var(--wapp-muted)] ${selectedRepository ? "flex-wrap" : ""}`}>
+    <div
+      className={`flex min-w-0 items-baseline text-sm text-[var(--wapp-muted)] ${
+        selectedRepository ? "flex-wrap gap-x-2 gap-y-1" : "justify-between gap-3"
+      }`}
+    >
       {query.error ? (
         <p role="status">{selectedRepository ? String(query.error) : "Repository lookup unavailable."}</p>
       ) : !repository ? (
         <p>Loading repository…</p>
       ) : !repository.isGitRepo ? (
         <p>Not a Git repository.</p>
+      ) : selectedRepository ? (
+        details
       ) : (
         <>
-          {!selectedRepository && <span className="mr-auto shrink-0 whitespace-nowrap text-base text-[var(--wapp-text)]">Branch</span>}
-          {repository.branch ? (
-            <button
-              type="button"
-              className={`min-h-11 min-w-0 text-left hover:underline ${
-                selectedRepository ? "mr-auto font-mono [overflow-wrap:anywhere]" : "truncate"
-              }`}
-              title={repository.branch}
-              aria-label={`Copy branch ${repository.branch}`}
-              onClick={() => void copyBranch()}
-            >
-              {repository.branch}
-            </button>
-          ) : <span className={selectedRepository ? "mr-auto" : "min-w-0 truncate"}>Detached HEAD</span>}
-          {repository.hasChanges !== undefined ? <span className="shrink-0 whitespace-nowrap">{repository.hasChanges ? "Uncommitted changes" : "Clean"}</span> : null}
-          {repository.pullRequestLookup === "found" && repository.pullRequest ? (
-            <a
-              href={repository.pullRequest.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap text-[var(--wapp-primary)] hover:underline"
-              title={`Pull request #${repository.pullRequest.number} (${repository.pullRequest.state})`}
-              aria-label={`Pull request #${repository.pullRequest.number}, ${repository.pullRequest.state}`}
-            >
-              <PullRequestIcon state={repository.pullRequest.state} className={PULL_REQUEST_STATE_COLORS[repository.pullRequest.state]} />
-              #{repository.pullRequest.number}
-            </a>
-          ) : repository.pullRequestLookup === "unavailable" ? (
-            <span className="shrink-0 whitespace-nowrap" role="status" title={repository.message ?? "Pull request lookup unavailable."} aria-label="Pull request lookup unavailable">PR unavailable</span>
-          ) : null}
+          <span className="shrink-0 whitespace-nowrap">Branch</span>
+          <span className="flex min-w-0 items-baseline justify-end gap-x-2">{details}</span>
         </>
       )}
     </div>

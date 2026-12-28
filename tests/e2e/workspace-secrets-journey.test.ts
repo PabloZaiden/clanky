@@ -200,6 +200,13 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
     });
     const listSnapshot = await waitForIdleSnapshot(application, chat.id, "interactive list secrets");
     expect(parseListedSecrets(listSnapshot)).toEqual({ secrets: ["deploy-token", "pem-cert"] });
+    expect(listSnapshot.transcript.toolCalls).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        kind: "clanky_secret",
+        summary: "List workspace secrets",
+        outputLabel: "Result",
+      }),
+    ]));
     expect(JSON.stringify(listSnapshot)).not.toContain(deployToken);
     expect(JSON.stringify(listSnapshot)).not.toContain("PRIVATE KEY");
 
@@ -215,6 +222,13 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
     });
     const pemSnapshot1 = await waitForIdleSnapshot(application, chat.id, "auto-resolve multiline secret");
     const report1 = parseSecretFileReport(pemSnapshot1);
+    expect(pemSnapshot1.transcript.toolCalls).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        kind: "clanky_secret",
+        summary: 'Request secret "Signing key"',
+        outputLabel: "Result",
+      }),
+    ]));
     expect(report1.mode).toBe(0o600);
     expect(report1.sha256).toBe(sha256(pemV1));
     expect(report1.bytes).toBe(Buffer.byteLength(pemV1, "utf8"));
