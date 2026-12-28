@@ -22,7 +22,7 @@ import {
   makeModelKey,
   parseModelKey,
 } from "../ModelSelector";
-import { isVisualViewportReduced, useVisualViewport } from "@pablozaiden/webapp/web";
+import { getLayoutViewportHeight, isVisualViewportReduced, useVisualViewport } from "@pablozaiden/webapp/web";
 import { useAvailableModels } from "../../hooks/useAvailableModels";
 import { useDraftFlush } from "../../hooks/useDraftFlush";
 import {
@@ -123,7 +123,7 @@ export function useConversationComposer({
   const previewActiveCountRef = useRef(0);
   const previewInFlightBytesRef = useRef(0);
   const visualViewport = useVisualViewport(true);
-  const layoutHeight = typeof window === "undefined" ? 0 : window.innerHeight;
+  const layoutHeight = getLayoutViewportHeight();
   const isKeyboardVisible = isVisualViewportReduced(visualViewport, layoutHeight);
   const { models, modelsLoading } = useAvailableModels({
     workspaceId: modelEnabled ? (modelCatalogKey ?? modelWorkspaceId) : undefined,
