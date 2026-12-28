@@ -60,6 +60,7 @@ export const HarnessActivitySchema = z.object({
   kind: z.enum(["subagent", "process", "external"]), description: z.string(),
   status: z.enum(["queued", "running", "waiting", "idle", "stopping", "stopped", "completed", "failed", "unknown"]),
   ownership: z.enum(["owned", "unverified"]), workspaceWrites: z.enum(["possible", "none", "unknown"]),
+  historical: z.literal(true).optional(),
   native: HarnessNativeReferencesSchema, requestedModel: z.string().optional(),
   effectiveModel: z.string().optional(), lastActivity: z.string().optional(),
 });
@@ -165,6 +166,7 @@ export const HarnessConversationStateSchema = z.object({
     restoreCompletedAtOnLimit: z.string().min(1).optional(),
   }).optional(),
   remoteExecutionLost: z.literal(true).optional(),
+  remoteExecutionReleased: z.literal(true).optional(),
   activeTurnAttachmentBytes: z.number().int().nonnegative().optional(),
   unfinishedMessages: z.object({
     nativeId: z.string().min(1),

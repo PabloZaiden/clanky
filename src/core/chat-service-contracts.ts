@@ -260,6 +260,7 @@ export interface ChatSessionPort {
   getInitializedChatBackend(chatId: string): Backend | undefined;
   prewarmChatBackend(chat: Chat, workingDirectory?: ChatDirectoryResolution): void;
   cancelPrewarm(chatId: string, options?: { disconnectIfUnused?: boolean }): Promise<void>;
+  releaseIdleChat(chatId: string): Promise<boolean>;
   shutdown(): Promise<void>;
   ensureBackendConnected(
     chat: Chat,

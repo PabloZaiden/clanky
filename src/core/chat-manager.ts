@@ -81,6 +81,7 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
     state,
     worktree,
     hasActiveStream: (chatId: string) => conversation?.hasActiveStream(chatId) ?? false,
+    hasPendingStartup: (chatId: string) => conversation?.hasPendingStartup(chatId) ?? false,
     isLiveObservedSession: (chatId, backend, binding) =>
       conversation?.isLiveObservedSession(chatId, backend, binding) ?? false,
     onNativeSession: async (chat, backend, binding, recover, signal) => {

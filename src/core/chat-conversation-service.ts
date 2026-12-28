@@ -1052,6 +1052,10 @@ export class ChatConversationService implements ChatConversationPort {
       || stream.native.backend.isObservationRecovering?.(stream.native.binding.nativeId) === true);
   }
 
+  hasPendingStartup(chatId: string): boolean {
+    return this.startupOperations.has(chatId) || this.interruptingChats.has(chatId);
+  }
+
   isLiveObservedSession(chatId: string, backend: Backend, binding: HarnessConversationBinding): boolean {
     const stream = this.activeStreams.get(chatId);
     if (!stream?.native || stream.native.observer.isClosed || stream.native.backend !== backend) {

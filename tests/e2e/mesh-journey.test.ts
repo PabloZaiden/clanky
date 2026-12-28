@@ -34,11 +34,13 @@ interface Chat {
   config: { id: string; name?: string };
   state: {
     status: "idle" | "blocked" | "starting" | "streaming" | "waiting" | "interrupting" | "reconnecting" | "stopped" | "failed" | "done";
+    session?: { id: string };
     worktree?: { workingBranch: string };
     error?: { message: string };
     connectionStatus?: string;
     harness?: {
       remoteExecutionLost?: boolean;
+      remoteExecutionReleased?: boolean;
       questions?: Array<{ requestId: string; status: string }>;
       activity?: {
         observation: "available" | "unavailable";
@@ -317,7 +319,32 @@ test.concurrent("users enroll a worker, iterate on a plan and implement it in on
     expect(snapshot.body.transcript.messages.some(
       (entry) => entry.role === "assistant" && entry.content.trim().length > 0,
     )).toBe(true);
+    // Marking a chat done immediately releases its remote harness; both explicit reconnect
+    // and follow-up messages resume the same session cleanly without flagging remoteExecutionLost.
+    const sessionIdBeforeDone = snapshot.body.state.session?.id;
+    expect(sessionIdBeforeDone).toBeTruthy();
+    const markedDone = await meshJsonRequest<Chat>(controller, `${chatPath}/done`, { method: "POST" });
+    expect(markedDone.status, markedDone.request).toBe(200);
+    expect(markedDone.body.state.status).toBe("done");
+    expect(markedDone.body.state.connectionStatus).toBe("disconnected");
+    expect(markedDone.body.state.harness?.remoteExecutionReleased).toBe(true);
+    const reconnectedAfterDone = await meshJsonRequest<Chat>(controller, `${chatPath}/reconnect`, { method: "POST" });
+    expect(reconnectedAfterDone.status, reconnectedAfterDone.request).toBe(200);
+    expect(reconnectedAfterDone.body.state.connectionStatus).toBe("connected");
+    expect(reconnectedAfterDone.body.state.session?.id).toBe(sessionIdBeforeDone);
+    expect(reconnectedAfterDone.body.state.harness?.remoteExecutionLost).toBeUndefined();
+    expect(reconnectedAfterDone.body.state.harness?.remoteExecutionReleased).toBeUndefined();
+    const markedDoneAgain = await meshJsonRequest<Chat>(controller, `${chatPath}/done`, { method: "POST" });
+    expect(markedDoneAgain.status, markedDoneAgain.request).toBe(200);
+    expect(markedDoneAgain.body.state.connectionStatus).toBe("disconnected");
+    expect(markedDoneAgain.body.state.harness?.remoteExecutionReleased).toBe(true);
     await send("[revise-plan] Include documentation.");
+    const resumedAfterDone = await meshJsonRequest<ChatSnapshot>(controller, `${chatPath}/snapshot`);
+    expect(resumedAfterDone.status).toBe(200);
+    expect(resumedAfterDone.body.state.connectionStatus).toBe("connected");
+    expect(resumedAfterDone.body.state.session?.id).toBe(sessionIdBeforeDone);
+    expect(resumedAfterDone.body.state.harness?.remoteExecutionLost).toBeUndefined();
+    expect(resumedAfterDone.body.state.harness?.remoteExecutionReleased).toBeUndefined();
     expect((await document("plan")).content).toContain("Include documentation");
     const implementation = await meshJsonRequest(controller, `${chatPath}/messages`, {
       method: "POST", body: { message: "[confirm-implementation] [provider-write] Implement the revised plan now." },
