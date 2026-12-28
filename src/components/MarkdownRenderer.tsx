@@ -14,6 +14,7 @@ import {
   TranscriptInlineCode,
   TranscriptPathLink,
 } from "./log-viewer/transcript-file-links";
+import { endsWithTrailingGitHubReferenceDigits } from "./log-viewer/github-reference-parser";
 import { rehypeStreamingText } from "./log-viewer/streaming-text";
 
 // react-markdown 10 no longer passes the legacy `inline` renderer prop, so
@@ -84,7 +85,7 @@ function MarkdownCode({
 
   return (
     <code className={`text-base ${className ?? ""}`.trim()}>
-      {renderTranscriptTextNodes(children, fileLinkContext)}
+      {renderTranscriptTextNodes(children, fileLinkContext, { enableGitHubReferences: false })}
     </code>
   );
 }
@@ -103,6 +104,8 @@ export interface MarkdownRendererProps {
   revealFrom?: number;
   /** The displayed source ends at a message preview boundary. */
   isTruncated?: boolean;
+  /** True while this message is actively receiving streaming chunks. */
+  isStreaming?: boolean;
 }
 
 /**
@@ -119,47 +122,59 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   fileLinkContext,
   revealFrom,
   isTruncated = false,
+  isStreaming = false,
 }: MarkdownRendererProps) {
-  const components = useMemo<Components>(() => ({
-    a: ({ href, children }) => {
-      const target = href && fileLinkContext
-        ? resolveMarkdownFileLinkTarget(href, fileLinkContext)
-        : null;
-      if (target && fileLinkContext) {
+  const deferTrailingGitHubReference = isStreaming && endsWithTrailingGitHubReferenceDigits(content);
+  const components = useMemo<Components>(() => {
+    const proseOptions = {
+      enableGitHubReferences: true,
+      deferTrailingGitHubReference,
+    };
+    return {
+      a: ({ href, children }) => {
+        const target = href && fileLinkContext
+          ? resolveMarkdownFileLinkTarget(href, fileLinkContext)
+          : null;
+        if (target && fileLinkContext) {
+          return (
+            <TranscriptPathLink
+              target={target}
+              fileLinkContext={fileLinkContext}
+              href={fileLinkContext.getFileHref(target)}
+            >
+              {children}
+            </TranscriptPathLink>
+          );
+        }
         return (
-          <TranscriptPathLink
-            target={target}
-            fileLinkContext={fileLinkContext}
-            href={fileLinkContext.getFileHref(target)}
-          >
+          <MarkdownExternalLink href={href} deferGitHubReference={deferTrailingGitHubReference}>
             {children}
-          </TranscriptPathLink>
+          </MarkdownExternalLink>
         );
-      }
-      return <MarkdownExternalLink href={href}>{children}</MarkdownExternalLink>;
-    },
-    p: ({ children, className, ...props }) => (
-      <p {...props} className={className}>{renderTranscriptTextNodes(children, fileLinkContext)}</p>
-    ),
-    li: ({ children, className, ...props }) => (
-      <li {...props} className={className}>{renderTranscriptTextNodes(children, fileLinkContext)}</li>
-    ),
-    code: ({ children, className }) => (
-      <MarkdownCode className={className} fileLinkContext={fileLinkContext}>{children}</MarkdownCode>
-    ),
-    pre: (props) => <MarkdownPre {...props} fileLinkContext={fileLinkContext} />,
-    table: MarkdownTable,
-    th: ({ children, className, ...props }) => (
-      <th {...props} className={`markdown-table-cell whitespace-normal break-words ${className ?? ""}`.trim()}>
-        {renderTranscriptTextNodes(children, fileLinkContext)}
-      </th>
-    ),
-    td: ({ children, className, ...props }) => (
-      <td {...props} className={`markdown-table-cell whitespace-normal break-words ${className ?? ""}`.trim()}>
-        {renderTranscriptTextNodes(children, fileLinkContext)}
-      </td>
-    ),
-  }), [fileLinkContext]);
+      },
+      p: ({ children, className, ...props }) => (
+        <p {...props} className={className}>{renderTranscriptTextNodes(children, fileLinkContext, proseOptions)}</p>
+      ),
+      li: ({ children, className, ...props }) => (
+        <li {...props} className={className}>{renderTranscriptTextNodes(children, fileLinkContext, proseOptions)}</li>
+      ),
+      code: ({ children, className }) => (
+        <MarkdownCode className={className} fileLinkContext={fileLinkContext}>{children}</MarkdownCode>
+      ),
+      pre: (props) => <MarkdownPre {...props} fileLinkContext={fileLinkContext} />,
+      table: MarkdownTable,
+      th: ({ children, className, ...props }) => (
+        <th {...props} className={`markdown-table-cell whitespace-normal break-words ${className ?? ""}`.trim()}>
+          {renderTranscriptTextNodes(children, fileLinkContext, proseOptions)}
+        </th>
+      ),
+      td: ({ children, className, ...props }) => (
+        <td {...props} className={`markdown-table-cell whitespace-normal break-words ${className ?? ""}`.trim()}>
+          {renderTranscriptTextNodes(children, fileLinkContext, proseOptions)}
+        </td>
+      ),
+    };
+  }, [fileLinkContext, deferTrailingGitHubReference]);
   if (!content) {
     return null;
   }

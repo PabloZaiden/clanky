@@ -23,6 +23,7 @@ export function MessageBody({
   content,
   markdownEnabled,
   revealEnabled,
+  isStreaming = false,
   fileLinkContext,
   onBeforeExpand,
 }: {
@@ -30,6 +31,7 @@ export function MessageBody({
   content: string;
   markdownEnabled: boolean;
   revealEnabled: boolean;
+  isStreaming?: boolean;
   fileLinkContext?: TranscriptFileLinkContext;
   onBeforeExpand: () => void;
 }) {
@@ -59,6 +61,7 @@ export function MessageBody({
             fileLinkContext={fileLinkContext}
             revealFrom={reveal.from}
             isTruncated={truncated}
+            isStreaming={isStreaming}
           />
         ) : (
           <TranscriptTextContent
@@ -66,6 +69,7 @@ export function MessageBody({
             className="whitespace-pre-wrap break-words"
             fileLinkContext={fileLinkContext}
             revealFrom={reveal.from}
+            isStreaming={isStreaming}
           />
         )}
       </div>

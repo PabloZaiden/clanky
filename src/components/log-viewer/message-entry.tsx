@@ -24,6 +24,7 @@ interface MessageEntryProps {
   showDate: boolean;
   spacingClass: string;
   markdownEnabled: boolean;
+  isStreaming?: boolean;
   fileLinkContext?: TranscriptFileLinkContext;
   onReadAloud?: (messageId: string) => void;
   translationLanguages: VoiceTranslationLanguage[];
@@ -44,6 +45,7 @@ export const MessageEntry = memo(function MessageEntry({
   showDate,
   spacingClass,
   markdownEnabled,
+  isStreaming = false,
   fileLinkContext,
   onReadAloud,
   translationLanguages,
@@ -143,6 +145,7 @@ export const MessageEntry = memo(function MessageEntry({
             content={renderedContent}
             markdownEnabled={shouldRenderMarkdown}
             revealEnabled={!isUser && !msg.question && !currentTranslation && !currentTranslationRequest}
+            isStreaming={isStreaming && !currentTranslation}
             fileLinkContext={fileLinkContext}
             onBeforeExpand={onBeforeExpand}
           />

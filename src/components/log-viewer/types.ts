@@ -54,6 +54,8 @@ export interface ConversationViewerProps {
   toolPathDisplayRoot?: string;
   /** Optional context for turning inline code paths into code explorer links. */
   fileLinkContext?: TranscriptFileLinkContext;
+  /** Chat scope used to asynchronously resolve GitHub PR/issue references. */
+  githubReferenceScope?: { chatId: string; workspaceId?: string };
   /** Fetches one full tool-call payload for expanded details. */
   onLoadToolDetails?: (toolCallId: string, signal?: AbortSignal) => Promise<ToolCallData | null>;
   hasOlderTranscript?: boolean;

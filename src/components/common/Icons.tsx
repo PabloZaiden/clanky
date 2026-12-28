@@ -46,15 +46,23 @@ export function ActionIcon({ name, size = "size-[18px]", className = "" }: IconP
 
 export const PULL_REQUEST_STATE_COLORS = {
   open: "text-green-600 dark:text-green-400",
+  draft: "text-gray-500 dark:text-gray-400",
   closed: "text-red-600 dark:text-red-400",
   merged: "text-purple-600 dark:text-purple-400",
+};
+
+export const ISSUE_STATE_COLORS = {
+  open: "text-green-600 dark:text-green-400",
+  completed: "text-purple-600 dark:text-purple-400",
+  closed: "text-purple-600 dark:text-purple-400",
+  not_planned: "text-gray-500 dark:text-gray-400",
 };
 
 export function PullRequestIcon({
   className = "",
   size = "h-4 w-4",
   state,
-}: IconProps & { state: "open" | "closed" | "merged" }) {
+}: IconProps & { state: "open" | "draft" | "closed" | "merged" }) {
   return (
     <svg className={`${size} ${className}`.trim()} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
       <circle cx="6" cy="5" r="2" />
@@ -70,6 +78,25 @@ export function PullRequestIcon({
           <circle cx="18" cy="19" r="2" />
           {state === "closed" ? <path d="m15 3 6 6m0-6-6 6M18 11v6" /> : <path d="M18 17V9a4 4 0 0 0-4-4h-2m3-3-3 3 3 3" />}
         </>
+      )}
+    </svg>
+  );
+}
+
+export function IssueIcon({
+  className = "",
+  size = "h-4 w-4",
+  state,
+}: IconProps & { state: "open" | "completed" | "closed" | "not_planned" }) {
+  return (
+    <svg className={`${size} ${className}`.trim()} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" />
+      {state === "open" ? (
+        <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
+      ) : state === "not_planned" ? (
+        <path d="m8.5 15.5 7-7" />
+      ) : (
+        <path d="m8.5 12.2 2.3 2.3 4.8-5" />
       )}
     </svg>
   );

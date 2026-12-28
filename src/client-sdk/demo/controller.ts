@@ -237,6 +237,9 @@ export class DemoController {
       if (method === "GET" && action === "repository-context") return {
         isGitRepo: true, branch: "demo/star-greeting", pullRequest: null, pullRequestLookup: "none",
       };
+      if (method === "POST" && action === "github-references") {
+        return { defaultRepository: null, available: false, results: {} };
+      }
       if (method === "POST" && action === "messages") {
         const input = parse(SendChatMessageRequestSchema, body);
         if (input.attachments.length) throw new DemoError(422, "demo_attachments_unavailable", "Demo: send text only. Attachments are not uploaded or processed.");

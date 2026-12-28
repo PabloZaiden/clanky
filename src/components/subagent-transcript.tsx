@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { ErrorState, LoadingState, useScreenFade } from "@pablozaiden/webapp/web";
 import type { Workspace } from "@/shared";
 import type { HarnessConversationBinding } from "@/shared/harness-control";
@@ -40,6 +41,10 @@ export function SubagentTranscript({
   const matchingHost = subagent.binding.directory === binding?.directory
     && JSON.stringify(subagent.binding.executionHost) === JSON.stringify(binding?.executionHost);
   const speechAvailable = voice.settings.piper.available && voice.settings.capabilities.text.validated && !liveVoiceBusy;
+  const githubReferenceScope = useMemo(
+    () => ({ chatId: entityId, workspaceId: workspace?.id }),
+    [entityId, workspace?.id],
+  );
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
       <SubagentHeading
@@ -68,6 +73,7 @@ export function SubagentTranscript({
           isActive={active}
           toolPathDisplayRoot={subagent.binding.directory}
           fileLinkContext={matchingHost ? fileLinkContext : undefined}
+          githubReferenceScope={githubReferenceScope}
           onLoadToolDetails={resource.loadToolDetails}
           onLoadMoreTranscript={resource.loadMoreTranscript}
           onLoadFullTranscript={resource.loadFullTranscript}
