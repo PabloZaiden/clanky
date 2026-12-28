@@ -194,7 +194,7 @@ export function ChatDetails({
   });
   const hasSubagentChats = saved.childChats.length > 0 || saved.items.length > 0;
   const showSheetTabs = nativeActivityAvailable || hasSubagentChats || sheetTab === "activity";
-  const sheetTitle = sheetTab === "activity" ? "Activity" : "Chat info";
+  const sheetTitle = sheetTab === "activity" ? "Activity" : "Info";
   const headerActions = useMemo(() => {
     const activity = harnessActivityActions({
       capabilities: chatCapabilities,
@@ -683,7 +683,7 @@ export function ChatDetails({
               if (nextTab === "info" || nextTab === "activity") openInspection(nextTab);
             }}
             tabs={[
-              { id: "info", label: "Chat info" },
+              { id: "info", label: "Info" },
               { id: "activity", label: "Activity" },
             ]}
           />
