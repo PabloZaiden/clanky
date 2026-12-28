@@ -12,10 +12,10 @@ import type { EligibleQueuedQuestionMessage } from "./types";
 export function getVisibleQueuedMessages(
   messages: readonly QueuedChatMessage[],
   harness: Chat["state"]["harness"],
-  reconciliationStatuses: ReadonlyMap<string, HarnessInputReconciliationStatus>,
+  reconciliationStatuses?: ReadonlyMap<string, HarnessInputReconciliationStatus>,
 ): QueuedChatMessage[] {
   return messages.filter((message) => {
-    const admission = reconciliationStatuses.get(message.id)?.admission
+    const admission = reconciliationStatuses?.get(message.id)?.admission
       ?? harness?.inputs?.find((input) => input.admission.inputId === message.id)?.admission;
     return admission?.status !== "accepted" && admission?.status !== "delivered";
   });

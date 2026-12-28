@@ -18,6 +18,7 @@ import { decodeCollaborationResourceReference } from "@/shared/collaboration-ref
 import { formatSidebarRelativeTime } from "../../utils";
 import { ChatIcon, StatusBadge, TerminalIcon } from "../common";
 import { SidebarPullRequestBadge } from "./sidebar-pull-requests";
+import { SidebarQueuedMessagesBadge } from "./sidebar-queued-messages";
 import { DestinationIcon } from "./destination-section";
 
 function CompactWorkItemContent({ node, visibleChat, timestamp }: {
@@ -35,6 +36,7 @@ function CompactWorkItemContent({ node, visibleChat, timestamp }: {
       <span className="min-w-0 flex-1 text-left">
         <span className="flex items-center gap-2">
           <span className="truncate text-base font-medium">{node.title}</span>
+          {visibleChat ? <SidebarQueuedMessagesBadge chat={visibleChat} /> : null}
           {requests?.length ? <SidebarPullRequestBadge requests={requests} /> : null}
         </span>
         <span className="mt-0.5 block truncate text-sm text-(--wapp-muted)">
