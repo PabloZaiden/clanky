@@ -45,7 +45,7 @@ interface Observation {
   failures: number;
   retryAt: number;
   running?: Promise<void>;
-  turnAt?: number;
+  refreshAt?: number;
 }
 
 interface TargetEntry {
@@ -106,7 +106,7 @@ export class ChatPullRequestCache {
   async refresh(
     target: ChatPullRequestTarget,
     load: Load,
-    options: { active?: boolean; completedTurn?: boolean; signal?: AbortSignal },
+    options: { active?: boolean; immediate?: boolean; signal?: AbortSignal },
   ): Promise<void> {
     if (!this.backgroundEnabled || this.stopped || options.signal?.aborted) return;
     const key = pullRequestTargetKey(target.ownerId, target.chatId);
@@ -115,8 +115,8 @@ export class ChatPullRequestCache {
       if (!this.backgroundEnabled || this.stopped || options.signal?.aborted || this.targets.get(key) !== entry) return;
       const observation = this.observation(entry, repository);
       const now = Date.now();
-      if (options.completedTurn) {
-        observation.turnAt = now;
+      if (options.immediate) {
+        observation.refreshAt = now;
       } else if (observation.running || (observation.failures > 0
         ? observation.retryAt > now
         : observation.result && ((observation.result.pullRequest?.state !== "open" && !options.active)
@@ -231,23 +231,23 @@ export class ChatPullRequestCache {
 
   private start(target: ChatPullRequestTarget, key: string, entry: TargetEntry, observation: Observation, load: Load): void {
     if (this.stopped || observation.running) return;
-    const queuedTurnAt = observation.turnAt;
+    const queuedRefreshAt = observation.refreshAt;
     const run = this.runOnHost(target.hostKey, async () => {
       if (this.targets.get(key) !== entry) return null;
-      const freshAfter = observation.turnAt ?? Date.now() - COALESCE_MS;
-      observation.turnAt = undefined;
+      const freshAfter = observation.refreshAt ?? Date.now() - COALESCE_MS;
+      observation.refreshAt = undefined;
       return load(observation.repository, freshAfter);
     });
     observation.running = run.then((result) => {
       if (result && !this.stopped && this.targets.get(key) === entry) this.commitRead(entry, observation, result);
     }).catch((error: unknown) => {
       if (this.stopped || this.targets.get(key) !== entry) return;
-      if (observation.turnAt === queuedTurnAt) observation.turnAt = undefined;
+      if (observation.refreshAt === queuedRefreshAt) observation.refreshAt = undefined;
       log.warn("Chat pull request refresh unavailable", { chatId: target.chatId, errorType: error instanceof Error ? error.name : "unknown" });
       this.commit(entry, observation, { isGitRepo: false, branch: null, pullRequest: null, pullRequestLookup: "unavailable" }, false);
     }).finally(() => {
       observation.running = undefined;
-      if (this.backgroundEnabled && observation.turnAt !== undefined && this.targets.get(key) === entry) {
+      if (this.backgroundEnabled && observation.refreshAt !== undefined && this.targets.get(key) === entry) {
         this.start(target, key, entry, observation, load);
       }
     });

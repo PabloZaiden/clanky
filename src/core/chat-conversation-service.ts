@@ -216,6 +216,7 @@ interface ChatStreamConsumptionState {
   completedResponse?: { nativeMessageId: string | null; transcriptMessageId: string };
   deletionCheckpointed?: boolean;
   passiveMessage?: boolean;
+  pullRequestRefreshCurrent?: boolean;
 }
 
 interface ChatPromptStartOptions {
@@ -1385,7 +1386,13 @@ export class ChatConversationService implements ChatConversationPort {
       const state = streamState.interpreter.state;
       const id = `mesh-reasoning:${event.delivery.executionId}:${event.reasoningId}`;
       if (state.activeBlockKind !== "reasoning" || state.currentReasoningLogId !== id) {
-        await this.flushChatStreamBlocksAfterMetadataReload(chatId, streamState, streamState.interpreter.flushActiveBlocks());
+        await this.flushChatStreamBlocksAfterMetadataReload(
+          chatId,
+          streamState,
+          streamState.interpreter.flushActiveBlocks(),
+          { refreshPullRequests: !recovered },
+        );
+        streamState.pullRequestRefreshCurrent = false;
         const previous = streamState.transcriptMemory.logs.get(id)
           ?? (await this.state.getChat(chatId))?.state.logs.find((entry) => entry.id === id);
         const content = previous?.details?.["responseContent"];
@@ -1451,6 +1458,7 @@ export class ChatConversationService implements ChatConversationPort {
     }
     if (event.type === "request.error") {
       await this.flushChatStreamBlocksAfterMetadataReload(chatId, streamState, streamState.interpreter.flushActiveBlocks());
+      streamState.pullRequestRefreshCurrent = false;
       streamState.interpreter.acknowledgeCheckpoint();
       native.pendingMessages.clear();
       native.currentMessageId = undefined;
@@ -2083,6 +2091,7 @@ export class ChatConversationService implements ChatConversationPort {
     chatId: string,
     streamState: ChatStreamConsumptionState,
     blocks: AgentEventTranscriptBlock[],
+    options: { refreshPullRequests?: boolean } = {},
   ): Promise<void> {
     if (blocks.length === 0 || streamState.deletionCheckpointed) {
       return;
@@ -2090,7 +2099,7 @@ export class ChatConversationService implements ChatConversationPort {
     if (!await this.reloadChatStreamMetadata(chatId, streamState)) {
       throw new Error(`Chat not found while flushing stream blocks: ${chatId}`);
     }
-    await this.flushChatStreamBlocks(streamState, blocks);
+    await this.flushChatStreamBlocks(streamState, blocks, undefined, options);
   }
 
   private async handleChatStreamEvent(
@@ -2172,15 +2181,26 @@ export class ChatConversationService implements ChatConversationPort {
     ) {
       return { stop: true };
     }
-    const flushBlocks = () => this.flushChatStreamBlocks(streamState, transcriptResult.flushedBlocks, now);
+    const flushBlocks = () => this.flushChatStreamBlocks(
+      streamState,
+      transcriptResult.flushedBlocks,
+      now,
+      { refreshPullRequests: !recovered },
+    );
     switch (event.type) {
       case "user.message":
+        streamState.pullRequestRefreshCurrent = false;
+        break;
+
+      case "activity.changed":
+        streamState.pullRequestRefreshCurrent = false;
         break;
 
       case "message.delta": {
         if (transcriptResult.flushedBlocks.length > 0) await flushBlocks();
         const delta = transcriptResult.responseDelta;
         if (delta) {
+          streamState.pullRequestRefreshCurrent = false;
           if (delta.isFirstInBlock && !streamState.passiveMessage && !recovered) {
             const turn = this.activeStreams.get(chatId)?.native?.measurement;
             if (turn) turn.firstResponseAt ??= now;
@@ -2202,6 +2222,7 @@ export class ChatConversationService implements ChatConversationPort {
 
       case "reasoning.delta": {
         if (transcriptResult.flushedBlocks.length > 0) await flushBlocks();
+        streamState.pullRequestRefreshCurrent = false;
         const delta = transcriptResult.reasoningDelta;
         if (delta) {
           streamState.chat = await this.emitChatLog(streamState.chat, "agent", "AI reasoning...", {
@@ -2219,11 +2240,8 @@ export class ChatConversationService implements ChatConversationPort {
 
       case "tool.start":
       case "tool.complete":
-        await this.flushChatStreamBlocks(
-          streamState,
-          transcriptResult.flushedBlocks,
-          now,
-        );
+        if (transcriptResult.flushedBlocks.length > 0) await flushBlocks();
+        streamState.pullRequestRefreshCurrent = false;
         if (transcriptResult.tool) {
           if (transcriptResult.tool.isNew && !recovered && event.scope.kind === "principal") {
             const counts = this.activeStreams.get(chatId)?.native?.measurement?.tools;
@@ -2300,9 +2318,13 @@ export class ChatConversationService implements ChatConversationPort {
             streamState.interpreter.state.currentMessageId ?? "",
           ) === streamState.interpreter;
         if (!retained) {
+          const flushedBlocks = streamState.interpreter.flushActiveBlocks(now);
+          if (flushedBlocks.some((block) => block.kind === "response" && block.content.trim().length > 0)) {
+            streamState.pullRequestRefreshCurrent = false;
+          }
           await this.flushChatStreamBlocks(
             streamState,
-            streamState.interpreter.flushActiveBlocks(now),
+            flushedBlocks,
             now,
           );
         }
@@ -2336,9 +2358,11 @@ export class ChatConversationService implements ChatConversationPort {
             lastActivityAt: createTimestamp(),
           }, {
             completedTurn: true,
+            refreshPullRequests: !streamState.pullRequestRefreshCurrent,
             statusChangedAt: backend.harness.capabilities.remoteContinuity === 1 ? event.timestamp ?? now : undefined,
           });
         }
+        streamState.pullRequestRefreshCurrent = false;
         streamState.interpreter.acknowledgeCheckpoint();
         if (!this.activeStreams.has(chatId)) {
           return { stop: true };
@@ -2347,6 +2371,7 @@ export class ChatConversationService implements ChatConversationPort {
       }
 
       case "request.error": {
+        streamState.pullRequestRefreshCurrent = false;
         const diagnostic = logHarnessFailure(new DomainError(event.code, event.message, { details: event.details }), {
           adapter: event.scope.native?.adapter, operation: "observe", chatId,
           conversationId: event.scope.native?.conversationId,
@@ -2361,6 +2386,7 @@ export class ChatConversationService implements ChatConversationPort {
       }
 
       case "error":
+        streamState.pullRequestRefreshCurrent = false;
         if (this.interruptingChats.has(chatId)) {
           await this.flushChatStreamBlocks(
             streamState,
@@ -2442,6 +2468,7 @@ export class ChatConversationService implements ChatConversationPort {
         break;
 
       case "permission.asked":
+        streamState.pullRequestRefreshCurrent = false;
         if (!this.permissionHandler) {
           streamState.chat = await this.emitChatError(
             streamState.chat,
@@ -2462,7 +2489,8 @@ export class ChatConversationService implements ChatConversationPort {
 
       case "question.asked":
       case "question.resolved": {
-        await this.flushChatStreamBlocks(streamState, transcriptResult.flushedBlocks, now);
+        if (transcriptResult.flushedBlocks.length > 0) await flushBlocks();
+        streamState.pullRequestRefreshCurrent = false;
         if (!this.questionHandler) throw new HarnessError("harness_unsupported_feature", "Chat question handling is unavailable.");
         const previous = streamState.completedResponse;
         const reuseMessage = previous && event.type === "question.asked" && (
@@ -2487,9 +2515,11 @@ export class ChatConversationService implements ChatConversationPort {
     streamState: ChatStreamConsumptionState,
     blocks: AgentEventTranscriptBlock[],
     activityTimestamp = createTimestamp(),
+    options: { refreshPullRequests?: boolean } = {},
   ): Promise<void> {
     for (const block of blocks) {
       if (block.kind === "response" && block.messageId) {
+        const refreshPullRequests = Boolean(options.refreshPullRequests && block.content.trim().length > 0);
         streamState.chat = await this.updateStreamingAssistantProgress(streamState.chat, {
           messageId: block.messageId,
           content: block.content,
@@ -2499,7 +2529,11 @@ export class ChatConversationService implements ChatConversationPort {
           emitDelta: false,
           emitFullMessage: true,
           preserveActiveMessageId: streamState.passiveMessage,
+          refreshPullRequests,
         }, streamState.transcriptMemory);
+        if (refreshPullRequests) {
+          streamState.pullRequestRefreshCurrent = true;
+        }
       } else if (block.kind === "reasoning") {
         streamState.chat = await this.emitChatLog(streamState.chat, "agent", "AI reasoning...", {
           logKind: "reasoning",
@@ -2602,6 +2636,7 @@ export class ChatConversationService implements ChatConversationPort {
       emitDelta,
       emitFullMessage,
       preserveActiveMessageId = false,
+      refreshPullRequests = false,
     }: {
       messageId: string | null;
       content: string;
@@ -2613,6 +2648,7 @@ export class ChatConversationService implements ChatConversationPort {
       emitDelta?: boolean;
       emitFullMessage?: boolean;
       preserveActiveMessageId?: boolean;
+      refreshPullRequests?: boolean;
     },
     memory: ChatTranscriptMemory,
   ): Promise<Chat> {
@@ -2653,6 +2689,7 @@ export class ChatConversationService implements ChatConversationPort {
     const updated = shouldPersist
       ? await this.updateState(chat, nextState, {
         transcriptChanges: createTranscriptChangeSet(nextState, transcriptUpserts),
+        ...(refreshPullRequests ? { refreshPullRequests: true } : {}),
       })
       : { config: chat.config, state: nextState };
     if (shouldPersist) {
@@ -3044,6 +3081,7 @@ export class ChatConversationService implements ChatConversationPort {
       expectedStatus?: ChatStatus;
       streaming?: boolean;
       completedTurn?: boolean;
+      refreshPullRequests?: boolean;
       statusChangedAt?: string | null;
     },
   ): Promise<Chat> {

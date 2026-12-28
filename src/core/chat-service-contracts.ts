@@ -185,6 +185,7 @@ export interface ChatStatePort {
       expectedStatus?: ChatStatus;
       streaming?: boolean;
       completedTurn?: boolean;
+      refreshPullRequests?: boolean;
       /** null preserves work recency for transport-only status transitions. */
       statusChangedAt?: string | null;
     },

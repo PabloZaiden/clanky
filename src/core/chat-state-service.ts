@@ -264,6 +264,7 @@ export class ChatStateService implements ChatStatePort {
       expectedStatus?: ChatStatus;
       streaming?: boolean;
       completedTurn?: boolean;
+      refreshPullRequests?: boolean;
       statusChangedAt?: string | null;
     } = {},
   ): Promise<Chat> {
@@ -335,6 +336,7 @@ export class ChatStateService implements ChatStatePort {
       expectedStatus?: ChatStatus;
       streaming?: boolean;
       completedTurn?: boolean;
+      refreshPullRequests?: boolean;
       statusChangedAt?: string | null;
       revertAttachmentBlobs?: {
         blobIds: readonly string[];
@@ -456,9 +458,9 @@ export class ChatStateService implements ChatStatePort {
       });
       this.emitParentSubagentChanged(updated, statusTimestamp);
     }
-    if (options.completedTurn) {
-      void new ChatDirectoryService(this).refreshPullRequests(updated, { completedTurn: true }).catch((error: unknown) => {
-        log.warn("Could not schedule the post-turn pull request refresh", {
+    if (options.refreshPullRequests ?? options.completedTurn) {
+      void new ChatDirectoryService(this).refreshPullRequests(updated, { immediate: true }).catch((error: unknown) => {
+        log.warn("Could not schedule the pull request refresh", {
           chatId: updated.config.id, errorType: error instanceof Error ? error.name : "unknown",
         });
       });
