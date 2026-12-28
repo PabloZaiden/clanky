@@ -89,9 +89,11 @@ type PrivateSidebarActivationGate = {
 function PrivateSidebarReveal({
   children,
   activationGate,
+  chatId,
 }: {
   children: ReactNode;
   activationGate: PrivateSidebarActivationGate;
+  chatId?: string;
 }) {
   const reveal = usePrivateItemReveal(true);
   activationGate.canActivate = reveal.canActivate;
@@ -101,6 +103,7 @@ function PrivateSidebarReveal({
       {children}
       <span
         aria-hidden="true"
+        data-clanky-chat-selection={reveal.canActivate ? chatId : undefined}
         className={`clanky-private-sidebar-reveal ${reveal.stateClassName}`.trim()}
         onPointerEnter={(event) => {
           activationGate.canActivate = false;
@@ -138,7 +141,10 @@ export function privateSidebarPresentation<T extends SidebarNode>(
     badgeVariant: "disabled",
     privateHidden: true,
     render: (context) => (
-      <PrivateSidebarReveal activationGate={activationGate}>
+      <PrivateSidebarReveal
+        activationGate={activationGate}
+        chatId={node.route?.view === "chat" ? node.route["chatId"] : undefined}
+      >
         {originalRender?.(context) ?? <SidebarItemContent node={context.node} />}
       </PrivateSidebarReveal>
     ),
