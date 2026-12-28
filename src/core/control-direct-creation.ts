@@ -143,12 +143,15 @@ export async function directCreateChat(context: ControlToolContext, input: Direc
   const hasRepositoryBases = Boolean(input.repositoryBases?.length);
   if (workspaceTarget) {
     const workspaceId = String((await context.resolve("workspace", workspaceTarget))["id"]);
-    const [workspace, rawModels, rawRecent] = await Promise.all([
+    const [workspace, rawModels, rawRecent, rawAgents] = await Promise.all([
       context.readExact("GET /api/workspaces/:id", { id: workspaceId }),
       context.readExact("GET /api/models", {}, { query: { workspaceId } }),
       input.model
         ? Promise.resolve(null)
         : context.readExact("GET /api/models/recent", {}, { query: { workspaceId } }),
+      !input.model && input.agentConfig?.path
+        ? context.readExact("GET /api/workspaces/:id/agents", { id: workspaceId }).catch(() => null)
+        : Promise.resolve(null),
     ]);
     const owned = directRecord(workspace);
     const models = ModelsSchema.parse(rawModels);
@@ -156,9 +159,29 @@ export async function directCreateChat(context: ControlToolContext, input: Direc
     const originModel = context.options.origin?.workspaceId === workspaceId
       ? context.options.origin.defaultModel ?? null
       : null;
+    let agentDefaultModel: z.infer<typeof ModelConfigSchema> | null = null;
+    if (rawAgents && input.agentConfig?.path) {
+      const requested = input.agentConfig.path.replace(/^\.\//, "");
+      const agentList = z.object({
+        agents: z.array(z.object({
+          path: z.string(),
+          model: ModelConfigSchema.optional(),
+        })),
+      }).safeParse(rawAgents);
+      if (agentList.success) {
+        const matched = agentList.data.agents.find((entry) =>
+          entry.path === requested
+          || entry.path === `.clanky/agents/${requested}`
+          || entry.path === `.clanky/agents/${requested}.json`,
+        );
+        if (matched?.model) {
+          agentDefaultModel = matched.model;
+        }
+      }
+    }
     const model = input.model
       ? chooseExplicitModel(models, input.model)
-      : chooseDefaultModel(models, [recentModel, originModel]);
+      : chooseDefaultModel(models, [agentDefaultModel, recentModel, originModel]);
     const multiGit = owned["workspaceType"] === "multi-git";
     const worktreesAllowed = (owned["workspaceType"] === "git" || multiGit) && owned["allowWorktrees"] !== false;
     if (input.useWorktree === true && !worktreesAllowed) {

@@ -332,9 +332,9 @@ export const executionHostRoutes = defineRoutes({
           adapter: validation.data.adapter,
           executionHost: binding,
           directory: validation.data.directory,
-          modelProviderID: validation.data.model.providerID,
-          modelID: validation.data.model.modelID,
-          modelVariant: validation.data.model.variant,
+          modelProviderID: validation.data.model?.providerID,
+          modelID: validation.data.model?.modelID,
+          modelVariant: validation.data.model?.variant,
           startWithPlan: validation.data.startWithPlan,
           agentConfig: validation.data.agentConfig,
         });

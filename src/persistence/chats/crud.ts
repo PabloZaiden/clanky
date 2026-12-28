@@ -24,6 +24,9 @@ import { recordWorkspaceResourceCreation } from "../collaboration-creation";
 import { collaborationCreatorProjection } from "../collaboration-authorship";
 import { replaceChatTranscriptEntriesForUserInTransaction } from "./transcript";
 import { chatTranscriptStore } from "../transcripts/chat-store";
+import { saveChatAgentBundleInTransaction } from "../chat-agent-bundles";
+import { ChatAgentBundleSchema } from "@/contracts/schemas/agent-profile";
+import type { ChatAgentBundle } from "@/shared/agent-profile";
 import {
   beginChatMetadataWrite,
   invalidateChatMetadata,
@@ -112,8 +115,9 @@ export function createChatListSnapshot(chat: Chat): Chat {
   };
 }
 
-export async function saveChat(chat: Chat): Promise<void> {
+export async function saveChat(chat: Chat, options?: { agentBundle?: ChatAgentBundle }): Promise<void> {
   log.debug("Saving chat", { id: chat.config.id, name: chat.config.name, status: chat.state.status });
+  const validatedBundle = options?.agentBundle ? ChatAgentBundleSchema.parse(options.agentBundle) : undefined;
   const db = getSqlConnection();
   const userId = await requireResourcePersistenceUserId("chat", chat.config.id, chat.config.workspaceId ?? null, db);
   const commitCache = beginChatMetadataWrite(db, userId, chat.config.id);
@@ -172,6 +176,9 @@ export async function saveChat(chat: Chat): Promise<void> {
       throw new Error(`Chat ${chat.config.id} is unavailable`);
     }
     await replaceChatTranscriptEntriesForUserInTransaction(tx, chat, userId);
+    if (validatedBundle) {
+      await saveChatAgentBundleInTransaction(chat.config.id, userId, validatedBundle, tx);
+    }
     const saved = await selectMetadata(chat.config.id, userId, tx);
     if (!saved) throw new Error(`Failed to save chat ${chat.config.id}`);
     return saved;

@@ -21,9 +21,14 @@ import type {
 } from "@/shared/agent-profile";
 import type { ModelConfig } from "@/shared/model";
 import type { Workspace } from "@/shared/workspace";
+import {
+  COMBINED_CUSTOM_AGENT_INSTRUCTIONS_MAX_LENGTH,
+  composeCustomAgentInstructions,
+} from "@/shared/agent-instructions";
 import { loadAutomationRun, loadAutomationRunFiles } from "@/persistence/automations";
+import { loadChatAgentBundle } from "@/persistence/chat-agent-bundles";
 import { requireExecutionOwnerUserId } from "../context/user-context";
-import { DomainError } from "../domain/domain-error";
+import { DomainError, isDomainError } from "../domain/domain-error";
 import {
   compileAgentManifest,
   compileAutomationAsAgent,
@@ -46,6 +51,7 @@ import {
   resolveExecutionPathFromDirectory,
 } from "./execution-path";
 import { managedContextIdentityResolver } from "./managed-context-identity";
+import { discoverRepositorySources } from "./repository-group-service";
 
 const log = createLogger("agent-profile-loader");
 
@@ -56,11 +62,48 @@ const PACKAGE_SOURCE_FILE = /\.(?:[mc]?ts|json|md|txt|prompt|schema|ya?ml)$/i;
 const MAX_SINGLE_FILE_BYTES = 512 * 1024;
 const MAX_PACKAGE_FILES = 200;
 const MAX_SECTION_CHARS = 64 * 1024;
+const MAX_RUN_CONTEXT_TOTAL_CHARS = 48 * 1024;
 const MAX_SKILL_FILES = 64;
 const CONTEXT_MODULE_TIMEOUT_MS = 60_000;
 
 function invalidConfig(message: string): DomainError {
   return new DomainError("invalid_agent_config", message);
+}
+
+function compileManifestOrThrow<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (error) {
+    if (isDomainError(error)) throw error;
+    throw invalidConfig(error instanceof Error ? error.message : String(error));
+  }
+}
+
+/**
+ * Validate that the composed custom instructions (including workspace/chat instructions if supplied)
+ * fit within `COMBINED_CUSTOM_AGENT_INSTRUCTIONS_MAX_LENGTH` so Mesh workers never reject the session at start.
+ */
+export function assertBundleInstructionsWithinLimit(
+  bundle: ChatAgentBundle,
+  extra?: {
+    userInstructions?: string | null;
+    workspaceInstructions?: string | null;
+    automationContext?: Chat["config"]["automationContext"];
+    agentProfile?: Pick<ChatAgentProfile, "name" | "description">;
+  },
+): void {
+  const composed = composeCustomAgentInstructions({
+    userInstructions: extra?.userInstructions,
+    workspaceInstructions: extra?.workspaceInstructions,
+    automationContext: extra?.automationContext,
+    agentProfile: extra?.agentProfile,
+    agentBundle: bundle,
+  });
+  if (composed && composed.length > COMBINED_CUSTOM_AGENT_INSTRUCTIONS_MAX_LENGTH) {
+    throw invalidConfig(
+      `Combined agent instructions (${composed.length} chars) exceed the maximum allowed length (${COMBINED_CUSTOM_AGENT_INSTRUCTIONS_MAX_LENGTH} chars). Reduce prompt or preloaded context size.`,
+    );
+  }
 }
 
 async function readUtf8File(
@@ -230,7 +273,9 @@ export async function loadAgentPackageFromPath(
     if (Object.hasOwn(files, "agent.json")) {
       const folderName = basenameExecutionPath(resolved);
       return {
-        compiled: compileAgentManifest(files, { manifestFile: "agent.json", fallbackId: folderName, fallbackName: folderName }),
+        compiled: compileManifestOrThrow(() =>
+          compileAgentManifest(files, { manifestFile: "agent.json", fallbackId: folderName, fallbackName: folderName }),
+        ),
         packageDir: resolved,
         sourcePath: resolved,
         sourceKind: "agent",
@@ -238,7 +283,7 @@ export async function loadAgentPackageFromPath(
     }
     if (Object.hasOwn(files, "automation.json")) {
       return {
-        compiled: compileAutomationAsAgent(files, { stepId: options?.stepId }),
+        compiled: compileManifestOrThrow(() => compileAutomationAsAgent(files, { stepId: options?.stepId })),
         packageDir: resolved,
         sourcePath: resolved,
         sourceKind: "automation",
@@ -256,7 +301,7 @@ export async function loadAgentPackageFromPath(
   if (fileName === "automation.json") {
     const files = await readPackageDirectoryFiles(executor, parentDir);
     return {
-      compiled: compileAutomationAsAgent(files, { stepId: options?.stepId }),
+      compiled: compileManifestOrThrow(() => compileAutomationAsAgent(files, { stepId: options?.stepId })),
       packageDir: parentDir,
       sourcePath: resolved,
       sourceKind: "automation",
@@ -269,7 +314,9 @@ export async function loadAgentPackageFromPath(
   }
   const stem = fileName === "agent.json" ? basenameExecutionPath(parentDir) : fileName.replace(/\.json$/i, "");
   return {
-    compiled: compileAgentManifest(files, { manifestFile: fileName, fallbackId: stem, fallbackName: stem }),
+    compiled: compileManifestOrThrow(() =>
+      compileAgentManifest(files, { manifestFile: fileName, fallbackId: stem, fallbackName: stem }),
+    ),
     packageDir: parentDir,
     sourcePath: resolved,
     sourceKind: "agent",
@@ -319,6 +366,9 @@ function mergeCompiledWithBaseAgent(
   const contextModule = overlay.definition.contextModule
     ?? (base.definition.contextModule ? `_base_agent/${base.definition.contextModule.replace(/^\.\//, "")}` : undefined);
 
+  const explicitInheritInstructions = overlay.explicitInheritInstructions ?? base.explicitInheritInstructions;
+  const explicitInheritSkills = overlay.explicitInheritSkills ?? base.explicitInheritSkills;
+
   return {
     definition: {
       id: overlay.definition.id,
@@ -331,13 +381,15 @@ function mergeCompiledWithBaseAgent(
       customTools: Object.keys(customTools).length > 0 ? customTools : undefined,
       tools,
       model: overlay.definition.model ?? base.definition.model,
-      inheritInstructions: overlay.definition.inheritInstructions ?? base.definition.inheritInstructions,
-      inheritSkills: overlay.definition.inheritSkills ?? base.definition.inheritSkills,
+      inheritInstructions: explicitInheritInstructions ?? true,
+      inheritSkills: explicitInheritSkills ?? true,
       files: packageFiles,
       staticContextSections: [],
       skillBundles: [],
     },
     packageFiles,
+    explicitInheritInstructions,
+    explicitInheritSkills,
   };
 }
 
@@ -346,11 +398,76 @@ function truncateText(text: string, maxChars = MAX_SECTION_CHARS): string {
   return `${text.slice(0, maxChars)}\n\n[Truncated ${text.length - maxChars} additional characters]`;
 }
 
+async function loadScopedContextFiles(
+  executor: CommandExecutor,
+  entries: ReadonlyArray<{ refs: readonly string[]; roots: string[] }>,
+  target: AgentContextSection[],
+): Promise<void> {
+  const seenResolved = new Set<string>();
+  for (const { refs, roots } of entries) {
+    for (const fileRef of refs) {
+      const resolvedFile = await resolveExistingPath(executor, fileRef, roots);
+      if (!resolvedFile) {
+        throw invalidConfig(`Context file not found: ${fileRef}`);
+      }
+      if (seenResolved.has(resolvedFile)) continue;
+      seenResolved.add(resolvedFile);
+      const content = await readUtf8File(executor, resolvedFile);
+      target.push({
+        label: fileRef,
+        content: truncateText(content),
+      });
+    }
+  }
+}
+
+async function loadScopedSkills(
+  executor: CommandExecutor,
+  entries: ReadonlyArray<{ refs?: readonly string[]; defaultDir?: string; roots: string[] }>,
+  target: Map<string, AgentSkillBundle>,
+): Promise<void> {
+  for (const { refs, defaultDir, roots } of entries) {
+    if (refs === undefined && defaultDir) {
+      const defaultSkillsDir = joinExecutionPath(defaultDir, "skills");
+      const meta = await executor.getFileMetadata(defaultSkillsDir, { includeContentHash: false });
+      if (meta?.kind === "directory" && !meta.isSymbolicLink) {
+        try {
+          for (const skill of await loadSkillsFromPath(executor, defaultSkillsDir)) {
+            target.set(skill.name, skill);
+          }
+        } catch {
+          // Empty conventional skills/ directory is ignored unless explicitly listed.
+        }
+      }
+      continue;
+    }
+    for (const skillRef of refs ?? []) {
+      const resolvedSkill = await resolveExistingPath(executor, skillRef, roots);
+      if (!resolvedSkill) {
+        throw invalidConfig(`Skill path not found: ${skillRef}`);
+      }
+      for (const skill of await loadSkillsFromPath(executor, resolvedSkill)) {
+        target.set(skill.name, skill);
+      }
+    }
+  }
+}
+
 function buildAutomationRunContextSections(
   run: AutomationRun,
   stepId?: string,
+  maxTotalChars = MAX_RUN_CONTEXT_TOTAL_CHARS,
 ): AgentContextSection[] {
   const sections: AgentContextSection[] = [];
+  let remaining = maxTotalChars;
+  const pushBudgeted = (label: string, rawContent: string) => {
+    if (remaining <= 256) return;
+    const budget = Math.min(MAX_SECTION_CHARS, remaining);
+    const content = truncateText(rawContent, budget);
+    sections.push({ label, content });
+    remaining = Math.max(0, remaining - content.length);
+  };
+
   const summaryLines = [
     `Automation: ${run.configSnapshot.name} (${run.automationId})`,
     `Run ID: ${run.id}`,
@@ -362,30 +479,32 @@ function buildAutomationRunContextSections(
     "",
     "Run Inputs:",
     "```json",
-    truncateText(JSON.stringify(run.trace.inputs, null, 2)),
+    truncateText(JSON.stringify(run.trace.inputs, null, 2), Math.min(16 * 1024, Math.max(1024, Math.floor(maxTotalChars / 3)))),
     "```",
   ];
-  sections.push({
-    label: `Automation Run: ${run.configSnapshot.name}`,
-    content: summaryLines.join("\n"),
-  });
+  pushBudgeted(`Automation Run: ${run.configSnapshot.name}`, summaryLines.join("\n"));
 
-  const steps = stepId
-    ? run.trace.steps.filter((row) => row.stepId === stepId || row.key === stepId || row.status === "completed" || row.status === "reused")
+  const matchingRows = stepId
+    ? run.trace.steps.filter((row) => row.key === stepId || row.stepId === stepId)
+    : [];
+  const otherRows = stepId
+    ? run.trace.steps.filter(
+      (row) => row.key !== stepId && row.stepId !== stepId && (row.status === "completed" || row.status === "reused"),
+    )
     : run.trace.steps;
+  // Prioritize the focused step so its output stays intact even in large runs.
+  const orderedSteps = [...matchingRows, ...otherRows];
 
-  for (const row of steps) {
+  for (const row of orderedSteps) {
     const payload = row.output ?? row.submitted;
     if (payload === undefined && !row.error) continue;
     const parts = [`Step: ${row.name} (${row.key}) — Status: ${row.status}`];
     if (row.error) parts.push(`Error: ${row.error}`);
     if (payload !== undefined) {
-      parts.push("Output:\n```json\n" + truncateText(JSON.stringify(payload, null, 2)) + "\n```");
+      const perStepLimit = Math.min(MAX_SECTION_CHARS, Math.max(1024, Math.floor(remaining * 0.75)));
+      parts.push("Output:\n```json\n" + truncateText(JSON.stringify(payload, null, 2), perStepLimit) + "\n```");
     }
-    sections.push({
-      label: `Step Result: ${row.name} (${row.key})`,
-      content: parts.join("\n\n"),
-    });
+    pushBudgeted(`Step Result: ${row.name} (${row.key})`, parts.join("\n\n"));
   }
 
   return sections;
@@ -506,6 +625,7 @@ export async function executeAgentModuleOnHost(options: {
   directory: string;
   chatId: string;
   workspaceId?: string;
+  automationRunId?: string;
   agentId: string;
   agentName: string;
   files: Record<string, string>;
@@ -515,16 +635,32 @@ export async function executeAgentModuleOnHost(options: {
   signal: AbortSignal;
   allowPendingChat?: boolean;
 }): Promise<AutomationValue> {
-  const { executor, directory, chatId, workspaceId, agentId, agentName, files, module, stepKey, input, signal, allowPendingChat } = options;
+  const {
+    executor,
+    directory,
+    chatId,
+    workspaceId,
+    automationRunId,
+    agentId,
+    agentName,
+    files,
+    module,
+    stepKey,
+    input,
+    signal,
+    allowPendingChat,
+  } = options;
   await assertNodeVersionOnHost(executor, signal);
   const control: ExecutionControlConnection = workspaceId
     ? await createExecutionControlConnection(
-      await managedContextIdentityResolver.forChatSnapshot(
-        { config: { id: chatId, workspaceId, scope: "workspace" } as Chat["config"] },
-        workspaceId,
-      ),
+      automationRunId
+        ? await managedContextIdentityResolver.forAutomationRun(automationRunId, workspaceId)
+        : await managedContextIdentityResolver.forChatSnapshot(
+          { config: { id: chatId, workspaceId, scope: "workspace" } as Chat["config"] },
+          workspaceId,
+        ),
       undefined,
-      allowPendingChat ? { allowPendingChat: true } : undefined,
+      !automationRunId && allowPendingChat ? { allowPendingChat: true } : undefined,
     )
     : createDirectHostControlConnection(chatId);
   const run = createSyntheticRun(chatId, workspaceId ?? "direct-host", agentName || agentId);
@@ -572,10 +708,14 @@ export async function resolveChatAgentProfile(
   let compiled: CompiledAgentConfig | undefined;
   let packageDir: string | undefined;
   let baseAgentDir: string | undefined;
+  let baseCompiled: CompiledAgentConfig | undefined;
+  let overlayCompiled: CompiledAgentConfig | undefined;
   let sourceKind: ChatAgentProfile["sourceKind"] = "agent";
   let sourcePath: string | undefined;
   let loadedRun: AutomationRun | undefined;
+  let savedStepBundle: ChatAgentBundle | undefined;
   const contextSections: AgentContextSection[] = [];
+  const skillBundlesByName = new Map<string, AgentSkillBundle>();
 
   if (input.automationRunId) {
     const run = await loadAutomationRun(input.automationRunId);
@@ -586,10 +726,28 @@ export async function resolveChatAgentProfile(
       throw invalidConfig("The selected automation run belongs to a different workspace.");
     }
     loadedRun = run;
+
+    // Resolve trace key (e.g. `stepId:itemKey` for `each` steps) to the definition step ID.
+    const matchedTraceRow = input.automationStep
+      ? (run.trace.steps.find((row) => row.key === input.automationStep)
+        ?? run.trace.steps.find((row) => row.stepId === input.automationStep))
+      : (() => {
+        const agentRowsWithChat = run.trace.steps.filter((row) => Boolean(row.chatId));
+        return agentRowsWithChat.length === 1 ? agentRowsWithChat[0] : undefined;
+      })();
+    const definitionStepId = input.automationStep
+      ? (matchedTraceRow?.stepId ?? input.automationStep)
+      : undefined;
+
     const runFiles = await loadAutomationRunFiles(run.id);
     if (Object.hasOwn(runFiles, "automation.json")) {
-      compiled = compileAutomationAsAgent(runFiles, { stepId: input.automationStep });
+      compiled = compileManifestOrThrow(() =>
+        compileAutomationAsAgent(runFiles, { stepId: definitionStepId }),
+      );
     } else {
+      if (input.automationStep && !matchedTraceRow) {
+        throw invalidConfig(`Unknown automation step "${input.automationStep}" in run ${run.id}.`);
+      }
       compiled = {
         definition: {
           id: sanitizeAgentId(run.automationId),
@@ -603,9 +761,12 @@ export async function resolveChatAgentProfile(
         packageFiles: {},
       };
     }
+
     sourceKind = "automation_run";
-    sourcePath = run.configSnapshot.source?.folder
-      ? `${AUTOMATIONS_ROOT}/${run.configSnapshot.source.folder}`
+    const runFolder = run.configSnapshot.source?.folder;
+    const runRepo = run.configSnapshot.source?.repository;
+    sourcePath = runFolder
+      ? (runRepo ? `${runRepo}/${AUTOMATIONS_ROOT}/${runFolder}` : `${AUTOMATIONS_ROOT}/${runFolder}`)
       : undefined;
     if (sourcePath) {
       const candidateDir = resolveExecutionPathFromDirectory(baseDirectory, sourcePath);
@@ -614,7 +775,77 @@ export async function resolveChatAgentProfile(
         packageDir = candidateDir;
       }
     }
-    contextSections.push(...buildAutomationRunContextSections(run, input.automationStep));
+
+    if (matchedTraceRow?.chatId) {
+      savedStepBundle = (await loadChatAgentBundle(matchedTraceRow.chatId, workspaceId)) ?? undefined;
+    }
+
+    if (savedStepBundle) {
+      // Rehydrate from the saved step bundle snapshot so edits or deletion of shared
+      // agents after the run completed cannot break or drift the follow-up chat.
+      const automationDef = run.configSnapshot.definition;
+      const chatOverlay = automationDef.chat;
+      const selectedStep = definitionStepId
+        ? automationDef.steps.find((step) => step.id === definitionStepId)
+        : automationDef.steps.find((step) => step.kind === "agent");
+      const promptParts = [
+        savedStepBundle.prompt,
+        selectedStep?.prompt,
+        chatOverlay?.prompt,
+      ].filter((part): part is string => Boolean(part?.trim()));
+
+      const mergedTools = mergeToolPolicies(savedStepBundle.tools, chatOverlay?.tools);
+      const mergedCustomTools: Record<string, AutomationTool> = {
+        ...(savedStepBundle.customTools ?? {}),
+        ...(automationDef.customTools ?? {}),
+      };
+      const mergedFiles: Record<string, string> = {
+        ...(savedStepBundle.files ?? {}),
+        ...runFiles,
+      };
+      const inheritInstructions = chatOverlay?.inheritInstructions ?? savedStepBundle.inheritInstructions ?? true;
+      const inheritSkills = chatOverlay?.inheritSkills ?? savedStepBundle.inheritSkills ?? true;
+
+      if (savedStepBundle.contextSections?.length) {
+        contextSections.push(...savedStepBundle.contextSections);
+      }
+      for (const skill of savedStepBundle.skills ?? []) {
+        skillBundlesByName.set(skill.name, skill);
+      }
+
+      const overlayRoots = packageDir ? [packageDir, baseDirectory] : [baseDirectory];
+      if (chatOverlay?.contextFiles?.length) {
+        await loadScopedContextFiles(executor, [{ refs: chatOverlay.contextFiles, roots: overlayRoots }], contextSections);
+      }
+      if (chatOverlay?.skills?.length) {
+        await loadScopedSkills(executor, [{ refs: chatOverlay.skills, roots: overlayRoots }], skillBundlesByName);
+      }
+
+      compiled = {
+        definition: {
+          ...compiled.definition,
+          prompt: promptParts.length > 0 ? promptParts.join("\n\n") : undefined,
+          contextFiles: undefined,
+          contextModule: chatOverlay?.contextModule?.replace(/^\.\//, ""),
+          skills: undefined,
+          customTools: Object.keys(mergedCustomTools).length > 0 ? mergedCustomTools : undefined,
+          tools: mergedTools,
+          model: chatOverlay?.model ?? selectedStep?.model ?? automationDef.model,
+          inheritInstructions,
+          inheritSkills,
+          files: mergedFiles,
+        },
+        packageFiles: mergedFiles,
+      };
+    }
+
+    const existingSize = (compiled.definition.prompt?.length ?? 0)
+      + contextSections.reduce((sum, s) => sum + s.label.length + s.content.length + 16, 0);
+    const runContextBudget = Math.min(
+      MAX_RUN_CONTEXT_TOTAL_CHARS,
+      Math.max(4 * 1024, COMBINED_CUSTOM_AGENT_INSTRUCTIONS_MAX_LENGTH - existingSize - 8 * 1024),
+    );
+    contextSections.push(...buildAutomationRunContextSections(run, input.automationStep, runContextBudget));
   } else if (input.path) {
     const loaded = await loadAgentPackageFromPath(executor, baseDirectory, input.path, {
       stepId: input.automationStep,
@@ -625,12 +856,16 @@ export async function resolveChatAgentProfile(
     sourcePath = input.path;
   }
 
-  // If the manifest references a shared base agent (`agent: "..."`), load and merge it.
-  if (compiled?.nestedAgentRef) {
+  // If the manifest references a shared base agent (`agent: "..."`) and we did not already
+  // rehydrate from a saved step bundle, load and merge it while preserving each package's
+  // own directory roots for relative contextFiles/skills.
+  if (compiled?.nestedAgentRef && !savedStepBundle) {
     const nested = await loadAgentPackageFromPath(executor, baseDirectory, compiled.nestedAgentRef, {
       packageDir,
     });
     baseAgentDir = nested.packageDir;
+    baseCompiled = nested.compiled;
+    overlayCompiled = compiled;
     compiled = mergeCompiledWithBaseAgent(nested.compiled, compiled);
   }
 
@@ -639,52 +874,39 @@ export async function resolveChatAgentProfile(
   }
 
   const definition: AgentConfigDefinition = compiled.definition;
-  const candidateRoots = [
-    ...(packageDir ? [packageDir] : []),
-    ...(baseAgentDir ? [baseAgentDir] : []),
-    baseDirectory,
-  ];
 
-  // Load static contextFiles.
-  for (const fileRef of definition.contextFiles ?? []) {
-    const resolvedFile = await resolveExistingPath(executor, fileRef, candidateRoots);
-    if (!resolvedFile) {
-      throw invalidConfig(`Context file not found: ${fileRef}`);
+  if (!savedStepBundle) {
+    const overlayRoots = packageDir ? [packageDir, baseDirectory] : [baseDirectory];
+    const baseRoots = baseAgentDir ? [baseAgentDir, baseDirectory] : [baseDirectory];
+
+    // Resolve each declaring package's contextFiles against its own directory before merging.
+    const contextFileScopes: Array<{ refs: readonly string[]; roots: string[] }> = [];
+    if (baseCompiled?.definition.contextFiles?.length) {
+      contextFileScopes.push({ refs: baseCompiled.definition.contextFiles, roots: baseRoots });
     }
-    const content = await readUtf8File(executor, resolvedFile);
-    contextSections.push({
-      label: fileRef,
-      content: truncateText(content),
+    const overlayContextFiles = overlayCompiled
+      ? overlayCompiled.definition.contextFiles
+      : definition.contextFiles;
+    if (overlayContextFiles?.length) {
+      contextFileScopes.push({ refs: overlayContextFiles, roots: overlayRoots });
+    }
+    await loadScopedContextFiles(executor, contextFileScopes, contextSections);
+
+    // Resolve each declaring package's skills (explicit or conventional `<dir>/skills`) per package.
+    const skillScopes: Array<{ refs?: readonly string[]; defaultDir?: string; roots: string[] }> = [];
+    if (baseCompiled) {
+      skillScopes.push({
+        refs: baseCompiled.definition.skills,
+        defaultDir: baseAgentDir,
+        roots: baseRoots,
+      });
+    }
+    skillScopes.push({
+      refs: overlayCompiled ? overlayCompiled.definition.skills : definition.skills,
+      defaultDir: packageDir,
+      roots: overlayRoots,
     });
-  }
-
-  // Load custom skill bundles (explicit `skills` paths, or default `<packageDir>/skills/` if present).
-  const skillBundlesByName = new Map<string, AgentSkillBundle>();
-  const skillPathsToLoad = [...(definition.skills ?? [])];
-  if (definition.skills === undefined) {
-    for (const dir of [baseAgentDir, packageDir]) {
-      if (!dir) continue;
-      const defaultSkillsDir = joinExecutionPath(dir, "skills");
-      const meta = await executor.getFileMetadata(defaultSkillsDir, { includeContentHash: false });
-      if (meta?.kind === "directory" && !meta.isSymbolicLink) {
-        try {
-          for (const skill of await loadSkillsFromPath(executor, defaultSkillsDir)) {
-            skillBundlesByName.set(skill.name, skill);
-          }
-        } catch {
-          // Empty conventional skills/ directory is ignored unless explicitly listed.
-        }
-      }
-    }
-  }
-  for (const skillRef of skillPathsToLoad) {
-    const resolvedSkill = await resolveExistingPath(executor, skillRef, candidateRoots);
-    if (!resolvedSkill) {
-      throw invalidConfig(`Skill path not found: ${skillRef}`);
-    }
-    for (const skill of await loadSkillsFromPath(executor, resolvedSkill)) {
-      skillBundlesByName.set(skill.name, skill);
-    }
+    await loadScopedSkills(executor, skillScopes, skillBundlesByName);
   }
   const skills = [...skillBundlesByName.values()];
 
@@ -780,6 +1002,7 @@ export async function resolveChatAgentProfile(
     inheritInstructions: definition.inheritInstructions,
     inheritSkills: definition.inheritSkills,
   };
+  assertBundleInstructionsWithinLimit(bundle);
 
   return {
     profile,
@@ -793,6 +1016,7 @@ export interface ResolvedAutomationStepAgent {
   customTools?: Record<string, AutomationTool>;
   files: Record<string, string>;
   skillsInventory?: AgentSkillInventory;
+  profile: ChatAgentProfile;
   bundle: ChatAgentBundle;
   model?: ModelConfig;
 }
@@ -831,12 +1055,19 @@ export async function resolveAutomationStepAgent(options: {
   );
   if (!hasAgentFeatures) return undefined;
 
-  const automationDir = run.configSnapshot.source?.folder
-    ? resolveExecutionPathFromDirectory(directory, `${AUTOMATIONS_ROOT}/${run.configSnapshot.source.folder}`)
+  const automationSourceFolder = run.configSnapshot.source?.folder;
+  const automationSourceRepo = run.configSnapshot.source?.repository;
+  const automationSourcePath = automationSourceFolder
+    ? (automationSourceRepo ? `${automationSourceRepo}/${AUTOMATIONS_ROOT}/${automationSourceFolder}` : `${AUTOMATIONS_ROOT}/${automationSourceFolder}`)
+    : undefined;
+  const automationDir = automationSourcePath
+    ? resolveExecutionPathFromDirectory(directory, automationSourcePath)
     : undefined;
 
   let baseCompiled: CompiledAgentConfig | undefined;
   let baseAgentDir: string | undefined;
+  let nestedBaseCompiled: CompiledAgentConfig | undefined;
+  let nestedBaseAgentDir: string | undefined;
   const agentRef = step.agent ?? definition.agent;
   if (agentRef) {
     const loaded = await loadAgentPackageFromPath(executor, directory, agentRef, {
@@ -848,6 +1079,8 @@ export async function resolveAutomationStepAgent(options: {
       const nested = await loadAgentPackageFromPath(executor, directory, baseCompiled.nestedAgentRef, {
         packageDir: baseAgentDir,
       });
+      nestedBaseCompiled = nested.compiled;
+      nestedBaseAgentDir = nested.packageDir;
       baseCompiled = mergeCompiledWithBaseAgent(nested.compiled, baseCompiled);
     }
   }
@@ -878,55 +1111,54 @@ export async function resolveAutomationStepAgent(options: {
   const inheritInstructions = step.inheritInstructions ?? definition.inheritInstructions ?? baseDef?.inheritInstructions ?? true;
   const inheritSkills = step.inheritSkills ?? definition.inheritSkills ?? baseDef?.inheritSkills ?? true;
 
-  const candidateRoots = [
-    ...(automationDir ? [automationDir] : []),
-    ...(baseAgentDir ? [baseAgentDir] : []),
-    directory,
-  ];
+  const nestedBaseRoots = nestedBaseAgentDir ? [nestedBaseAgentDir, directory] : [directory];
+  const baseRoots = baseAgentDir ? [baseAgentDir, directory] : [directory];
+  const automationRoots = automationDir ? [automationDir, directory] : [directory];
 
   const contextSections: AgentContextSection[] = [];
-  const contextFiles = [...new Set([
-    ...(baseDef?.contextFiles ?? []),
+  const contextFileScopes: Array<{ refs: readonly string[]; roots: string[] }> = [];
+  if (nestedBaseCompiled?.definition.contextFiles?.length) {
+    contextFileScopes.push({ refs: nestedBaseCompiled.definition.contextFiles, roots: nestedBaseRoots });
+  }
+  const directBaseContextFiles = nestedBaseCompiled
+    ? baseDef?.contextFiles?.filter((ref) => !(nestedBaseCompiled?.definition.contextFiles ?? []).includes(ref))
+    : baseDef?.contextFiles;
+  if (directBaseContextFiles?.length) {
+    contextFileScopes.push({ refs: directBaseContextFiles, roots: baseRoots });
+  }
+  const automationContextFiles = [...new Set([
     ...(definition.contextFiles ?? []),
     ...(step.contextFiles ?? []),
   ])];
-  for (const fileRef of contextFiles) {
-    const resolvedFile = await resolveExistingPath(executor, fileRef, candidateRoots);
-    if (!resolvedFile) {
-      throw invalidConfig(`Context file not found: ${fileRef}`);
-    }
-    const content = await readUtf8File(executor, resolvedFile);
-    contextSections.push({ label: fileRef, content: truncateText(content) });
+  if (automationContextFiles.length) {
+    contextFileScopes.push({ refs: automationContextFiles, roots: automationRoots });
   }
+  await loadScopedContextFiles(executor, contextFileScopes, contextSections);
 
   const skillBundlesByName = new Map<string, AgentSkillBundle>();
-  const skillRefs = [...new Set([
-    ...(baseDef?.skills ?? []),
+  const skillScopes: Array<{ refs?: readonly string[]; defaultDir?: string; roots: string[] }> = [];
+  if (nestedBaseCompiled) {
+    skillScopes.push({
+      refs: nestedBaseCompiled.definition.skills,
+      defaultDir: nestedBaseAgentDir,
+      roots: nestedBaseRoots,
+    });
+  }
+  if (baseDef) {
+    skillScopes.push({
+      refs: baseDef.skills,
+      defaultDir: baseAgentDir,
+      roots: baseRoots,
+    });
+  }
+  const automationSkillRefs = [...new Set([
     ...(definition.skills ?? []),
     ...(step.skills ?? []),
   ])];
-  if (baseDef && baseDef.skills === undefined && baseAgentDir) {
-    const defaultSkillsDir = joinExecutionPath(baseAgentDir, "skills");
-    const meta = await executor.getFileMetadata(defaultSkillsDir, { includeContentHash: false });
-    if (meta?.kind === "directory" && !meta.isSymbolicLink) {
-      try {
-        for (const skill of await loadSkillsFromPath(executor, defaultSkillsDir)) {
-          skillBundlesByName.set(skill.name, skill);
-        }
-      } catch {
-        // Ignore empty conventional skills directory.
-      }
-    }
+  if (automationSkillRefs.length) {
+    skillScopes.push({ refs: automationSkillRefs, roots: automationRoots });
   }
-  for (const skillRef of skillRefs) {
-    const resolvedSkill = await resolveExistingPath(executor, skillRef, candidateRoots);
-    if (!resolvedSkill) {
-      throw invalidConfig(`Skill path not found: ${skillRef}`);
-    }
-    for (const skill of await loadSkillsFromPath(executor, resolvedSkill)) {
-      skillBundlesByName.set(skill.name, skill);
-    }
-  }
+  await loadScopedSkills(executor, skillScopes, skillBundlesByName);
   const skills = [...skillBundlesByName.values()];
 
   const contextModule = (step.contextModule ?? definition.contextModule)?.replace(/^\.\//, "")
@@ -942,6 +1174,7 @@ export async function resolveAutomationStepAgent(options: {
         directory,
         chatId,
         workspaceId: run.configSnapshot.workspaceId,
+        automationRunId: run.id,
         agentId: baseDef?.id ?? definition.id,
         agentName: baseDef?.name ?? definition.name,
         files: combinedFiles,
@@ -958,7 +1191,6 @@ export async function resolveAutomationStepAgent(options: {
           stepInput,
         },
         signal: effectiveSignal,
-        allowPendingChat: true,
       });
       contextSections.push(...normalizeContextModuleOutput(moduleResult));
     } finally {
@@ -970,22 +1202,42 @@ export async function resolveAutomationStepAgent(options: {
     ? { inheritBase: inheritSkills, bundles: skills }
     : undefined;
 
+  const customToolNames = Object.keys(customTools);
+  const skillNames = skills.map((skill) => skill.name);
+  const profile: ChatAgentProfile = {
+    id: baseDef?.id ?? definition.id,
+    name: baseDef?.name ?? definition.name,
+    description: baseDef?.description ?? definition.description,
+    sourceKind: "automation_run",
+    sourcePath: agentRef ?? automationSourcePath,
+    automationId: run.automationId,
+    automationRunId: run.id,
+    automationStep: stepKey,
+    inheritInstructions,
+    inheritSkills,
+    tools: policy,
+    ...(customToolNames.length > 0 ? { customToolNames } : {}),
+    ...(skillNames.length > 0 ? { skillNames } : {}),
+  };
+
   const bundle: ChatAgentBundle = {
     prompt: baseDef?.prompt,
     contextSections: contextSections.length > 0 ? contextSections : undefined,
     skills: skills.length > 0 ? skills : undefined,
-    customTools: Object.keys(customTools).length > 0 ? customTools : undefined,
+    customTools: customToolNames.length > 0 ? customTools : undefined,
     files: Object.keys(combinedFiles).length > 0 ? combinedFiles : undefined,
     tools: policy,
     inheritInstructions,
     inheritSkills,
   };
+  assertBundleInstructionsWithinLimit(bundle);
 
   return {
     policy,
-    customTools: Object.keys(customTools).length > 0 ? customTools : undefined,
+    customTools: customToolNames.length > 0 ? customTools : undefined,
     files: combinedFiles,
     skillsInventory,
+    profile,
     bundle,
     model: step.model ?? definition.model ?? baseDef?.model,
   };
@@ -1031,9 +1283,70 @@ function buildInvalidDiscoveredAgentConfig(
   };
 }
 
+async function scanAgentsInRoot(
+  executor: CommandExecutor,
+  rootDir: string,
+  pathPrefix: string,
+  discovered: DiscoveredAgentConfig[],
+): Promise<void> {
+  const qualify = (relPath: string) => (pathPrefix ? `${pathPrefix}/${relPath}` : relPath);
+
+  // 1. Scan .clanky/agents/* (subdirectories with agent.json, or standalone *.json files)
+  const agentsDir = joinExecutionPath(rootDir, AGENTS_ROOT);
+  const agentsMeta = await executor.getFileMetadata(agentsDir, { includeContentHash: false });
+  if (agentsMeta?.kind === "directory" && !agentsMeta.isSymbolicLink) {
+    const entries = await executor.listDirectoryEntries(agentsDir, { includeHidden: true });
+    for (const entry of entries) {
+      if (IGNORED_ENTRIES.has(entry.name) || entry.isSymbolicLink) continue;
+      const localRelPath = `${AGENTS_ROOT}/${entry.name}`;
+      const relPath = qualify(localRelPath);
+      if (entry.kind === "directory") {
+        const manifestPath = joinExecutionPath(agentsDir, entry.name, "agent.json");
+        const manifestMeta = await executor.getFileMetadata(manifestPath, { includeContentHash: false });
+        if (!manifestMeta || manifestMeta.kind !== "file" || manifestMeta.isSymbolicLink) continue;
+        try {
+          const loaded = await loadAgentPackageFromPath(executor, rootDir, localRelPath);
+          discovered.push(buildDiscoveredAgentConfig("agent", relPath, loaded.compiled.definition));
+        } catch (error) {
+          discovered.push(buildInvalidDiscoveredAgentConfig("agent", relPath, entry.name, error));
+        }
+      } else if (entry.kind === "file" && entry.name.endsWith(".json")) {
+        try {
+          const loaded = await loadAgentPackageFromPath(executor, rootDir, localRelPath);
+          discovered.push(buildDiscoveredAgentConfig("agent", relPath, loaded.compiled.definition));
+        } catch (error) {
+          discovered.push(buildInvalidDiscoveredAgentConfig("agent", relPath, entry.name.replace(/\.json$/i, ""), error));
+        }
+      }
+    }
+  }
+
+  // 2. Scan .clanky/automations/* (compatible automations with agent steps or chat overlay)
+  const automationsDir = joinExecutionPath(rootDir, AUTOMATIONS_ROOT);
+  const automationsMeta = await executor.getFileMetadata(automationsDir, { includeContentHash: false });
+  if (automationsMeta?.kind === "directory" && !automationsMeta.isSymbolicLink) {
+    const entries = await executor.listDirectoryEntries(automationsDir, { includeHidden: true });
+    for (const entry of entries) {
+      if (entry.kind !== "directory" || IGNORED_ENTRIES.has(entry.name) || entry.isSymbolicLink) continue;
+      const manifestPath = joinExecutionPath(automationsDir, entry.name, "automation.json");
+      const manifestMeta = await executor.getFileMetadata(manifestPath, { includeContentHash: false });
+      if (!manifestMeta || manifestMeta.kind !== "file" || manifestMeta.isSymbolicLink) continue;
+      const localRelPath = `${AUTOMATIONS_ROOT}/${entry.name}`;
+      const relPath = qualify(localRelPath);
+      try {
+        const loaded = await loadAgentPackageFromPath(executor, rootDir, localRelPath);
+        discovered.push(buildDiscoveredAgentConfig("automation", relPath, loaded.compiled.definition));
+      } catch (error) {
+        discovered.push(buildInvalidDiscoveredAgentConfig("automation", relPath, entry.name, error));
+      }
+    }
+  }
+}
+
 /**
  * Autodiscover reusable agent configs (`.clanky/agents/*`) and interactive-compatible
  * automations (`.clanky/automations/*`) in a workspace directory on its execution host.
+ * For `multi-git` workspaces, also scans each repository root and returns repository-qualified paths.
  */
 export async function discoverWorkspaceAgents(
   workspace: Workspace,
@@ -1050,59 +1363,27 @@ export async function discoverWorkspaceAgents(
 
   try {
     const discovered: DiscoveredAgentConfig[] = [];
+    await scanAgentsInRoot(executor, targetDir, "", discovered);
 
-    // 1. Scan .clanky/agents/* (subdirectories with agent.json, or standalone *.json files)
-    const agentsDir = joinExecutionPath(targetDir, AGENTS_ROOT);
-    const agentsMeta = await executor.getFileMetadata(agentsDir, { includeContentHash: false });
-    if (agentsMeta?.kind === "directory" && !agentsMeta.isSymbolicLink) {
-      const entries = await executor.listDirectoryEntries(agentsDir, { includeHidden: true });
-      for (const entry of entries) {
-        if (IGNORED_ENTRIES.has(entry.name) || entry.isSymbolicLink) continue;
-        const relPath = `${AGENTS_ROOT}/${entry.name}`;
-        if (entry.kind === "directory") {
-          const manifestPath = joinExecutionPath(agentsDir, entry.name, "agent.json");
-          const manifestMeta = await executor.getFileMetadata(manifestPath, { includeContentHash: false });
-          if (!manifestMeta || manifestMeta.kind !== "file" || manifestMeta.isSymbolicLink) continue;
-          try {
-            const loaded = await loadAgentPackageFromPath(executor, targetDir, relPath);
-            discovered.push(buildDiscoveredAgentConfig("agent", relPath, loaded.compiled.definition));
-          } catch (error) {
-            discovered.push(buildInvalidDiscoveredAgentConfig("agent", relPath, entry.name, error));
-          }
-        } else if (entry.kind === "file" && entry.name.endsWith(".json")) {
-          try {
-            const loaded = await loadAgentPackageFromPath(executor, targetDir, relPath);
-            discovered.push(buildDiscoveredAgentConfig("agent", relPath, loaded.compiled.definition));
-          } catch (error) {
-            discovered.push(buildInvalidDiscoveredAgentConfig("agent", relPath, entry.name.replace(/\.json$/i, ""), error));
-          }
+    if (workspace.workspaceType === "multi-git") {
+      try {
+        const listing = await discoverRepositorySources(executor, targetDir);
+        for (const repo of listing.repositories) {
+          await scanAgentsInRoot(executor, repo.directory, repo.name, discovered);
         }
-      }
-    }
-
-    // 2. Scan .clanky/automations/* (compatible automations with agent steps or chat overlay)
-    const automationsDir = joinExecutionPath(targetDir, AUTOMATIONS_ROOT);
-    const automationsMeta = await executor.getFileMetadata(automationsDir, { includeContentHash: false });
-    if (automationsMeta?.kind === "directory" && !automationsMeta.isSymbolicLink) {
-      const entries = await executor.listDirectoryEntries(automationsDir, { includeHidden: true });
-      for (const entry of entries) {
-        if (entry.kind !== "directory" || IGNORED_ENTRIES.has(entry.name) || entry.isSymbolicLink) continue;
-        const manifestPath = joinExecutionPath(automationsDir, entry.name, "automation.json");
-        const manifestMeta = await executor.getFileMetadata(manifestPath, { includeContentHash: false });
-        if (!manifestMeta || manifestMeta.kind !== "file" || manifestMeta.isSymbolicLink) continue;
-        const relPath = `${AUTOMATIONS_ROOT}/${entry.name}`;
-        try {
-          const loaded = await loadAgentPackageFromPath(executor, targetDir, relPath);
-          discovered.push(buildDiscoveredAgentConfig("automation", relPath, loaded.compiled.definition));
-        } catch (error) {
-          discovered.push(buildInvalidDiscoveredAgentConfig("automation", relPath, entry.name, error));
-        }
+      } catch (error) {
+        log.warn("Failed to scan multi-git repositories for agent configs", {
+          workspaceId: workspace.id,
+          directory: targetDir,
+          error: String(error),
+        });
       }
     }
 
     discovered.sort((a, b) => {
       if (a.kind !== b.kind) return a.kind === "agent" ? -1 : 1;
-      return a.name.localeCompare(b.name);
+      const byName = a.name.localeCompare(b.name);
+      return byName !== 0 ? byName : a.path.localeCompare(b.path);
     });
     return discovered;
   } finally {

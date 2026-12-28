@@ -263,6 +263,7 @@ export function compileAutomation(files: Record<string, string>): AutomationDefi
     return { ...step, kind: module ? "code" : "agent", fingerprint: "" };
   });
   const modules = automationDigest(Object.keys(files).filter(k => /\.(?:[mc]?ts|json)$/i.test(k)).sort().map(k => [k, files[k]]));
+  const allPackageFiles = automationDigest(Object.keys(files).sort().map(k => [k, files[k]]));
   const ordered: AutomationStep[] = [];
   const remaining = new Map(steps.map(s => [s.id, s]));
   while (remaining.size) {
@@ -273,15 +274,23 @@ export function compileAutomation(files: Record<string, string>): AutomationDefi
       step.input ??= derived;
       const policy = step.tools;
       const used = policy && Object.entries(customTools ?? {}).filter(([id]) => permitsTool(policy, `custom:${id}`));
-      step.fingerprint = automationDigest([step, used?.length ? [modules, used] : step.module && modules]);
+      const usesPackageContext = Boolean(step.contextModule || step.contextFiles?.length || step.skills?.length);
+      step.fingerprint = automationDigest([
+        step,
+        used?.length ? [modules, used] : step.module && modules,
+        usesPackageContext ? allPackageFiles : undefined,
+      ]);
       ordered.push(step);
       remaining.delete(step.id);
     }
   }
-  const chat = spec.chat ? {
-    ...spec.chat,
-    prompt: spec.chat.promptFile ? name.parse(read(spec.chat.promptFile)) : spec.chat.prompt,
-  } : undefined;
+  const chat = spec.chat ? (() => {
+    const { promptFile, ...rest } = spec.chat;
+    return {
+      ...rest,
+      prompt: promptFile ? name.parse(read(promptFile)) : rest.prompt,
+    };
+  })() : undefined;
   return {
     id: spec.id,
     name: spec.name,

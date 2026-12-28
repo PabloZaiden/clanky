@@ -96,7 +96,16 @@ export function planGraph(automation: Automation, request: RunAutomationRequest,
         rerun.add(step.id);
         continue;
       }
-      if (repositoriesChanged || step.fingerprint !== old?.fingerprint || automationDigest(bind(step, values, item)) !== automationDigest(result.input ?? {})
+      const isExternalRef = (ref: string) =>
+        ref.startsWith("/") || ref.startsWith("..") || ref.split(/[\\/]/).includes("..");
+      const hasUncomparedAgentContext = step.kind === "agent" && Boolean(
+        step.agent
+        || definition.agent
+        || step.contextModule
+        || step.contextFiles?.some(isExternalRef)
+        || step.skills?.some(isExternalRef)
+      );
+      if (repositoriesChanged || hasUncomparedAgentContext || step.fingerprint !== old?.fingerprint || automationDigest(bind(step, values, item)) !== automationDigest(result.input ?? {})
         || step.kind === "agent" && automationDigest(step.model ?? model) !== automationDigest(old?.model ?? previous?.configSnapshot.model)
         || request.attachments.length || previous?.attachments?.length) changed.push(key);
       outputs.push(output);

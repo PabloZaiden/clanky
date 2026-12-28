@@ -8,9 +8,9 @@ import { captureWorkspaceExecutionContext, runWithWorkspaceExecutionContext } fr
 import { DomainError } from "../domain/domain-error";
 import { getSqlConnection } from "../persistence/database";
 import { activeCatalogRunId, loadAutomation, loadAutomationRunFiles, saveAutomation } from "../persistence/automations";
-import { saveChatAgentBundle } from "../persistence/chat-agent-bundles";
+import { loadChatAgentBundle } from "../persistence/chat-agent-bundles";
 import { getWorkspace } from "../persistence/workspaces";
-import { resolveAutomationStepAgent } from "./agent-profile-loader";
+import { resolveAutomationStepAgent, type ResolvedAutomationStepAgent } from "./agent-profile-loader";
 import { attachmentUploadService } from "./attachment-upload-service";
 import { executeGraph, UnconfirmedExecution } from "./automation-graph";
 import { needsProviderFilters, registerAutomationAgent } from "./automation-agent-tools";
@@ -148,23 +148,38 @@ class Execution {
     const chatId = row.chatId ??= crypto.randomUUID();
     run.chatId ??= chatId;
 
-    const executor = await backendManager.getCommandExecutorAsync(workspaceId, this.directory);
-    const stepAgent = await resolveAutomationStepAgent({
-      executor,
-      directory: this.directory,
-      run,
-      step,
-      stepKey: row.key,
-      chatId,
-      automationFiles: this.files,
-      stepInput: input,
-      signal,
-    });
+    let stepAgent: ResolvedAutomationStepAgent | undefined;
+    const savedBundle = recovering ? await loadChatAgentBundle(chatId, workspaceId) : null;
+    if (!recovering) {
+      const executor = await backendManager.getCommandExecutorAsync(workspaceId, this.directory);
+      stepAgent = await resolveAutomationStepAgent({
+        executor,
+        directory: this.directory,
+        run,
+        step,
+        stepKey: row.key,
+        chatId,
+        automationFiles: this.files,
+        stepInput: input,
+        signal,
+      });
+    }
 
     const model = step.model ?? stepAgent?.model ?? run.configSnapshot.model;
-    const policy = stepAgent ? stepAgent.policy : step.tools;
-    const customTools = stepAgent ? stepAgent.customTools : run.configSnapshot.definition.customTools;
-    const stepFiles = stepAgent ? stepAgent.files : this.files;
+    const policy = savedBundle
+      ? savedBundle.tools
+      : (stepAgent ? stepAgent.policy : step.tools);
+    const customTools = savedBundle
+      ? savedBundle.customTools
+      : (stepAgent ? stepAgent.customTools : run.configSnapshot.definition.customTools);
+    const stepFiles = savedBundle?.files
+      ? savedBundle.files
+      : (stepAgent ? stepAgent.files : this.files);
+    const skillsInventory = savedBundle
+      ? ((savedBundle.skills?.length || savedBundle.inheritSkills === false)
+        ? { inheritBase: savedBundle.inheritSkills, bundles: savedBundle.skills ?? [] }
+        : undefined)
+      : stepAgent?.skillsInventory;
     let providerTools: AutomationProviderTools | undefined;
     if (policy && needsProviderFilters(policy)) {
       const servers = referencedTools(policy).some(id => id.startsWith("mcp:"))
@@ -177,7 +192,7 @@ class Execution {
     const context = captureWorkspaceExecutionContext(workspaceId);
     const dispose = registerAutomationAgent({
       chatId, runId: run.id, schema: step.output, policy, providerTools,
-      skills: stepAgent?.skillsInventory,
+      skills: skillsInventory,
       customTools,
       execute: (tool, args, request) => runWithWorkspaceExecutionContext(context, () => executeDeterministicAutomation({
         run, stepKey: row.key, files: stepFiles, module: tool.module, input: args,
@@ -244,10 +259,8 @@ class Execution {
           chatId, workspaceId, name: `${name}: ${row.name}`, directory: this.directory,
           modelProviderID: model.providerID, modelID: model.modelID, modelVariant: model.variant,
           useWorktree: false, prepareWorktreeOnCreate: false, syncBaseBranch: false,
+          ...(stepAgent ? { agentProfile: stepAgent.profile, agentBundle: stepAgent.bundle } : {}),
         });
-        if (stepAgent) {
-          await saveChatAgentBundle(chatId, stepAgent.bundle, workspaceId);
-        }
         if (run.attachments?.length) {
           await attachmentUploadService.shareAttachments({
             fromOwnerKind: "automation_run", fromOwnerId: run.id, toOwnerKind: "chat", toOwnerId: chatId,
@@ -256,10 +269,11 @@ class Execution {
         }
         signal.throwIfAborted();
         this.chats.add(chatId);
+        const promptText = step.prompt?.trim() || "Execute this automation step following your agent instructions.";
         const instructions = step.output ? "\nSubmit the structured result with return_result before finishing." : "";
         const data = Object.keys(input).length ? `\nInput data (JSON):\n${JSON.stringify(input)}` : "";
         await chatManager.sendMessage(chatId, {
-          message: `${step.prompt}${instructions}${data}`, attachments: run.attachments,
+          message: `${promptText}${instructions}${data}`, attachments: run.attachments,
         });
       }
       const chat = await chatManager.waitForChatIdle(chatId, Infinity, this.observer.signal);

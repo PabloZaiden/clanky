@@ -22,7 +22,7 @@ async function validateQuickChat(input: CollaborationForwardContext): Promise<Re
   if (input.path !== "/api/chats" || input.method !== "POST"
     || !isReadRecord(input.source.body) || input.source.body["quick"] !== true) return;
   const parsed = CreateChatRequestSchema.safeParse(input.source.body);
-  if (!parsed.success) throw new DomainError("collaboration_request_invalid", "The quick-chat request is invalid.");
+  if (!parsed.success || !parsed.data.model) throw new DomainError("collaboration_request_invalid", "The quick-chat request is invalid.");
   try {
     await preferencesManager.validateQuickChatModel({
       workspaceId: encodeCollaborationResourceReference({

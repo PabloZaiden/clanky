@@ -1334,6 +1334,12 @@ export class ChatSessionService implements ChatSessionPort {
     const agentBundle = chat.config.agentProfile
       ? await loadChatAgentBundle(chat.config.id)
       : null;
+    if (chat.config.agentProfile && !agentBundle) {
+      throw new DomainError(
+        "agent_bundle_missing",
+        "The saved agent configuration bundle for this chat is missing. Recreate the chat to continue.",
+      );
+    }
     if (isExecutionHostChat(chat)) {
       if (!agentBundle) return undefined;
       return composeCustomAgentInstructions({
@@ -1450,6 +1456,12 @@ export class ChatSessionService implements ChatSessionPort {
     const agentBundle = !options.releaseOnly && chat.config.agentProfile
       ? await loadChatAgentBundle(chat.config.id)
       : null;
+    if (!options.releaseOnly && chat.config.agentProfile && !agentBundle) {
+      throw new DomainError(
+        "agent_bundle_missing",
+        "The saved agent configuration bundle for this chat is missing. Recreate the chat to continue.",
+      );
+    }
     const scopedControl = agentBundle
       ? createDirectHostAgentControlConnection(chat, agentBundle)
       : undefined;

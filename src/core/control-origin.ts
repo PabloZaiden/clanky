@@ -31,10 +31,15 @@ export async function resolveControlOrigin(
   const chatId = identity?.contextType === "chat" ? identity.contextId : identity?.automationChatId;
   if (chatId) {
     const chat = await loadChatMetadata(chatId);
-    if (!chat) throw new DomainError("control_context_unavailable", "The originating chat is unavailable.");
-    origin.current.chat = chat.config.id;
-    origin.automationContext = chat.config.automationContext;
-    origin.defaultModel = chat.config.model;
+    if (!chat) {
+      if (!(identity?.contextType === "chat" && identity.allowPendingChat)) {
+        throw new DomainError("control_context_unavailable", "The originating chat is unavailable.");
+      }
+    } else {
+      origin.current.chat = chat.config.id;
+      origin.automationContext = chat.config.automationContext;
+      origin.defaultModel = chat.config.model;
+    }
   } else if (identity?.contextType === "automation_run") {
     const run = await loadAutomationRunSummary(identity.contextId);
     if (!run) throw new DomainError("control_context_unavailable", "The originating automation run is unavailable.");

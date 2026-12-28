@@ -12,7 +12,7 @@ import type { CreateChatRequest, ImportCliSessionRequest } from "@/contracts";
 import type { UseDashboardDataResult } from "../../hooks/useDashboardData";
 import { useWorkspaceExecutionTargets } from "../../hooks/workspace-server-settings";
 import { resolveWorkspaceBranchSelection } from "../../lib/workspace-branch-selection";
-import { ModelSelector, parseModelKey } from "../ModelSelector";
+import { getAvailableModelKey, ModelSelector, parseModelKey } from "../ModelSelector";
 import { useWorkspaceModelOptions } from "./use-workspace-model-options";
 import { BranchOption, ChatOption } from "./chat-option";
 import { DestinationIcon } from "./destination-section";
@@ -568,7 +568,17 @@ export function ComposeChatView({
                 label="Agent configuration"
                 fieldWidth="full"
                 value={agentSelection}
-                onChange={(event) => setAgentSelection(event.target.value)}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setAgentSelection(next);
+                  const matched = discoveredAgents.find((agent) => agent.path === next);
+                  if (matched?.model) {
+                    const preferredKey = getAvailableModelKey(modelOptions, matched.model);
+                    if (preferredKey) {
+                      setSelectedModel(preferredKey);
+                    }
+                  }
+                }}
                 disabled={agentsLoading && !initialAgentRun}
               >
                 <option value="">None</option>

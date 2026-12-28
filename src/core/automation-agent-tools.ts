@@ -4,7 +4,7 @@ import { getCurrentChatDirectory, type Chat } from "@/shared/chat";
 import { LIST_SECRETS_TOOL_NAME, SECRET_TOOL_NAME } from "@/shared/harness-secrets";
 import type { AutomationProviderTools } from "@/contracts/schemas/automation";
 import { loadChatAgentBundle } from "@/persistence/chat-agent-bundles";
-import { loadChat } from "@/persistence/chats";
+import { loadChat, loadChatMetadata } from "@/persistence/chats";
 import { getWorkspace } from "@/persistence/workspaces";
 import { requireExecutionOwnerUserId } from "../context/user-context";
 import { DomainError } from "../domain/domain-error";
@@ -138,7 +138,16 @@ export async function resolveChatAgentCatalog(
   }
   if (identity.contextType !== "chat") return undefined;
   const bundle = await loadChatAgentBundle(identity.contextId);
-  if (!bundle) return undefined;
+  if (!bundle) {
+    const chat = await loadChatMetadata(identity.contextId);
+    if (chat?.config.agentProfile) {
+      throw new DomainError(
+        "agent_bundle_missing",
+        "The saved agent configuration bundle for this chat is missing. Tool authorization cannot proceed.",
+      );
+    }
+    return undefined;
+  }
   return await buildChatAgentCatalogFromBundle(identity.contextId, bundle, identity.workspaceId);
 }
 

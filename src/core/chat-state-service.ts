@@ -240,8 +240,8 @@ export class ChatStateService implements ChatStatePort {
     return getMostRecentExecutionHostChatModel(targetKey);
   }
 
-  async saveNewChat(chat: Chat): Promise<void> {
-    await saveChat(chat);
+  async saveNewChat(chat: Chat, agentBundle?: import("@/shared/agent-profile").ChatAgentBundle): Promise<void> {
+    await saveChat(chat, agentBundle ? { agentBundle } : undefined);
   }
 
   async updateConfig(

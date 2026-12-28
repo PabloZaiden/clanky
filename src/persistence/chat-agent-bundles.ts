@@ -23,6 +23,20 @@ export function chatAgentProfileSchema(
   return statements;
 }
 
+export async function saveChatAgentBundleInTransaction(
+  chatId: string,
+  userId: string,
+  bundle: ChatAgentBundle,
+  tx: SqlExecutor,
+): Promise<void> {
+  const validated = ChatAgentBundleSchema.parse(bundle);
+  await tx.run(`
+    INSERT INTO chat_agent_bundles (chat_id, user_id, bundle_json)
+    VALUES ($1, $2, $3)
+    ON CONFLICT (chat_id) DO UPDATE SET user_id = excluded.user_id, bundle_json = excluded.bundle_json
+  `, [chatId, userId, JSON.stringify(validated)]);
+}
+
 export async function saveChatAgentBundle(
   chatId: string,
   bundle: ChatAgentBundle,
@@ -31,11 +45,7 @@ export async function saveChatAgentBundle(
 ): Promise<void> {
   const validated = ChatAgentBundleSchema.parse(bundle);
   const userId = await requireResourcePersistenceUserId("chat", chatId, workspaceId, db);
-  await db.run(`
-    INSERT INTO chat_agent_bundles (chat_id, user_id, bundle_json)
-    VALUES ($1, $2, $3)
-    ON CONFLICT (chat_id) DO UPDATE SET user_id = excluded.user_id, bundle_json = excluded.bundle_json
-  `, [chatId, userId, JSON.stringify(validated)]);
+  await saveChatAgentBundleInTransaction(chatId, userId, validated, db);
 }
 
 export async function loadChatAgentBundle(

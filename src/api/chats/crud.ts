@@ -116,7 +116,13 @@ export const chatsCrudRoutes = defineRoutes({
       }
 
       if (body.quick) {
-        const quickChatValidation = await validateQuickChatRequestModel(body);
+        if (!body.model) {
+          return errorResponse("invalid_request", "model is required for quick chats", 400);
+        }
+        const quickChatValidation = await validateQuickChatRequestModel({
+          workspaceId: body.workspaceId,
+          model: body.model,
+        });
         if (quickChatValidation) {
           return quickChatValidation;
         }
@@ -136,9 +142,9 @@ export const chatsCrudRoutes = defineRoutes({
           name: body.name,
           workspaceId: workspace.id,
           parentChatId: body.parentChatId,
-          modelProviderID: body.model.providerID,
-          modelID: body.model.modelID,
-          modelVariant: body.model.variant,
+          modelProviderID: body.model?.providerID,
+          modelID: body.model?.modelID,
+          modelVariant: body.model?.variant,
           useWorktree: body.useWorktree,
           useSelectedBranchForWorktree: body.useSelectedBranchForWorktree,
           useChatNameAsBranch: body.useChatNameAsBranch,

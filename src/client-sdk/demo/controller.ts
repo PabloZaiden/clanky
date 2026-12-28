@@ -155,7 +155,7 @@ export class DemoController {
     if (method === "POST" && path === "/api/chats") {
       const input = parse(CreateChatRequestSchema, body);
       this.requireWorkspace(input.workspaceId);
-      this.requireModel(input.model);
+      this.requireModel(input.model ?? DEMO_MODEL);
       if (input.directory && input.directory !== DEMO_DIRECTORY) unsupported();
       if (input.baseBranch && !["main", "demo/star-greeting"].includes(input.baseBranch)) {
         throw new DemoError(422, "demo_branch_unavailable", "Demo: choose one of the fictional branches shown in the selector.");
@@ -185,7 +185,7 @@ export class DemoController {
       }
       if (method === "POST" && host === "chats") {
         const input = parse(CreateExecutionHostChatRequestSchema, body);
-        this.requireModel(input.model);
+        this.requireModel(input.model ?? DEMO_MODEL);
         if (input.directory !== DEMO_DIRECTORY || input.adapter !== "copilot") unsupported();
         return this.createChat({ ...input, useWorktree: false }, selectedHost);
       }

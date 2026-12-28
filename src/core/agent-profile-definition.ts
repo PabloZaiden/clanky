@@ -45,6 +45,9 @@ export interface CompiledAgentConfig {
   packageFiles: Record<string, string>;
   /** Optional nested agent reference (from an automation manifest). */
   nestedAgentRef?: string;
+  /** Preserved explicit inherit flags before defaults are applied, used when overlaying a base agent. */
+  explicitInheritInstructions?: boolean;
+  explicitInheritSkills?: boolean;
 }
 
 export function sanitizeAgentId(raw: string): string {
@@ -153,6 +156,8 @@ export function compileAgentManifest(
       skillBundles: [],
     },
     packageFiles: files,
+    explicitInheritInstructions: spec.inheritInstructions,
+    explicitInheritSkills: spec.inheritSkills,
   };
 }
 
@@ -202,6 +207,9 @@ export function compileAutomationAsAgent(
   const selectedStep = options?.stepId
     ? automation.steps.find((step) => step.id === options.stepId)
     : undefined;
+  if (options?.stepId && !selectedStep) {
+    throw new Error(`Unknown automation step "${options.stepId}" in "${automation.id}"`);
+  }
   const agentSteps = automation.steps.filter((step) => step.kind === "agent");
   const primaryStep = selectedStep?.kind === "agent"
     ? selectedStep
@@ -252,6 +260,15 @@ export function compileAutomationAsAgent(
   const contextModule = (automation.chat?.contextModule ?? primaryStep?.contextModule ?? automation.contextModule)
     ?.replace(/^\.\//, "");
 
+  const explicitInheritInstructions =
+    automation.chat?.inheritInstructions
+    ?? primaryStep?.inheritInstructions
+    ?? automation.inheritInstructions;
+  const explicitInheritSkills =
+    automation.chat?.inheritSkills
+    ?? primaryStep?.inheritSkills
+    ?? automation.inheritSkills;
+
   return {
     definition: {
       id: automation.id,
@@ -264,21 +281,15 @@ export function compileAutomationAsAgent(
       customTools: automation.customTools,
       tools: policy,
       model: automation.chat?.model ?? primaryStep?.model ?? automation.model,
-      inheritInstructions:
-        automation.chat?.inheritInstructions
-        ?? primaryStep?.inheritInstructions
-        ?? automation.inheritInstructions
-        ?? true,
-      inheritSkills:
-        automation.chat?.inheritSkills
-        ?? primaryStep?.inheritSkills
-        ?? automation.inheritSkills
-        ?? true,
+      inheritInstructions: explicitInheritInstructions ?? true,
+      inheritSkills: explicitInheritSkills ?? true,
       files,
       staticContextSections: [],
       skillBundles: [],
     },
     packageFiles: files,
     nestedAgentRef: primaryStep?.agent ?? automation.agent,
+    explicitInheritInstructions,
+    explicitInheritSkills,
   };
 }

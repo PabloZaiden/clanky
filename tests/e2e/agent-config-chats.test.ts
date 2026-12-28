@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { E2EApplication } from "./support/application";
 import { askAutomationAuthor, discoverAutomation, runAutomation } from "./support/automations";
+import { createGitFixture, git } from "./support/git";
 import {
   installExternalCodexProvider,
   installExternalNativeClaudeProvider,
@@ -467,6 +468,333 @@ test("bidirectional automation integration: automation step uses shared agent co
     expect(directTools.names).toContain("custom_quote");
     expect(directTools.names).not.toContain("bash");
     expect(directTools.value).toBe("interactive:36");
+  } finally {
+    await app.cleanup();
+  }
+});
+
+test("agent configuration edge cases: overlays, defaultModel, snapshot follow-ups, validation, and worktree checkout", async () => {
+  const app = await E2EApplication.create();
+  try {
+    const { id: workspaceId, root, workspaceDir } = await openWorkspace(app);
+    const model = await workspaceModel(app, workspaceId);
+
+    // 1. Base agent with inheritInstructions: false, inheritSkills: false, defaultModel, and ./reference.md
+    const baseAgentDir = join(workspaceDir, ".clanky", "agents", "strict-base");
+    await mkdir(baseAgentDir, { recursive: true });
+    await Bun.write(join(baseAgentDir, "reference.md"), "BASE_AGENT_REF_MARKER");
+    await Bun.write(
+      join(baseAgentDir, "agent.json"),
+      JSON.stringify({
+        id: "strict-base",
+        name: "Strict Base",
+        prompt: "STRICT_BASE_PROMPT_MARKER",
+        contextFiles: ["./reference.md"],
+        model,
+        inheritInstructions: false,
+        inheritSkills: false,
+      }),
+    );
+
+    // 2. Chat creation omitting `model` succeeds via agent `defaultModel`.
+    const defaultModelChat = (await app.json<CreatedChatResponse>("/api/chats", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Default Model Chat",
+        workspaceId,
+        useWorktree: false,
+        agentConfig: { path: ".clanky/agents/strict-base" },
+      }),
+    }, 201)).data;
+    expect(defaultModelChat.config.agentProfile?.inheritInstructions).toBe(false);
+    expect(defaultModelChat.config.agentProfile?.inheritSkills).toBe(false);
+
+    // 3. Automation overlaying strict-base with its own ./reference.md, chat.promptFile, and `each` step.
+    const autoDir = join(root, "overlay-flow");
+    const active = await discoverAutomation(app, workspaceId, "overlay-flow", async () => {
+      await mkdir(autoDir, { recursive: true });
+      await Bun.write(join(autoDir, "reference.md"), "AUTOMATION_OVERLAY_REF_MARKER");
+      await Bun.write(join(autoDir, "chat-overlay.md"), "CHAT_OVERLAY_PROMPT_FILE_MARKER");
+      await Bun.write(
+        join(autoDir, "automation.json"),
+        JSON.stringify({
+          id: "overlay-flow",
+          name: "Overlay Flow",
+          agent: ".clanky/agents/strict-base",
+          contextFiles: ["./reference.md"],
+          chat: {
+            promptFile: "./chat-overlay.md",
+          },
+          model,
+          input: {
+            type: "object",
+            required: ["items"],
+            properties: {
+              items: {
+                type: "array",
+                items: {
+                  type: "object",
+                  required: ["id"],
+                  properties: { id: { type: "string" } },
+                },
+              },
+            },
+          },
+          steps: [
+            {
+              id: "inspect",
+              each: { from: "$input.items", key: "id" },
+              prompt: "Check item. [agent-instructions-check]",
+            },
+            {
+              id: "agent_only",
+              agent: ".clanky/agents/strict-base",
+            },
+          ],
+        }),
+      );
+    });
+
+    // Preserves base agent's inheritInstructions: false & loads BOTH ./reference.md files without shadowing.
+    const overlayChat = (await app.json<CreatedChatResponse>("/api/chats", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Overlay Direct Chat",
+        workspaceId,
+        model,
+        useWorktree: false,
+        agentConfig: { path: ".clanky/automations/overlay-flow" },
+      }),
+    }, 201)).data;
+    expect(overlayChat.config.agentProfile?.inheritInstructions).toBe(false);
+    expect(overlayChat.config.agentProfile?.inheritSkills).toBe(false);
+    const overlayInstructions = parseInstructionsReport(
+      await sendAndReadLastAssistantMessage(
+        app,
+        overlayChat.config.id,
+        "[agent-instructions-check]",
+        "overlay instructions check",
+      ),
+    );
+    expect(overlayInstructions.instructions).toContain("STRICT_BASE_PROMPT_MARKER");
+    expect(overlayInstructions.instructions).toContain("CHAT_OVERLAY_PROMPT_FILE_MARKER");
+    expect(overlayInstructions.instructions).toContain("BASE_AGENT_REF_MARKER");
+    expect(overlayInstructions.instructions).toContain("AUTOMATION_OVERLAY_REF_MARKER");
+
+    // 4. Run the `each` + agent-only automation, verify step chat got shared agent instructions &
+    // agent-only step did NOT send "undefined", then DELETE the shared base agent on disk and open
+    // a follow-up chat using the trace key (`inspect:0`) to confirm snapshot rehydration and trace-key lookup.
+    const run = await runAutomation(app, `/api/automations/${active.id}/run`, {
+      inputs: { items: [{ id: "alpha" }] },
+    });
+    const traceRow = run.steps.find((step) => step.stepId === "inspect");
+    const agentOnlyRow = run.steps.find((step) => step.stepId === "agent_only");
+    expect(traceRow?.key).toBeTruthy();
+    expect(traceRow?.chatId).toBeTruthy();
+    expect(agentOnlyRow?.chatId).toBeTruthy();
+
+    const stepSnapshot = (await app.json<{ transcript: { messages: Array<{ role: string; content: string }> } }>(
+      `/api/chats/${encodeURIComponent(traceRow!.chatId!)}/snapshot?full=1`,
+    )).data;
+    const stepAssistant = [...stepSnapshot.transcript.messages].reverse().find((m) => m.role === "assistant");
+    expect(stepAssistant).toBeTruthy();
+    const stepInstructions = parseInstructionsReport(stepAssistant!.content);
+    expect(stepInstructions.instructions).toContain("STRICT_BASE_PROMPT_MARKER");
+    expect(stepInstructions.instructions).toContain("BASE_AGENT_REF_MARKER");
+    expect(stepInstructions.instructions).toContain("AUTOMATION_OVERLAY_REF_MARKER");
+
+    const agentOnlySnapshot = (await app.json<{ transcript: { messages: Array<{ role: string; content: string }> } }>(
+      `/api/chats/${encodeURIComponent(agentOnlyRow!.chatId!)}/snapshot?full=1`,
+    )).data;
+    const agentOnlyUser = agentOnlySnapshot.transcript.messages.find((m) => m.role === "user");
+    expect(agentOnlyUser?.content).toBeTruthy();
+    expect(agentOnlyUser?.content).not.toContain("undefined");
+
+    await rm(baseAgentDir, { recursive: true, force: true });
+
+    const followUpFromDeletedAgent = (await app.json<CreatedChatResponse>("/api/chats", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Follow-up After Agent Deleted",
+        workspaceId,
+        model,
+        useWorktree: false,
+        agentConfig: { automationRunId: run.runId, automationStep: traceRow!.key },
+      }),
+    }, 201)).data;
+    const followUpInstructions = parseInstructionsReport(
+      await sendAndReadLastAssistantMessage(
+        app,
+        followUpFromDeletedAgent.config.id,
+        "[agent-instructions-check]",
+        "follow-up from saved step bundle after deleting shared agent",
+      ),
+    );
+    expect(followUpInstructions.instructions).toContain("STRICT_BASE_PROMPT_MARKER");
+    expect(followUpInstructions.instructions).toContain("BASE_AGENT_REF_MARKER");
+    expect(followUpInstructions.instructions).toContain("CHAT_OVERLAY_PROMPT_FILE_MARKER");
+
+    // 5. Unknown automationStep returns HTTP 400 invalid_agent_config.
+    const unknownStepRes = await app.json<{ error?: string }>("/api/chats", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Unknown Step",
+        workspaceId,
+        model,
+        useWorktree: false,
+        agentConfig: { automationRunId: run.runId, automationStep: "does-not-exist" },
+      }),
+    }, 400);
+    expect(unknownStepRes.data.error).toBe("invalid_agent_config");
+
+    // 6. Malformed JSON & missing promptFile return HTTP 400 invalid_agent_config (never HTTP 500).
+    const brokenDir = join(workspaceDir, ".clanky", "agents", "malformed");
+    await mkdir(brokenDir, { recursive: true });
+    await Bun.write(join(brokenDir, "agent.json"), "{ bad json");
+    const malformedRes = await app.json<{ error?: string }>("/api/chats", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Malformed",
+        workspaceId,
+        model,
+        useWorktree: false,
+        agentConfig: { path: ".clanky/agents/malformed" },
+      }),
+    }, 400);
+    expect(malformedRes.data.error).toBe("invalid_agent_config");
+
+    const missingPromptDir = join(workspaceDir, ".clanky", "agents", "missing-prompt");
+    await mkdir(missingPromptDir, { recursive: true });
+    await Bun.write(join(missingPromptDir, "agent.json"), JSON.stringify({ id: "missing-prompt", promptFile: "./nope.md" }));
+    const missingPromptRes = await app.json<{ error?: string }>("/api/chats", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Missing Prompt",
+        workspaceId,
+        model,
+        useWorktree: false,
+        agentConfig: { path: ".clanky/agents/missing-prompt" },
+      }),
+    }, 400);
+    expect(missingPromptRes.data.error).toBe("invalid_agent_config");
+
+    // 7. Combined instructions exceeding COMBINED_CUSTOM_AGENT_INSTRUCTIONS_MAX_LENGTH return HTTP 400.
+    const hugeDir = join(workspaceDir, ".clanky", "agents", "huge-context");
+    await mkdir(hugeDir, { recursive: true });
+    await Bun.write(join(hugeDir, "part1.md"), "A".repeat(60_000));
+    await Bun.write(join(hugeDir, "part2.md"), "B".repeat(60_000));
+    await Bun.write(
+      join(hugeDir, "agent.json"),
+      JSON.stringify({
+        id: "huge-context",
+        name: "Huge Context",
+        prompt: "Oversized agent",
+        contextFiles: ["./part1.md", "./part2.md"],
+      }),
+    );
+    const hugeRes = await app.json<{ error?: string }>("/api/chats", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Huge",
+        workspaceId,
+        model,
+        useWorktree: false,
+        agentConfig: { path: ".clanky/agents/huge-context" },
+      }),
+    }, 400);
+    expect(hugeRes.data.error).toBe("invalid_agent_config");
+
+    // 8. Worktree chat on a separate branch loads agentConfig + contextFiles + contextModule from the worktree checkout.
+    const gitFixture = await createGitFixture(join(app.runDirectory, "git-worktree-test"));
+    await git(gitFixture.repositoryDirectory, ["checkout", "-b", "branch-only-agent"]);
+    const branchAgentDir = join(gitFixture.repositoryDirectory, ".clanky", "agents", "branch-agent");
+    await mkdir(branchAgentDir, { recursive: true });
+    await Bun.write(join(branchAgentDir, "notes.md"), "BRANCH_ONLY_CONTEXT_MARKER");
+    await Bun.write(
+      join(branchAgentDir, "ctx.ts"),
+      `export default function buildContext(ctx) {
+        return { sections: [{ label: "Cwd", content: "WORKTREE_DIR:" + ctx.workingDirectory }] };
+      }`,
+    );
+    await Bun.write(
+      join(branchAgentDir, "agent.json"),
+      JSON.stringify({
+        id: "branch-agent",
+        name: "Branch Agent",
+        prompt: "BRANCH_AGENT_PROMPT_MARKER",
+        contextFiles: ["./notes.md"],
+        contextModule: "./ctx.ts",
+      }),
+    );
+    await git(gitFixture.repositoryDirectory, ["add", ".clanky"]);
+    await git(gitFixture.repositoryDirectory, ["commit", "-m", "Add branch-only agent"]);
+    await git(gitFixture.repositoryDirectory, ["push", "-u", "origin", "branch-only-agent"]);
+    await git(gitFixture.repositoryDirectory, ["checkout", gitFixture.branch]);
+
+    const hosts = (await app.json<Array<{ ref: { kind: string } }>>("/api/execution-hosts")).data;
+    const localRef = hosts.find((h) => h.ref.kind === "local")!.ref;
+    const gitWorkspace = (await app.json<{ id: string }>("/api/workspaces", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Git Agent Workspace",
+        directory: gitFixture.repositoryDirectory,
+        workspaceType: "git",
+        executionHost: localRef,
+        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
+      }),
+    }, 201)).data;
+
+    const worktreeChat = (await app.json<CreatedChatResponse>("/api/chats", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Branch Agent Worktree Chat",
+        workspaceId: gitWorkspace.id,
+        model,
+        useWorktree: true,
+        baseBranch: "branch-only-agent",
+        agentConfig: { path: ".clanky/agents/branch-agent" },
+      }),
+    }, 201)).data;
+    const wtInstructions = parseInstructionsReport(
+      await sendAndReadLastAssistantMessage(
+        app,
+        worktreeChat.config.id,
+        "[agent-instructions-check]",
+        "worktree branch agent instructions",
+      ),
+    );
+    expect(wtInstructions.instructions).toContain("BRANCH_AGENT_PROMPT_MARKER");
+    expect(wtInstructions.instructions).toContain("BRANCH_ONLY_CONTEXT_MARKER");
+    expect(wtInstructions.instructions).toContain("WORKTREE_DIR:");
+    expect(wtInstructions.instructions).not.toContain(`WORKTREE_DIR:${gitFixture.repositoryDirectory}\n`);
+
+    // 9. multi-git workspace discovery scans repository roots and returns repository-qualified paths.
+    const multiGitParent = join(app.runDirectory, "multi-git-parent");
+    await mkdir(multiGitParent, { recursive: true });
+    const repoA = await createGitFixture(join(multiGitParent, "alpha-container"));
+    const repoADir = join(multiGitParent, "alpha");
+    await git(multiGitParent, ["clone", repoA.repositoryDirectory, repoADir]);
+    const repoAAgentDir = join(repoADir, ".clanky", "agents", "repo-agent");
+    await mkdir(repoAAgentDir, { recursive: true });
+    await Bun.write(
+      join(repoAAgentDir, "agent.json"),
+      JSON.stringify({ id: "repo-agent", name: "Repo Alpha Agent", prompt: "Repo alpha" }),
+    );
+    const multiGitWorkspace = (await app.json<{ id: string }>("/api/workspaces", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Multi-Git Agent Workspace",
+        directory: multiGitParent,
+        workspaceType: "multi-git",
+        executionHost: localRef,
+        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
+      }),
+    }, 201)).data;
+    const multiGitDiscovered = (await app.json<DiscoveredAgentsResponse>(
+      `/api/workspaces/${multiGitWorkspace.id}/agents`,
+    )).data;
+    const repoAgentEntry = multiGitDiscovered.agents.find((entry) => entry.id === "repo-agent");
+    expect(repoAgentEntry?.path).toBe("alpha/.clanky/agents/repo-agent");
   } finally {
     await app.cleanup();
   }
