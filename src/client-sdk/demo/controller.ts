@@ -243,10 +243,19 @@ export class DemoController {
       if (method === "POST" && action === "messages") {
         const input = parse(SendChatMessageRequestSchema, body);
         if (input.attachments.length) throw new DemoError(422, "demo_attachments_unavailable", "Demo: send text only. Attachments are not uploaded or processed.");
+        if (input.submissionId && chat.state.messages.some((m) => m.role === "user" && m.submissionIds?.includes(input.submissionId!))) {
+          return { success: true, chatId: chat.config.id, chat };
+        }
         if (chat.state.messages.length >= 100) throw new DemoError(409, "demo_message_limit", "Demo: this chat is full. Create another chat or reload to reset.");
         const timestamp = new Date().toISOString();
         chat.state.messages.push(
-          { id: crypto.randomUUID(), role: "user", content: input.message ?? "", timestamp },
+          {
+            id: crypto.randomUUID(),
+            role: "user",
+            content: input.message ?? "",
+            timestamp,
+            ...(input.submissionId ? { submissionIds: [input.submissionId] } : {}),
+          },
           { id: crypto.randomUUID(), role: "assistant", timestamp,
             content: "Demo simulated response: your message was received in this browser only. No AI model was called and no commands or file changes were made. Try opening Demo Observatory's Code Explorer or this chat's Diff view." },
         );

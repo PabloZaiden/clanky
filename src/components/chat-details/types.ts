@@ -109,11 +109,13 @@ export interface ChatQueuedMessagesPanelProps {
 export type ChatSendMessageHandler = (options: {
   message?: string;
   attachments: MessageAttachment[];
+  submissionId?: string;
 }) => Promise<Chat>;
 
 export interface ChatComposerAdapterOptions {
   chat: Chat | null;
   chatId: string;
+  transcriptMessages?: readonly Pick<import("@/shared").PersistedMessage, "role" | "submissionIds">[];
   isEmbedded: boolean;
   isActive: boolean;
   isExternallyBusy?: boolean;

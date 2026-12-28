@@ -72,6 +72,7 @@ export function useConversationComposer({
   disabled = false,
   pendingSubmission = null,
   completedSubmissionId = 0,
+  acceptedSubmissionId = null,
   onDraftChange,
   voice,
   onSubmit,
@@ -87,6 +88,7 @@ export function useConversationComposer({
         message: pendingSubmission.message,
         attachments: hydrateComposerAttachments(pendingSubmission.attachments),
         submissionError: pendingSubmission.status === "failed" ? pendingSubmission.error : null,
+        pendingSubmissionId: pendingSubmission.submissionId,
       };
     }
     const stored = getStoredConversationComposerDraft(draftId);
@@ -94,6 +96,7 @@ export function useConversationComposer({
       message: stored?.message ?? "",
       attachments: createRestoredComposerAttachments(stored?.attachments ?? []),
       submissionError: null,
+      pendingSubmissionId: stored?.pendingSubmissionId ?? null,
     };
   });
   const [message, setMessageState] = useState(initialState.message);
@@ -107,6 +110,7 @@ export function useConversationComposer({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const mountedRef = useRef(true);
   const lastCompletedSubmissionIdRef = useRef(completedSubmissionId);
+  const pendingSubmissionIdRef = useRef<string | null>(initialState.pendingSubmissionId);
   const attachmentControlRef = useRef<ImageAttachmentControlHandle>(null);
   const composerFormRef = useRef<HTMLFormElement>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -144,6 +148,13 @@ export function useConversationComposer({
       return;
     }
     lastCompletedSubmissionIdRef.current = completedSubmissionId;
+    if (
+      acceptedSubmissionId !== null
+      && pendingSubmissionIdRef.current !== acceptedSubmissionId
+    ) {
+      return;
+    }
+    pendingSubmissionIdRef.current = null;
     draftPersistence.clear();
     messageRef.current = "";
     attachmentsRef.current = [];
@@ -155,9 +166,11 @@ export function useConversationComposer({
     setAttachmentsState([]);
     setAttachmentError(null);
     setSubmissionError(null);
-  }, [active, completedSubmissionId, draftPersistence]);
+  }, [acceptedSubmissionId, active, completedSubmissionId, draftPersistence]);
 
   const setMessage = useCallback((nextMessage: string): void => {
+    const hadPendingSubmission = pendingSubmissionIdRef.current !== null;
+    pendingSubmissionIdRef.current = null;
     messageRef.current = nextMessage;
     setMessageState(nextMessage);
     setSubmissionError(null);
@@ -166,11 +179,16 @@ export function useConversationComposer({
       message: nextMessage,
       attachments: extractPersistableAttachments(attachmentsRef.current),
     });
+    if (hadPendingSubmission) {
+      draftPersistence.flush();
+    }
   }, [draftPersistence, onDraftChange]);
 
   const setAttachments = useCallback((
     update: ComposerAttachment[] | ((current: ComposerAttachment[]) => ComposerAttachment[]),
   ): void => {
+    const hadPendingSubmission = pendingSubmissionIdRef.current !== null;
+    pendingSubmissionIdRef.current = null;
     onDraftChange?.();
     setAttachmentsState((current) => {
       const next = typeof update === "function" ? update(current) : update;
@@ -179,6 +197,9 @@ export function useConversationComposer({
         message: messageRef.current,
         attachments: extractPersistableAttachments(next),
       });
+      if (hadPendingSubmission) {
+        draftPersistence.flush();
+      }
       return next;
     });
   }, [draftPersistence, onDraftChange]);
@@ -195,6 +216,7 @@ export function useConversationComposer({
   const isBusy = useCallback((): boolean => isBusyRef.current, []);
 
   const restoreDraft = useCallback((draft: ConversationComposerDraft): void => {
+    pendingSubmissionIdRef.current = null;
     onDraftChange?.();
     messageRef.current = draft.message;
     attachmentsRef.current = draft.attachments;
@@ -385,6 +407,17 @@ export function useConversationComposer({
       return;
     }
 
+    const submissionId = hasContent
+      ? (pendingSubmissionIdRef.current ?? crypto.randomUUID())
+      : undefined;
+    if (submissionId) {
+      pendingSubmissionIdRef.current = submissionId;
+      draftPersistence.markPendingSubmission(submissionId, {
+        message: messageRef.current,
+        attachments: extractPersistableAttachments(currentAttachments),
+      });
+    }
+
     setIsSubmitting(true);
     setSubmissionError(null);
     onDraftChange?.();
@@ -393,10 +426,15 @@ export function useConversationComposer({
         message: trimmedMessage.length > 0 ? trimmedMessage : null,
         model: shouldApplyModel ? parsedModel : null,
         attachments: currentAttachments,
+        ...(submissionId ? { submissionId } : {}),
       });
       if (!mountedRef.current || succeeded === false) {
         return;
       }
+      if (submissionId && pendingSubmissionIdRef.current !== submissionId) {
+        return;
+      }
+      pendingSubmissionIdRef.current = null;
       draftPersistence.clear();
       messageRef.current = "";
       attachmentsRef.current = [];

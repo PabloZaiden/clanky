@@ -154,6 +154,7 @@ export const HarnessConversationStateSchema = z.object({
       content: z.string(),
       attachments: MessageAttachmentsSchema.optional(),
       timestamp: z.string().min(1),
+      submissionIds: z.array(z.string().min(1)).optional(),
     }),
     requeueOnLimit: z.array(z.object({
       id: z.string().min(1),
@@ -161,6 +162,7 @@ export const HarnessConversationStateSchema = z.object({
       attachments: MessageAttachmentsSchema.optional(),
       createdAt: z.string().min(1),
       clientId: z.string().min(1).optional(),
+      submissionId: z.string().min(1).optional(),
     })).optional(),
     restoreStatusOnLimit: z.literal("done").optional(),
     restoreCompletedAtOnLimit: z.string().min(1).optional(),

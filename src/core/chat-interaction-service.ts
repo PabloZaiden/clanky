@@ -13,6 +13,7 @@ import {
   ChatBusyError,
   ChatPermissionReplyError,
   ChatPermissionRequestNotFoundError,
+  hasAcceptedChatSubmission,
   isChatBusyStatus,
 } from "@/shared/chat";
 import { isBlobMessageAttachment, type BlobMessageAttachment } from "@/shared/message-attachments";
@@ -155,6 +156,9 @@ export class ChatInteractionService implements ChatInteractionPort {
     if (chat.state.harness?.integrity === "invalid") throw new HarnessError("harness_request_failed", "Input admission history is corrupt.");
 
     const rawInput = this.normalizeMessageInput(options);
+    if (rawInput.submissionId && hasAcceptedChatSubmission(chat, rawInput.submissionId)) {
+      return chat;
+    }
     const claimResult = rawInput.attachments.length > 0
       ? await attachmentUploadService.claimMessageAttachmentsWithOutcome({
           scopeKind: "chat",
@@ -648,6 +652,7 @@ export class ChatInteractionService implements ChatInteractionPort {
       attachments,
       transcriptMessage: options.transcriptMessage,
       clientId: options.clientId,
+      submissionId: options.submissionId,
     };
   }
 
@@ -683,6 +688,7 @@ export class ChatInteractionService implements ChatInteractionPort {
       createdAt: now,
       transcriptMessage: input.transcriptMessage,
       clientId: input.clientId,
+      ...(input.submissionId ? { submissionId: input.submissionId } : {}),
     };
     const updated = await this.state.mutateState(chat.config.id, (current) => {
       if ((current.state.queuedMessages?.length ?? 0) >= 200) {
@@ -731,6 +737,9 @@ export class ChatInteractionService implements ChatInteractionPort {
     }
 
     try {
+      const submissionIds = batch.entries
+        .map((entry) => entry.submissionId)
+        .filter((id): id is string => Boolean(id));
       await this.conversation.dispatchMessage(
         chat,
         {
@@ -738,6 +747,7 @@ export class ChatInteractionService implements ChatInteractionPort {
           attachments: batch.attachments,
           transcriptMessage: batch.entries[0]?.transcriptMessage,
           clientId: batch.entries[0]?.clientId,
+          ...(submissionIds.length > 0 ? { submissionIds } : {}),
         },
         {
           clearQueuedMessageIds: batch.entries.map((entry) => entry.id),

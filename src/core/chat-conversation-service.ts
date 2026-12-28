@@ -369,6 +369,11 @@ export class ChatConversationService implements ChatConversationPort {
     let historyPromptTransferred = false;
     let promptAttempted = false;
     const deferUntilAccepted = Boolean(options.deferUntilAccepted) && !answerInputId;
+    const messageSubmissionIds = input.submissionIds?.length
+      ? input.submissionIds
+      : input.submissionId
+        ? [input.submissionId]
+        : undefined;
     let userMessage: MessageData = (transcriptMessage && chat.state.messages.find(
       (message) => message.id === transcriptMessage.id,
     )) ?? transcriptMessage ?? {
@@ -379,6 +384,7 @@ export class ChatConversationService implements ChatConversationPort {
       content: input.message,
       attachments: input.attachments.length > 0 ? input.attachments : undefined,
       timestamp: createTimestamp(),
+      ...(messageSubmissionIds ? { submissionIds: messageSubmissionIds } : {}),
     };
     const requeueOnLimit: QueuedChatMessage[] | undefined = options.requeueOnLimit?.length
       ? [...options.requeueOnLimit]
@@ -389,6 +395,7 @@ export class ChatConversationService implements ChatConversationPort {
             ...(input.attachments.length > 0 ? { attachments: input.attachments } : {}),
             createdAt: userMessage.timestamp,
             ...(input.clientId ? { clientId: input.clientId } : {}),
+            ...(input.submissionId ? { submissionId: input.submissionId } : {}),
           }]
         : undefined;
     const restoreStatusOnLimit = chat.state.status === "done" ? "done" as const : undefined;
@@ -582,6 +589,7 @@ export class ChatConversationService implements ChatConversationPort {
                         content: userMessage.content,
                         ...(userMessage.attachments ? { attachments: userMessage.attachments } : {}),
                         timestamp: userMessage.timestamp,
+                        ...(userMessage.submissionIds?.length ? { submissionIds: userMessage.submissionIds } : {}),
                       },
                       ...(activeTurn.requeueOnLimit?.length ? {
                         requeueOnLimit: activeTurn.requeueOnLimit.map((entry) => ({
@@ -590,6 +598,7 @@ export class ChatConversationService implements ChatConversationPort {
                           ...(entry.attachments?.length ? { attachments: entry.attachments } : {}),
                           createdAt: entry.createdAt,
                           ...(entry.clientId ? { clientId: entry.clientId } : {}),
+                          ...(entry.submissionId ? { submissionId: entry.submissionId } : {}),
                         })),
                       } : {}),
                       ...(activeTurn.restoreStatusOnLimit ? { restoreStatusOnLimit: activeTurn.restoreStatusOnLimit } : {}),
@@ -2607,6 +2616,7 @@ export class ChatConversationService implements ChatConversationPort {
     )) ?? transcriptMessage ?? {
       id: message.id, role: "user", content: message.content,
       attachments: message.attachments, timestamp: createTimestamp(),
+      ...(message.submissionId ? { submissionIds: [message.submissionId] } : {}),
     }, {
       queuedMessages: chat.state.queuedMessages?.filter((entry) => entry.id !== message.id),
       harness: {

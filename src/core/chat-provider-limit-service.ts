@@ -238,11 +238,15 @@ export class ChatProviderLimitService {
       batch = selectQueuedMessageBatch(current);
     }
     if (batch.entries.length > 0) {
+      const submissionIds = batch.entries
+        .map((entry) => entry.submissionId)
+        .filter((id): id is string => Boolean(id));
       return this.dependencies.conversation.dispatchMessage(current, {
         message: batch.message,
         attachments: batch.attachments,
         transcriptMessage: batch.entries[0]?.transcriptMessage,
         clientId: batch.entries[0]?.clientId,
+        ...(submissionIds.length > 0 ? { submissionIds } : {}),
       }, {
         deferUntilAccepted: true,
         clearQueuedMessageIds: batch.entries.map((entry) => entry.id),

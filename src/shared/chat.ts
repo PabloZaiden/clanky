@@ -138,6 +138,45 @@ export interface QueuedChatMessage {
   createdAt: string;
   transcriptMessage?: PersistedMessage;
   clientId?: string;
+  submissionId?: string;
+}
+
+export function hasAcceptedChatSubmission(
+  chat: {
+    state: Pick<ChatMetadataState, "queuedMessages" | "harness"> & {
+      messages?: readonly Pick<PersistedMessage, "role" | "submissionIds">[];
+    };
+  },
+  submissionId: string,
+  transcriptMessages?: readonly Pick<PersistedMessage, "role" | "submissionIds">[],
+): boolean {
+  if (!submissionId) {
+    return false;
+  }
+  if (chat.state.messages?.some((message) => (
+    message.role === "user" && message.submissionIds?.includes(submissionId)
+  ))) {
+    return true;
+  }
+  if (transcriptMessages?.some((message) => (
+    message.role === "user" && message.submissionIds?.includes(submissionId)
+  ))) {
+    return true;
+  }
+  if (chat.state.queuedMessages?.some((entry) => (
+    entry.submissionId === submissionId
+    || entry.transcriptMessage?.submissionIds?.includes(submissionId)
+  ))) {
+    return true;
+  }
+  const deferredTurn = chat.state.harness?.deferredTurn;
+  if (
+    deferredTurn?.message.submissionIds?.includes(submissionId)
+    || deferredTurn?.requeueOnLimit?.some((entry) => entry.submissionId === submissionId)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export type ChatStatus =

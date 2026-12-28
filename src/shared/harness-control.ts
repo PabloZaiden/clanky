@@ -138,6 +138,7 @@ export interface DeferredQueuedChatMessage {
   attachments?: MessageAttachment[];
   createdAt: string;
   clientId?: string;
+  submissionId?: string;
 }
 
 export interface HarnessDeferredTurn {
@@ -148,6 +149,7 @@ export interface HarnessDeferredTurn {
     content: string;
     attachments?: MessageAttachment[];
     timestamp: string;
+    submissionIds?: string[];
   };
   requeueOnLimit?: DeferredQueuedChatMessage[];
   restoreStatusOnLimit?: "done";

@@ -142,7 +142,7 @@ export const chatsMessagingRoutes = defineRoutes({
         requestSchema: SendChatMessageRequestSchema,
         querySchema: undefined,
         automation: {
-          policy: "write", hiddenInputs: ["clientId"],
+          policy: "write", hiddenInputs: ["clientId", "submissionId"],
           completion: "admission",
         },
       },
@@ -163,6 +163,7 @@ export const chatsMessagingRoutes = defineRoutes({
           message: validation.data.message ?? undefined,
           attachments: validation.data.attachments,
           clientId: validation.data.clientId,
+          submissionId: validation.data.submissionId,
         });
         return successResponse({
           chatId: ctx.params["id"]!,
