@@ -8,7 +8,7 @@ import { decodeCollaborationResourceReference } from "@/shared/collaboration-ref
 import { formatSidebarRelativeTime } from "../../utils";
 import { ProviderIcon, WorkspaceIdentity } from "../common";
 import { SidebarPullRequestBadge } from "./sidebar-pull-requests";
-import { SidebarQueuedMessagesBadge } from "./sidebar-queued-messages";
+import { getSidebarQueuedMessageCount, SidebarQueuedMessagesBadge } from "./sidebar-queued-messages";
 
 export type ActiveWorkSidebarItemType = "Chat" | "Live Voice" | "Terminal";
 
@@ -70,14 +70,12 @@ function ActiveWorkMetadata({
   chatId,
   lastInteractionAt,
   workspace,
-  queuedBadge,
   prBadge,
 }: {
   itemType: ActiveWorkSidebarItemType;
   chatId?: string;
   lastInteractionAt: string;
   workspace?: Workspace;
-  queuedBadge?: ReactNode;
   prBadge?: ReactNode;
 }) {
   const nowMs = useActiveWorkClock();
@@ -87,8 +85,7 @@ function ActiveWorkMetadata({
       {relativeTime ? (
         <small className="min-w-0 truncate"><time dateTime={lastInteractionAt}>{relativeTime}</time></small>
       ) : null}
-      <span data-clanky-chat-selection={chatId} className="ml-auto inline-flex shrink-0 items-center gap-1.5">
-        {queuedBadge}
+      <span data-clanky-chat-selection={chatId} className="ml-auto inline-flex shrink-0 items-center gap-1">
         {prBadge}
         <small>{itemType}</small>
         {workspace ? (
@@ -121,10 +118,12 @@ export function ActiveWorkSidebarItem({
   const requests = visibleChat && !decodeCollaborationResourceReference(visibleChat.config.id)
     ? visibleChat.pullRequests
     : undefined;
+  const queuedCount = visibleChat ? getSidebarQueuedMessageCount(visibleChat) : 0;
   return (
     <SidebarItemContent
       node={node}
       titleIcon={pinned && !node.onActivate ? node.pinIcon : undefined}
+      badgePrefix={queuedCount > 0 && visibleChat ? <SidebarQueuedMessagesBadge chat={visibleChat} /> : undefined}
       subtitle={workspace && !pinned ? <WorkspaceIdentity workspace={workspace} iconSize="h-3.5 w-3.5"
         className="mt-0.5 text-xs text-gray-500 dark:text-gray-400" showProviderIcon={false} /> : node.subtitle}
       metadata={(
@@ -133,7 +132,6 @@ export function ActiveWorkSidebarItem({
           chatId={visibleChat?.config.id}
           lastInteractionAt={lastInteractionAt}
           workspace={workspace}
-          queuedBadge={visibleChat ? <SidebarQueuedMessagesBadge chat={visibleChat} /> : undefined}
           prBadge={requests?.length ? <SidebarPullRequestBadge requests={requests} /> : undefined}
         />
       )}
