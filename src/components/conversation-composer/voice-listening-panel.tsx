@@ -8,13 +8,61 @@ function formatElapsed(milliseconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+const WAVEFORM_HEIGHT = 28;
+const WAVEFORM_CENTER_Y = WAVEFORM_HEIGHT / 2;
+const WAVEFORM_BAR_STROKE = 3;
+const WAVEFORM_BAR_OFFSET = 2;
+const WAVEFORM_BAR_STEP = 6;
+
+function getWaveformBarCount(width: number): number {
+  if (width < WAVEFORM_BAR_OFFSET * 2) return 0;
+  return Math.floor((width - WAVEFORM_BAR_OFFSET * 2) / WAVEFORM_BAR_STEP) + 1;
+}
+
 function MicrophoneLevels({ stream }: { stream: MediaStream }) {
-  const path = useRef<SVGPathElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const pathRef = useRef<SVGPathElement>(null);
 
   useEffect(() => {
-    if (!window.AudioContext || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const svg = svgRef.current;
+    if (!svg || !window.AudioContext || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     let context: AudioContext | undefined;
     let frame = 0;
+    let observer: ResizeObserver | undefined;
+    const history: number[] = [];
+    let barCount = 0;
+    let maxBarCount = 0;
+
+    const renderPath = () => {
+      const target = pathRef.current;
+      if (!target) return;
+      if (barCount <= 0) {
+        target.setAttribute("d", "");
+        return;
+      }
+      const pad = Math.max(0, barCount - history.length);
+      const start = Math.max(0, history.length - barCount);
+      let d = "";
+      for (let i = 0; i < barCount; i++) {
+        const level = i < pad ? 0 : history[start + (i - pad)]!;
+        d += `M${i * WAVEFORM_BAR_STEP + WAVEFORM_BAR_OFFSET} ${WAVEFORM_CENTER_Y - level}v${2 * level}`;
+      }
+      target.setAttribute("d", d);
+    };
+
+    const syncSize = (measuredWidth: number) => {
+      const width = Number.isFinite(measuredWidth) && measuredWidth > 0 ? measuredWidth : 0;
+      const nextBarCount = getWaveformBarCount(width);
+      if (width > 0) {
+        svg.setAttribute("viewBox", `0 0 ${width} ${WAVEFORM_HEIGHT}`);
+      }
+      if (nextBarCount > maxBarCount) maxBarCount = nextBarCount;
+      if (nextBarCount !== barCount) {
+        barCount = nextBarCount;
+        renderPath();
+      }
+    };
+
     try {
       context = new AudioContext();
       const source = context.createMediaStreamSource(stream);
@@ -22,7 +70,16 @@ function MicrophoneLevels({ stream }: { stream: MediaStream }) {
       analyser.fftSize = 1024;
       source.connect(analyser);
       const samples = new Float32Array(analyser.fftSize);
-      const levels = new Array<number>(27).fill(0);
+
+      syncSize(svg.getBoundingClientRect().width);
+      if (typeof ResizeObserver !== "undefined") {
+        observer = new ResizeObserver((entries) => {
+          const width = entries[0]?.contentRect.width ?? svg.getBoundingClientRect().width;
+          syncSize(width);
+        });
+        observer.observe(svg);
+      }
+
       let last = 0;
       const draw = (time: number) => {
         frame = requestAnimationFrame(draw);
@@ -31,24 +88,36 @@ function MicrophoneLevels({ stream }: { stream: MediaStream }) {
         analyser.getFloatTimeDomainData(samples);
         let peak = 0;
         for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
-        levels.shift();
-        levels.push(Math.min(12, 1 + Math.sqrt(peak) * 13));
-        path.current?.setAttribute("d", levels.map((level, i) => `M${i * 6 + 2} ${14 - level}v${2 * level}`).join(""));
+        history.push(Math.min(12, 1 + Math.sqrt(peak) * 13));
+        const cap = Math.max(maxBarCount, 64);
+        if (history.length > cap) {
+          history.splice(0, history.length - cap);
+        }
+        renderPath();
       };
       frame = requestAnimationFrame(draw);
     } catch {
       // The recorder can run even when Web Audio metering isn't supported.
     }
     return () => {
+      observer?.disconnect();
       cancelAnimationFrame(frame);
       void context?.close();
     };
   }, [stream]);
 
   return (
-    <svg aria-hidden="true" className="max-w-full motion-reduce:hidden" width="160" height="28"
-      viewBox="0 0 160 28" stroke="var(--wapp-primary)" strokeWidth="3" strokeLinecap="round">
-      <path ref={path} />
+    <svg
+      ref={svgRef}
+      aria-hidden="true"
+      className="block w-full motion-reduce:hidden"
+      height={WAVEFORM_HEIGHT}
+      preserveAspectRatio="xMinYMid meet"
+      stroke="var(--wapp-primary)"
+      strokeWidth={WAVEFORM_BAR_STROKE}
+      strokeLinecap="round"
+    >
+      <path ref={pathRef} />
     </svg>
   );
 }

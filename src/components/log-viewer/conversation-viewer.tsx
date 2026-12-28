@@ -115,7 +115,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
 
   const isEmpty = visibleEntries.length === 0;
   const hasActiveWorkRow = hasActiveWork && hasActiveWorkEntry(visibleEntries);
-  const shouldShowWorkingIndicator = hasActiveWork && !isEmpty && !hasActiveWorkRow;
+  const shouldShowWorkingIndicator = hasActiveWork && !hasActiveWorkRow;
   const {
     containerRef,
     contentRef,
@@ -211,19 +211,15 @@ const ConversationPresentation = memo(function ConversationPresentation({
         >
           <div
             ref={contentRef}
-            className={`clanky-thread-history flex w-full flex-col ${isEmpty ? "min-h-full" : ""}`}
+            className={`clanky-thread-history flex w-full flex-col ${isEmpty && !hasActiveWork ? "min-h-full" : ""}`}
             data-testid="conversation-transcript"
           >
           {isEmpty ? (
-            <div className="flex h-32 shrink-0 items-center justify-center text-gray-500 text-xs sm:text-sm">
-              {hasActiveWork ? (
-                <ActivityIndicator className="rounded-md py-0.5 text-left text-base text-gray-400 dark:text-white/28">
-                  <span>Thinking…</span>
-                </ActivityIndicator>
-              ) : (
-                "No messages yet"
-              )}
-            </div>
+            !hasActiveWork && (
+              <div className="flex h-32 shrink-0 items-center justify-center text-gray-500 text-xs sm:text-sm">
+                No messages yet
+              </div>
+            )
           ) : transcriptHistoryActions}
           {visibleEntries.map(
             (entry, index) => {
@@ -288,9 +284,16 @@ const ConversationPresentation = memo(function ConversationPresentation({
             },
           )}
           {shouldShowWorkingIndicator && (
-            <ActivityIndicator className="mt-4 rounded-md py-0.5 text-left text-base text-gray-400 dark:text-white/28" data-testid="working-indicator">
-              <span>Thinking…</span>
-            </ActivityIndicator>
+            <div
+              className={`group ${isEmpty ? "" : "mt-2"}`.trim()}
+              data-testid="working-indicator"
+            >
+              <div className="clanky-work-disclosure" data-interactive="false">
+                <ActivityIndicator active label="Thinking">
+                  <span className="min-w-0 truncate">Thinking…</span>
+                </ActivityIndicator>
+              </div>
+            </div>
           )}
           {scrollContentFooter?.(renderMessage)}
         </div>
