@@ -52,11 +52,22 @@ test("a user keeps a published visual after its source is removed and the server
     expect(notModifiedResponse.status).toBe(304);
     const snapshotBody = await snapshotResponse.json() as {
       transcript: {
-        toolCalls: Array<{ id: string; name: string; input?: Record<string, unknown>; hasInput?: boolean }>;
+        toolCalls: Array<{
+          id: string;
+          name: string;
+          kind?: string;
+          summary?: string;
+          outputLabel?: string;
+          input?: Record<string, unknown>;
+          hasInput?: boolean;
+        }>;
       };
     };
     const renderTool = snapshotBody.transcript.toolCalls.find((tool) => tool.name.endsWith("clanky_html_render"));
     expect(renderTool).toBeTruthy();
+    expect(renderTool?.kind).toBe("clanky_html");
+    expect(renderTool?.summary).toBe("Render visual: Project comparison");
+    expect(renderTool?.outputLabel).toBe("Result");
     expect(renderTool?.hasInput).toBe(true);
     expect(renderTool?.input?.["height"]).toBeUndefined();
     const toolDetail = (await application.json<{ input?: Record<string, unknown> }>(

@@ -10,6 +10,7 @@ import {
   getMessageAttachmentKind,
   TRANSCRIPT_PAGE_SIZE,
 } from "@/shared";
+import { extractToolResolvedTargetName } from "@/shared/tool-call-presentation";
 import type {
   ChatTranscriptStorageEntry,
   TranscriptChangeSet,
@@ -103,8 +104,12 @@ async function upsertEntry(
 ): Promise<void> {
   const config = getTableConfig(resource);
   const tool = getToolPayload(entry);
+  const resolvedTargetName = tool ? extractToolResolvedTargetName(tool) : undefined;
   const payload = tool
-    ? (tool.completedAt ? { completedAt: tool.completedAt } : {})
+    ? {
+        ...(tool.completedAt ? { completedAt: tool.completedAt } : {}),
+        ...(resolvedTargetName ? { resolvedTargetName } : {}),
+      }
     : entry.payload;
   const input = tool?.input === undefined ? null : serializeJson(tool.input);
   const output = tool?.output === undefined ? null : serializeJson(tool.output);

@@ -208,10 +208,21 @@ test("ticket agents can extend or replace their tools without sharing permission
     expect(outputs.get("extend")?.names.filter(name => name.startsWith("custom_"))).toHaveLength(128);
     expect(outputs.get("extend")?.names).not.toContain("bash");
     expect(outputs.get("extend")?.names).not.toContain("clanky_list_chats");
-    const { data } = await app.json<{ transcript: { toolCalls: Array<{ name: string; completedAt?: string; hasOutput: boolean }> } }>(
+    const { data } = await app.json<{
+      transcript: {
+        toolCalls: Array<{ name: string; kind: string; summary: string; completedAt?: string; hasOutput: boolean }>;
+      };
+    }>(
       `/api/automation-runs/${run.runId}/snapshot?full=1`,
     );
     expect(data.transcript.toolCalls.some(call => call.name === "custom_quote" && call.completedAt && call.hasOutput)).toBe(true);
+    expect(data.transcript.toolCalls).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        name: "return_result",
+        kind: "automation_result",
+        summary: "Submit automation result",
+      }),
+    ]));
     await discoverAutomation(app, id, "tickets", async () => {
       await Bun.write(join(folder, "quote.ts"), `export default () => "New rate";`);
     }, item => item.source.revision !== active.source.revision);
