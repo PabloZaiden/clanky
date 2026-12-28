@@ -51,7 +51,6 @@ export function AppShell() {
   const [isOwner, setIsOwner] = useState(false);
   const [frameworkConfig, setFrameworkConfig] = useState<WebAppConfigState["config"]>(undefined);
   const [route, setRoute] = useState<WebAppRoute>(HOME_ROUTE);
-  const [activityRoute, setActivityRoute] = useState<WebAppRoute | null>(null);
   const [chatInspection, setChatInspection] = useState<ChatInspection | null>(null);
   const [liveVoiceExpanded, setLiveVoiceExpanded] = useState(true);
   const [pendingHomeLiveVoiceId, setPendingHomeLiveVoiceId] = useState<string | null>(null);
@@ -233,20 +232,12 @@ export function AppShell() {
     resources,
     handleClientAction: voiceClient.handleAction,
   });
-  const openHarnessActivity = useCallback((entityRoute: WebAppRoute): void => {
-    setChatInspection(null);
-    setActivityRoute(entityRoute);
-    navigateWithinShell(entityRoute);
-  }, [navigateWithinShell]);
-  const closeHarnessActivity = useCallback(() => setActivityRoute(null), []);
   const openChatInspection = useCallback((inspection: ChatInspection): void => {
-    setActivityRoute(null);
     setChatInspection(inspection);
     navigateWithinShell({ view: "chat", chatId: inspection.chatId });
   }, [navigateWithinShell]);
   const closeChatInspection = useCallback(() => setChatInspection(null), []);
   const handleRouteChange = useCallback((nextRoute: WebAppRoute): void => {
-    setActivityRoute((current) => current && Object.entries(current).every(([key, value]) => nextRoute[key] === value) ? current : null);
     setChatInspection((current) => nextRoute.view === "chat" && current?.chatId === nextRoute["chatId"] ? current : null);
     handleWebRouteChange(nextRoute);
   }, [handleWebRouteChange]);
@@ -306,12 +297,12 @@ export function AppShell() {
     const isReplacingCurrentChat = route.view === "chat" && Boolean(chatId) && chatId === replacingLiveVoiceChatId;
     if (route.view === "chat" && chatId) {
       if (missingRouteTarget && !isReplacingCurrentChat) notePerformanceChatOpenFailure(chatId, "error");
-      else if (chatInspection?.chatId === chatId || (activityRoute?.view === "chat" && activityRoute["chatId"] === chatId)) {
+      else if (chatInspection?.chatId === chatId) {
         notePerformanceChatOpenFailure(chatId, "aborted");
       }
     }
     if (missingRouteTarget && !isReplacingCurrentChat) navigateWithinShell(HOME_ROUTE);
-  }, [activityRoute, chatId, chatInspection, missingRouteTarget, navigateWithinShell, replacingLiveVoiceChatId, route.view]);
+  }, [chatId, chatInspection, missingRouteTarget, navigateWithinShell, replacingLiveVoiceChatId, route.view]);
 
   const automationHistory = useAutomationHistory(selectedAutomation?.config.id, automations.hasHistoryRecord);
   const { dismissModals: dismissShellModals } = dialogs;
@@ -321,7 +312,6 @@ export function AppShell() {
     if (!pendingHomeLiveVoiceId) return;
     const requestId = pendingHomeLiveVoiceId;
 
-    setActivityRoute(null);
     setChatInspection(null);
     dismissShellModals();
     dismissTrashDialogs();
@@ -404,11 +394,9 @@ export function AppShell() {
 
   const routes = useMemo(() => buildShellRoutes({
     trashActions,
-    activityRoute,
     chatInspection,
+    openChatInspection,
     closeChatInspection,
-    closeHarnessActivity,
-    openHarnessActivity,
     shellLoading,
     shellErrors,
     shellRouteResources,
@@ -452,11 +440,9 @@ export function AppShell() {
     showPrivateItems: privateItemsPreference.showPrivateItems,
   } satisfies ShellRouteCompositionContext), [
     trashActions,
-    activityRoute,
     chatInspection,
+    openChatInspection,
     closeChatInspection,
-    closeHarnessActivity,
-    openHarnessActivity,
     automations,
     automationHistory,
     chats,
@@ -546,7 +532,6 @@ export function AppShell() {
     automations: automations.automations,
     handlers: {
       navigateWithinShell,
-      openHarnessActivity,
       onError: (message) => toast.error(message),
       canUpdateWorkers: workerUpdates.enabled,
       openUpdateWorker: dialogs.openUpdateWorker,
@@ -576,7 +561,6 @@ export function AppShell() {
     automations,
     dialogs.handleQuickChat,
     navigateWithinShell,
-    openHarnessActivity,
     dialogs.openDeleteTerminalSession,
     dialogs.openRenameTerminalSession,
     dialogs.openRenameWorker,
@@ -651,9 +635,6 @@ export function AppShell() {
               key={routeToHash(header.headerOwnerRoute ?? route)}
               model={header.headerModel}
               defaultTitle={defaultTitle}
-              onInfo={route.view === "chat" && chatId && activeSelectedChat?.config.id === chatId
-                ? () => openChatInspection({ chatId, view: "info" })
-                : undefined}
             />,
             getHeaderActions: () => ({
               primary: readOnly ? [] : header.directHeaderActions,

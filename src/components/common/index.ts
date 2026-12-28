@@ -34,6 +34,7 @@ export {
   FolderTreeIcon,
   GearIcon,
   GridIcon,
+  InfoIcon,
   ListIcon,
   MeshIcon,
   MicrophoneIcon,

@@ -16,6 +16,7 @@ import {
   getChatInspectionWorkspaceId,
   type ChatInspection,
 } from "../chat-details/chat-inspection-actions";
+import { harnessActivityActions } from "./harness-actions";
 
 interface UseChatActionsOptions {
   navigate: (route: WebAppRoute) => void;
@@ -181,6 +182,10 @@ export function useChatActions({
     const status = chat.state.status;
     const hasMessages = chat.state.hasMessages ?? chat.state.messages.length > 0;
     const hasTranscript = chat.state.hasTranscript ?? (hasMessages || chat.state.toolCalls.length > 0);
+    const [chatInfoItem, ...planAndDiffItems] = chatInspectionViewActions(
+      (view) => onOpenInspection({ chatId, view }),
+      { quickInfo: true },
+    );
     return [
       {
         id: "new-chat-current-directory",
@@ -215,6 +220,7 @@ export function useChatActions({
         groupLabel: "Manage",
         onAction: () => setRenameTarget(chat),
       },
+      ...(chatInfoItem ? [chatInfoItem] : []),
       {
         id: "open-code-explorer",
         label: "Code Explorer",
@@ -225,7 +231,11 @@ export function useChatActions({
         quick: true,
         onAction: () => navigate({ view: "code-explorer", contentType: "chat", chatId }),
       },
-      ...chatInspectionViewActions((view) => onOpenInspection({ chatId, view })),
+      ...harnessActivityActions({
+        capabilities: chat.state.harness?.capabilities,
+        onOpenActivity: () => onOpenInspection({ chatId, view: "activity" }),
+      }),
+      ...planAndDiffItems,
       {
         id: "transcript",
         label: "Transcript",

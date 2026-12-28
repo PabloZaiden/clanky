@@ -29,7 +29,6 @@ export type SearchableSidebarNode = PrivateSidebarNode & {
 
 export interface ShellSidebarActionHandlers {
   navigateWithinShell: (route: WebAppRoute) => void;
-  openHarnessActivity: (route: WebAppRoute) => void;
   onError: (message: string) => void;
   canUpdateWorkers: boolean;
   openUpdateWorker: (target: UpdateWorkerTarget) => void;

@@ -27,3 +27,44 @@
   font-weight: 600;
   overflow-wrap: anywhere;
 }
+
+.clanky-chat-sheet .wapp-modal-header:has(.clanky-chat-sheet-tabs) {
+  align-items: center;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+.clanky-chat-sheet-tabs {
+  gap: 0.5rem;
+  margin-left: -0.5rem;
+  margin-bottom: -1px;
+}
+
+.clanky-chat-sheet-tabs .wapp-tab {
+  min-height: 44px;
+  padding: 0.75rem 0.5rem;
+  border-radius: 0.5rem;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.clanky-chat-sheet-tabs .wapp-tab.active {
+  font-weight: 700;
+}
+
+.clanky-chat-sheet-tabs .wapp-tab::after {
+  left: 0.5rem;
+  right: 0.5rem;
+}
+
+.clanky-chat-sheet-tabs .wapp-tab:focus-visible {
+  outline-offset: -4px;
+}
+
+@media (width >= 640px) {
+  .clanky-chat-sheet-tabs .wapp-tab {
+    padding: 0.875rem 0.5rem;
+    font-size: 1.125rem;
+  }
+}
