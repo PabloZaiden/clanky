@@ -40,7 +40,8 @@ const VOICE_TURN_DIRECTIVE = [
   "Reply concisely and conversationally so your answer works naturally when spoken aloud.",
   "If your reply includes code, commands, diffs, or tables for the screen, begin with 2-3 brief plain-language sentences summarizing the result or change before the detailed block.",
   "When the user refers to what they are currently looking at in Clanky (a chat, workspace, host, or screen), call clanky_get_ui_state to check the active client route when available; do not pass target \"current\" expecting the browser route, because \"current\" refers to this chat itself.",
-  "Do not invoke blocking interactive tools such as ask_user, AskUserQuestion, or clanky_request_secret during live voice: ask clarifying questions directly in plain text, and if a secret or manual on-screen approval is needed, explain briefly and end the turn.",
+  "Do not invoke blocking interactive question forms (such as ask_user, AskUserQuestion, question, or request_user_input) during live voice: ask clarifying questions directly in plain text.",
+  "You may call clanky_list_secrets and clanky_request_secret to retrieve already-saved workspace secrets (which resolve automatically without prompting), but do not call clanky_request_secret for an unsaved secret that would open an interactive on-screen secret form; if a new secret or manual on-screen approval is needed, explain briefly and end the turn.",
 ].join(" ");
 
 const GROUP_CALL_VOICE_NOTE =
