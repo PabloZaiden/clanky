@@ -798,6 +798,7 @@ function buildSubagentDetails(
       appendRow(rows, "Parent chat", parentChat === "current" ? "Current chat" : parentChat);
       appendRow(rows, "Workspace", getDisplayIdentifier(getStringField(input, "workspace")));
       appendRow(rows, "Host", getDisplayIdentifier(getStringField(input, "host")));
+      appendRow(rows, "Directory", getStringField(input, "directory"));
       appendRow(rows, "Adapter", getStringField(input, "adapter"));
       appendRow(rows, "Status", getStringField(input, "status"));
     }
@@ -1132,6 +1133,7 @@ function buildClankyChatDetails(
     appendRow(rows, "Workspace", workspace === "current" ? "Current workspace" : workspace);
     const host = getDisplayIdentifier(getStringField(input, "host"));
     appendRow(rows, "Host", host === "current" ? "Current host" : host);
+    appendRow(rows, "Directory", getStringField(input, "directory"));
     appendRow(rows, "Status", getStringField(input, "status"));
     appendRow(rows, "Range", getStringField(input, "range"));
     appendRow(rows, "Limit", formatScalarValue(input["limit"]));
@@ -1285,6 +1287,23 @@ function buildClankyOperationDetails(
     appendRow(rows, "Domain", getStringField(input, "domain"));
     appendRow(rows, "Method", getStringField(input, "method"));
     appendRow(rows, "Section", getStringField(input, "section"));
+    const bodyFile = isRecord(input["bodyFile"]) ? input["bodyFile"] : undefined;
+    if (bodyFile) {
+      appendRow(rows, "Body file", getStringField(bodyFile, "path"));
+      appendRow(rows, "Body content type", getStringField(bodyFile, "contentType"));
+    }
+    const headersFile = isRecord(input["headersFile"]) ? input["headersFile"] : undefined;
+    if (headersFile) {
+      appendRow(rows, "Headers file", getStringField(headersFile, "path"));
+    }
+    const responseFile = isRecord(input["responseFile"]) ? input["responseFile"] : undefined;
+    if (responseFile) {
+      appendRow(rows, "Response file", getStringField(responseFile, "path"));
+      const overwrite = getBooleanField(responseFile, "overwrite");
+      if (overwrite !== undefined) {
+        appendRow(rows, "Overwrite response", overwrite ? "Yes" : "No");
+      }
+    }
   }
 
   const inputBlocks: ToolDetailBlock[] = [];

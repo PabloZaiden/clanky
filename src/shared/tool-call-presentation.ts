@@ -353,6 +353,11 @@ export function parseToolOutputRecord(output: unknown, depth = 0): Record<string
   if (!isRecord(output)) {
     return undefined;
   }
+  // Application receipts carry an explicit boolean `ok` alongside fields like
+  // `content` or `result`; preserve the receipt instead of unwrapping a chunk.
+  if (typeof output["ok"] === "boolean") {
+    return output;
+  }
   if (typeof output["content"] === "string" || Array.isArray(output["content"])) {
     const nested = parseToolOutputRecord(output["content"], depth + 1);
     if (nested) {
@@ -367,7 +372,6 @@ export function parseToolOutputRecord(output: unknown, depth = 0): Record<string
   }
   if (
     isRecord(output["result"])
-    && output["ok"] === undefined
     && output["target"] === undefined
     && output["data"] === undefined
   ) {
