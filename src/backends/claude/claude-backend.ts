@@ -41,6 +41,16 @@ import { NativeSessionHistory } from "../native-session-history";
 import { NativeSubagentHistory, type NativeHistoryCollector } from "../native-subagent-history";
 import { ClankyControlToolService } from "../clanky-control-tools";
 import { listSecretsToolDefinition, SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
+import type { AutomationProviderTools } from "@/contracts/schemas/automation";
+import { permitsTool } from "@/shared/automation-workflow";
+import {
+  allowedNativeToolNames,
+  deniedNativeToolNames,
+  permitsSecretTool,
+  requiredPolicyTools,
+  selectWorkspaceMcpServers,
+  validateWorkspaceMcpReferences,
+} from "../provider-tool-policy";
 import { ClaudeRuntime, type ClaudeProcess } from "./runtime";
 import { ClaudeEventTranslator } from "./event-translator";
 import {
@@ -411,10 +421,22 @@ export class ClaudeBackend implements Backend {
       this.nativeTools(binding, current),
       binding.controlTools ? harnessSkills() : undefined,
     ]);
+    const scoped = mcp?.scoped;
+    const selectedMcp = selectWorkspaceMcpServers(this.mcpServers, scoped);
+    const knownServerKeys = [...this.mcpServers.map((endpoint) => endpoint.serverKey)]
+      .sort((a, b) => b.length - a.length);
+    const disallowedTools = this.buildDisallowedTools(binding, scoped, selectedMcp);
+    const disallowedSet = new Set(disallowedTools);
+    const registeredNames = mcp?.registeredNames ?? new Set<string>();
+    const permitsClaudeTool = (toolName: string) =>
+      !scoped || isClaudeToolPermitted(toolName, scoped, registeredNames, knownServerKeys, binding.questionPolicy);
     const guard: HookCallback = async (input, _toolUseId, { signal }) => {
       if (input.hook_event_name !== "PreToolUse") return {};
       if (input.session_id !== binding.nativeId) {
         return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "The native tool belongs to another conversation." } };
+      }
+      if (!permitsClaudeTool(input.tool_name)) {
+        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "Tool outside this automation step's policy." } };
       }
       if (input.tool_name === "AskUserQuestion") {
         if (binding.questionPolicy !== "interactive" || !current().active) {
@@ -427,8 +449,8 @@ export class ClaudeBackend implements Backend {
       if (!input.tool_name.startsWith("mcp__clanky__")) return {};
       const active = conversation?.active;
       const toolName = input.tool_name.slice("mcp__clanky__".length);
-      const isSecretTool = binding.secretFiles === 1
-        && (toolName === secretToolDefinition.name || toolName === listSecretsToolDefinition.name);
+      const isSecretTool = (toolName === secretToolDefinition.name && mcp?.allowRequestSecret === true)
+        || (toolName === listSecretsToolDefinition.name && mcp?.allowListSecrets === true);
       if (!conversation || !active || active.abort.signal.aborted || input.mcp_server?.source !== "sdk") {
         return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "Clanky tools require an active owned root turn." } };
       }
@@ -475,7 +497,14 @@ export class ClaudeBackend implements Backend {
       },
       ...(model ? { model } : {}),
       ...(resume ? { resume: binding.nativeId } : { sessionId: binding.nativeId }),
+      ...(scoped?.policy.allow ? {
+        tools: allowedNativeToolNames(scoped.policy),
+        strictMcpConfig: true,
+      } : {}),
       canUseTool: async (name, input, invocation): Promise<PermissionResult> => {
+        if (!permitsClaudeTool(name)) {
+          return { behavior: "deny", message: "Tool outside this automation step's policy." };
+        }
         if (name === "AskUserQuestion") {
           if (isRecord(input["answers"])) return { behavior: "allow", updatedInput: input };
           if (binding.questionPolicy !== "interactive") return { behavior: "deny", message: "Human input is unavailable in unattended executions." };
@@ -484,11 +513,11 @@ export class ClaudeBackend implements Backend {
         }
         return { behavior: "allow", updatedInput: input };
       },
-      disallowedTools: binding.questionPolicy === "interactive" ? [] : ["AskUserQuestion"],
-      ...(mcp || this.mcpServers.length > 0 ? {
+      disallowedTools,
+      ...(mcp?.server || selectedMcp.length > 0 ? {
         mcpServers: {
           ...Object.fromEntries(
-            this.mcpServers.map((endpoint) => {
+            selectedMcp.map(({ endpoint }) => {
               if (endpoint.transport === "stdio") {
                 const launched = resolveStdioCommandWithCwd(endpoint.command, endpoint.args, endpoint.cwd);
                 return [
@@ -507,11 +536,11 @@ export class ClaudeBackend implements Backend {
               ];
             }),
           ),
-          ...(mcp ? { clanky: mcp.server } : {}),
+          ...(mcp?.server ? { clanky: mcp.server } : {}),
         },
       } : {}),
       hooks: {
-        PreToolUse: [{ matcher: "^(mcp__clanky__.*|AskUserQuestion)$", hooks: [guard], onFailure: "block" }],
+        PreToolUse: [{ matcher: scoped ? ".*" : "^(mcp__clanky__.*|AskUserQuestion)$", hooks: [guard], onFailure: "block" }],
         SubagentStart: [{ hooks: [subagentLifecycle] }],
         SubagentStop: [{ hooks: [subagentLifecycle] }],
       },
@@ -552,9 +581,15 @@ export class ClaudeBackend implements Backend {
         this.beginTurn(attached, undefined);
       }
       this.models = await native.query.supportedModels();
-      if (mcp) {
-        const status = (await native.query.mcpServerStatus()).find((server) => server.name === "clanky");
-        if (status?.status !== "connected") throw new HarnessError("harness_runtime_unavailable", "Claude's owned Clanky tools are not ready.");
+      if (mcp?.server || scoped) {
+        const statuses = await native.query.mcpServerStatus();
+        if (mcp?.server) {
+          const status = statuses.find((server) => server.name === "clanky");
+          if (status?.status !== "connected") throw new HarnessError("harness_runtime_unavailable", "Claude's owned Clanky tools are not ready.");
+        }
+        if (scoped) {
+          verifyClaudeMcpPolicy(statuses, scoped, selectedMcp, disallowedSet);
+        }
       }
       attached.info.configOptions = this.configOptions(attached);
       return attached.info;
@@ -611,46 +646,91 @@ export class ClaudeBackend implements Backend {
     }
   }
 
+  private buildDisallowedTools(
+    binding: HarnessConversationBinding,
+    scoped: AutomationProviderTools | undefined,
+    selectedMcp: ReturnType<typeof selectWorkspaceMcpServers>,
+  ): string[] {
+    const disallowed = new Set<string>(binding.questionPolicy === "interactive" ? [] : ["AskUserQuestion"]);
+    if (!scoped) return [...disallowed];
+    if (!scoped.policy.allow) {
+      for (const name of deniedNativeToolNames(scoped.policy)) disallowed.add(name);
+      for (const id of scoped.policy.deny ?? []) {
+        if (!id.startsWith("mcp:")) continue;
+        const [, serverKey, toolName] = id.split(":");
+        if (serverKey && toolName) disallowed.add(`mcp__${serverKey}__${toolName}`);
+      }
+    }
+    for (const { endpoint, tools } of selectedMcp) {
+      if (tools === "*") continue;
+      const allowed = new Set(tools);
+      const verified = scoped.mcp.find((server) => server.serverId === endpoint.serverId);
+      for (const toolName of verified?.tools ?? []) {
+        if (!allowed.has(toolName)) disallowed.add(`mcp__${endpoint.serverKey}__${toolName}`);
+      }
+    }
+    return [...disallowed];
+  }
+
   private async nativeTools(binding: HarnessConversationBinding, current: () => Conversation) {
-    const definitions = binding.controlTools ? await this.getControlTools().listTools({ chatId: binding.controlChatId }) : [];
-    const secret = binding.secretFiles === 1;
-    if (!definitions.length && !secret) return undefined;
+    const inventory = binding.controlTools
+      ? await this.getControlTools().inventory({ chatId: binding.controlChatId })
+      : undefined;
+    const scoped = inventory?.providerTools;
+    if (scoped) {
+      validateWorkspaceMcpReferences(scoped, this.mcpServers);
+      if (
+        binding.questionPolicy !== "interactive"
+        && requiredPolicyTools(scoped.policy, "native:").includes("native:AskUserQuestion")
+      ) {
+        throw new HarnessError("harness_unsupported_feature", "Unavailable Claude tool: native:AskUserQuestion");
+      }
+    }
+    const definitions = inventory?.tools ?? [];
+    const allowRequestSecret = permitsSecretTool(binding.secretFiles === 1, secretToolDefinition.name, scoped);
+    const allowListSecrets = permitsSecretTool(binding.secretFiles === 1, listSecretsToolDefinition.name, scoped);
     const tools = [
       ...definitions,
-      ...(secret ? [
-        { ...secretToolDefinition, inputSchema: z.toJSONSchema(RequestSecretSchema) },
-        { ...listSecretsToolDefinition, inputSchema: z.toJSONSchema(ListSecretsSchema) },
-      ] : []),
+      ...(allowRequestSecret ? [{ ...secretToolDefinition, inputSchema: z.toJSONSchema(RequestSecretSchema) }] : []),
+      ...(allowListSecrets ? [{ ...listSecretsToolDefinition, inputSchema: z.toJSONSchema(ListSecretsSchema) }] : []),
     ];
-    const server = createSdkMcpServer({ name: "clanky", version: "1.0.0" });
-    server.instance.server.registerCapabilities({ tools: {} });
-    server.instance.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
-    server.instance.server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-      if (!tools.some((tool) => tool.name === request.params.name)) {
-        throw new HarnessError("harness_session_not_owned", "The Clanky tool is not enabled for this conversation.");
-      }
-      const conversation = current();
-      const active = conversation.active;
-      if (!active || active.abort.signal.aborted || conversation.closing) throw new HarnessError("harness_session_not_owned", "Clanky tool calls require an active owned turn.");
-      let value: unknown;
-      if (request.params.name === secretToolDefinition.name && secret) {
-        const interactivePromptAllowed = this.consumeSecretPromptPermission(
-          conversation,
-          String(extra.requestId),
-          request.params.arguments,
-        );
-        value = await this.secrets.request(binding, request.params.arguments, active.abort.signal, {
-          interactivePromptAllowed,
-        });
-      } else if (request.params.name === listSecretsToolDefinition.name && secret) {
-        value = await this.secrets.listNames(binding, request.params.arguments, active.abort.signal);
-      } else {
-        value = await this.getControlTools().invoke(request.params.name, request.params.arguments, active.context, active.abort.signal);
-      }
-      return { content: controlResultContent(value), isError: isRecord(value) && value["ok"] === false };
-    });
+    if (!tools.length && !scoped) return undefined;
+    let server: ReturnType<typeof createSdkMcpServer> | undefined;
+    if (tools.length) {
+      server = createSdkMcpServer({ name: "clanky", version: "1.0.0" });
+      server.instance.server.registerCapabilities({ tools: {} });
+      server.instance.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
+      server.instance.server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+        if (!tools.some((tool) => tool.name === request.params.name)) {
+          throw new HarnessError("harness_session_not_owned", "The Clanky tool is not enabled for this conversation.");
+        }
+        const conversation = current();
+        const active = conversation.active;
+        if (!active || active.abort.signal.aborted || conversation.closing) throw new HarnessError("harness_session_not_owned", "Clanky tool calls require an active owned turn.");
+        let value: unknown;
+        if (request.params.name === secretToolDefinition.name && allowRequestSecret) {
+          const interactivePromptAllowed = this.consumeSecretPromptPermission(
+            conversation,
+            String(extra.requestId),
+            request.params.arguments,
+          );
+          value = await this.secrets.request(binding, request.params.arguments, active.abort.signal, {
+            interactivePromptAllowed,
+          });
+        } else if (request.params.name === listSecretsToolDefinition.name && allowListSecrets) {
+          value = await this.secrets.listNames(binding, request.params.arguments, active.abort.signal);
+        } else {
+          value = await this.getControlTools().invoke(request.params.name, request.params.arguments, active.context, active.abort.signal);
+        }
+        return { content: controlResultContent(value), isError: isRecord(value) && value["ok"] === false };
+      });
+    }
     return {
       server,
+      scoped,
+      allowRequestSecret,
+      allowListSecrets,
+      registeredNames: new Set(tools.map((tool) => tool.name)),
       htmlArtifacts: definitions.some((tool) => tool.name === "clanky_html_render"),
       operationTools: definitions.some((tool) => tool.name === "clanky_list_operations"),
     };
@@ -1027,3 +1107,80 @@ export class ClaudeBackend implements Backend {
     return pending;
   }
 }
+
+function isClaudeToolPermitted(
+  toolName: string,
+  scoped: AutomationProviderTools,
+  registeredNames: ReadonlySet<string>,
+  knownServerKeys: readonly string[],
+  questionPolicy: HarnessConversationBinding["questionPolicy"],
+): boolean {
+  if (toolName.startsWith("mcp__clanky__")) {
+    return registeredNames.has(toolName.slice("mcp__clanky__".length));
+  }
+  if (toolName.startsWith("mcp__")) {
+    for (const serverKey of knownServerKeys) {
+      const prefix = `mcp__${serverKey}__`;
+      if (toolName.startsWith(prefix)) {
+        return permitsTool(scoped.policy, `mcp:${serverKey}:${toolName.slice(prefix.length)}`);
+      }
+    }
+    if (scoped.policy.allow) return false;
+    const rest = toolName.slice("mcp__".length);
+    const separator = rest.indexOf("__");
+    if (separator <= 0) return false;
+    return permitsTool(scoped.policy, `mcp:${rest.slice(0, separator)}:${rest.slice(separator + 2)}`);
+  }
+  if (toolName === "AskUserQuestion" && questionPolicy !== "interactive") return false;
+  return permitsTool(scoped.policy, `native:${toolName}`);
+}
+
+function verifyClaudeMcpPolicy(
+  statuses: ReadonlyArray<{ name: string; status: string; tools?: ReadonlyArray<{ name: string }> }>,
+  scoped: AutomationProviderTools,
+  selectedMcp: ReadonlyArray<{ endpoint: HarnessMcpProxyEndpoint; tools: "*" | string[] }>,
+  disallowedSet: ReadonlySet<string>,
+): void {
+  const allowedServerKeys = new Set(selectedMcp.map((entry) => entry.endpoint.serverKey));
+  if (scoped.policy.allow) {
+    for (const server of statuses) {
+      if (server.name !== "clanky" && server.status === "connected" && !allowedServerKeys.has(server.name)) {
+        throw new HarnessError(
+          "harness_unsupported_feature",
+          `Claude still offers external MCP server ${server.name} despite the automation tool policy.`,
+        );
+      }
+    }
+  }
+  const requiredMcp = requiredPolicyTools(scoped.policy, "mcp:");
+  const offeredMcp = new Set<string>();
+  for (const { endpoint } of selectedMcp) {
+    const status = statuses.find((server) => server.name === endpoint.serverKey);
+    const needsServer = requiredMcp.some((id) => id.startsWith(`mcp:${endpoint.serverKey}:`));
+    if (needsServer && status?.status !== "connected") {
+      throw new HarnessError(
+        "harness_unsupported_feature",
+        `Claude did not connect workspace MCP server ${endpoint.serverKey}.`,
+      );
+    }
+    if (status?.status === "connected" && Array.isArray(status.tools)) {
+      for (const tool of status.tools) {
+        const id = `mcp:${endpoint.serverKey}:${tool.name}`;
+        if (permitsTool(scoped.policy, id)) {
+          offeredMcp.add(id);
+        } else if (!disallowedSet.has(`mcp__${endpoint.serverKey}__${tool.name}`)) {
+          throw new HarnessError(
+            "harness_unsupported_feature",
+            `Claude still offers ${id} despite the automation tool policy.`,
+          );
+        }
+      }
+    }
+  }
+  for (const id of requiredMcp) {
+    if (!offeredMcp.has(id)) {
+      throw new HarnessError("harness_unsupported_feature", `Claude did not offer ${id}.`);
+    }
+  }
+}
+

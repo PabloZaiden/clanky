@@ -31,6 +31,7 @@ export interface PersistedTurn {
 
 export interface PersistedThread {
   backgroundTerminals?: PersistedBackgroundTerminal[];
+  config?: Record<string, unknown>;
   createdAt: number;
   cwd: string;
   developerInstructions?: string;
@@ -136,6 +137,7 @@ function parseThread(value: unknown): PersistedThread {
     status,
     dynamicTools: Array.isArray(value["dynamicTools"]) ? value["dynamicTools"] : [],
     turns: Array.isArray(value["turns"]) ? value["turns"].map(parseTurn) : [],
+    config: isRecord(value["config"]) ? value["config"] : undefined,
     backgroundTerminals: backgroundTerminals?.length ? backgroundTerminals : undefined,
     parentThreadId: typeof value["parentThreadId"] === "string" ? value["parentThreadId"] : undefined,
   };
@@ -211,6 +213,7 @@ export class CodexFixtureStore {
       createdAt: now,
       updatedAt: now,
       status: "idle",
+      config: isRecord(params["config"]) ? params["config"] : undefined,
       dynamicTools: Array.isArray(params["dynamicTools"]) ? params["dynamicTools"] : [],
       turns: [],
       parentThreadId: typeof params["parentThreadId"] === "string" ? params["parentThreadId"] : undefined,
@@ -223,6 +226,7 @@ export class CodexFixtureStore {
   resumeThread(params: Record<string, unknown>): PersistedThread {
     const thread = this.getThread(params);
     if (thread.status === "active") thread.status = "idle";
+    if (isRecord(params["config"])) thread.config = params["config"];
     thread.developerInstructions = typeof params["developerInstructions"] === "string"
       ? params["developerInstructions"]
       : undefined;

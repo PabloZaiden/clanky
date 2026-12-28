@@ -3,10 +3,18 @@ import { mkdir, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { E2EApplication } from "./support/application";
 import { discoverAutomation, runAutomation } from "./support/automations";
+import {
+  installExternalCodexProvider,
+  installExternalNativeClaudeProvider,
+  installExternalNativeOpenCodeProvider,
+} from "./support/provider";
 
-async function openWorkspace(app: E2EApplication) {
-  await app.start();
-  const directory = join(app.runDirectory, "museum");
+async function openWorkspace(
+  app: E2EApplication,
+  options?: { adapter: "copilot" | "claude" | "opencode2" | "codex"; provider: "copilot" | "claude" | "opencode" | "codex"; name?: string; folder?: string; started?: boolean },
+) {
+  if (!options?.started) await app.start();
+  const directory = join(app.runDirectory, options?.folder ?? "museum");
   const root = join(directory, ".clanky", "automations");
   await mkdir(root, { recursive: true });
   const hosts = (await app.json<Array<{ ref: { kind: string } }>>("/api/execution-hosts")).data;
@@ -14,8 +22,8 @@ async function openWorkspace(app: E2EApplication) {
   if (!executionHost) throw new Error("Local execution host unavailable");
   const { data: { id } } = await app.json<{ id: string }>("/api/workspaces", {
     method: "POST", body: JSON.stringify({
-      name: "Museum", directory, workspaceType: "directory", executionHost,
-      serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
+      name: options?.name ?? "Museum", directory, workspaceType: "directory", executionHost,
+      serverSettings: { agent: { adapter: options?.adapter ?? "copilot", provider: options?.provider ?? "copilot" } },
     }),
   }, 201);
   return { id, root, directory };
@@ -177,6 +185,89 @@ test("ticket agents can extend or replace their tools without sharing permission
       method: "POST", body: JSON.stringify({ restart: { runId: run.runId, step: "bad" } }),
     });
     expect(plan.data.changed.sort()).toEqual(["extend", "large", "only"]);
+  } finally {
+    await app.cleanup();
+  }
+});
+
+test("automation tool policies are enforced consistently across Claude, OpenCode 2, and Codex", async () => {
+  const app = await E2EApplication.create();
+  try {
+    await Promise.all([
+      installExternalNativeClaudeProvider(app.providerBinDirectory),
+      installExternalNativeOpenCodeProvider(app.providerBinDirectory),
+      installExternalCodexProvider(app.providerBinDirectory),
+    ]);
+    await app.start();
+    const cases = [
+      { adapter: "claude" as const, provider: "claude" as const, shellTool: "Bash", readTool: "Read", probeTool: "Bash" },
+      { adapter: "opencode2" as const, provider: "opencode" as const, shellTool: "bash", readTool: "read", probeTool: undefined },
+      { adapter: "codex" as const, provider: "codex" as const, shellTool: "exec_command", readTool: "view_image", probeTool: "apply_patch" },
+    ];
+    await Promise.all(cases.map(async ({ adapter, provider, shellTool, readTool, probeTool }) => {
+      const { id, root } = await openWorkspace(app, {
+        adapter, provider, name: `Policy ${adapter}`, folder: `policy-${adapter}`, started: true,
+      });
+      const model = await workspaceModel(app, id);
+      const output = {
+        type: "object", required: ["names", "value"],
+        properties: { names: { type: "array", items: { type: "string" } }, value: { type: "string" } },
+      };
+      const folder = join(root, "policy");
+      const active = await discoverAutomation(app, id, "policy", async () => {
+        await mkdir(folder);
+        await Bun.write(join(folder, "quote.ts"), `export default function quote(ctx, { tickets }) {
+          return ctx.stepKey + ": " + tickets * 12;
+        }`);
+        await Bun.write(join(folder, "automation.json"), JSON.stringify({
+          id: "policy", name: "Policy", model,
+          customTools: {
+            quote: {
+              module: "./quote.ts", description: "Ticket price", output: { type: "string" },
+              input: { type: "object", required: ["tickets"], properties: { tickets: { type: "integer" } } },
+            },
+          },
+          steps: [
+            {
+              id: "extend", output, prompt: "Report tools [tool-inventory]",
+              tools: { add: ["custom:quote"], deny: [`native:${shellTool}`, "clanky:clanky_list_chats"] },
+            },
+            {
+              id: "only", output, prompt: "Report tools [tool-inventory]",
+              tools: { allow: ["custom:quote", `native:${readTool}`, "clanky:clanky_list_chats"], deny: [`native:${readTool}`] },
+            },
+            {
+              id: "closed", output,
+              prompt: probeTool ? `Report tools [tool-inventory] [probe-native:${probeTool}]` : "Report tools [tool-inventory]",
+              tools: { allow: [] },
+            },
+            { id: "default", output, prompt: "Report tools [tool-inventory]" },
+          ],
+        }));
+      });
+      const run = await runAutomation(app, `/api/automations/${active.id}/run`);
+      const outputs = new Map(run.steps.map(step => [step.key, step.output as { names: string[]; value: string }]));
+      expect(outputs.get("only"), adapter).toEqual({ names: ["clanky_list_chats", "custom_quote", "return_result"], value: "only: 36" });
+      expect(outputs.get("closed"), adapter).toEqual({ names: ["return_result"], value: probeTool ? "denied" : "none" });
+      expect(outputs.get("default")?.names, adapter).not.toContain("custom_quote");
+      expect(outputs.get("default")?.names, adapter).toContain(shellTool);
+      expect(outputs.get("extend")?.value, adapter).toBe("extend: 36");
+      expect(outputs.get("extend")?.names, adapter).toContain(readTool);
+      expect(outputs.get("extend")?.names, adapter).toContain("clanky_list_workspaces");
+      expect(outputs.get("extend")?.names, adapter).not.toContain(shellTool);
+      expect(outputs.get("extend")?.names, adapter).not.toContain("clanky_list_chats");
+
+      const unverifiedMcp = await discoverAutomation(app, id, "unverified-mcp", async () => {
+        const badFolder = join(root, "unverified-mcp");
+        await mkdir(badFolder);
+        await Bun.write(join(badFolder, "automation.json"), JSON.stringify({
+          id: "unverified-mcp", name: "Unverified MCP", model, prompt: "Check MCP",
+          tools: { allow: ["mcp:missing:tool"] },
+        }));
+      });
+      const failed = await runAutomation(app, `/api/automations/${unverifiedMcp.id}/run`, {}, "failed");
+      expect(failed.steps[0]?.error, adapter).toContain("Verify the workspace MCP server");
+    }));
   } finally {
     await app.cleanup();
   }

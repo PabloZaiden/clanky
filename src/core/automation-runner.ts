@@ -146,10 +146,6 @@ class Execution {
     const policy = step.tools;
     let providerTools: AutomationProviderTools | undefined;
     if (policy && needsProviderFilters(policy)) {
-      const { agent } = await backendManager.getWorkspaceSettings(workspaceId);
-      if (agent.adapter !== "copilot") {
-        throw new Error(`${agent.adapter} cannot enforce this step's tool policy. Use Copilot or narrow the policy to custom and Clanky control tools.`);
-      }
       const servers = referencedTools(policy).some(id => id.startsWith("mcp:"))
         ? await workspaceMcpService.listServers(workspaceId) : [];
       providerTools = { policy, mcp: servers.filter(server => server.enabled).map(server => ({

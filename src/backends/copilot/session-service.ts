@@ -27,6 +27,7 @@ import { buildAgentInstructions } from "@/shared/agent-instructions";
 import { harnessSkills } from "../../core/harness-skills";
 import { controlResultContent, readControlImageResult } from "@/shared/control-tool-result";
 import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
+import { permitsSecretTool, selectWorkspaceMcpServers, validateWorkspaceMcpReferences } from "../provider-tool-policy";
 
 const log = createLogger("backend:copilot:sessions");
 
@@ -76,16 +77,7 @@ export class CopilotSessionService {
   }
 
   private buildMcpOptions(scoped?: AutomationProviderTools) {
-    const servers = this.mcpServers.flatMap(endpoint => {
-      const prefix = `mcp:${endpoint.serverKey}:`;
-      const policy = scoped?.policy;
-      if (!policy || !policy.allow && !policy.deny?.some(id => id.startsWith(prefix))) {
-        return [{ endpoint, tools: ["*"] }];
-      }
-      const verified = scoped.mcp.find(server => server.serverId === endpoint.serverId);
-      const tools = verified?.tools.filter(name => name !== "*" && permitsTool(policy, prefix + name));
-      return tools?.length ? [{ endpoint, tools }] : [];
-    });
+    const servers = selectWorkspaceMcpServers(this.mcpServers, scoped);
     if (!servers.length) return undefined;
     return {
       servers: Object.fromEntries(
@@ -98,13 +90,13 @@ export class CopilotSessionService {
                 args: [...endpoint.args],
                 ...(endpoint.env && Object.keys(endpoint.env).length > 0 ? { env: endpoint.env } : {}),
                 ...(endpoint.cwd ? { workingDirectory: endpoint.cwd } : {}),
-                tools,
+                tools: tools === "*" ? ["*"] : tools,
               }
             : {
                 type: "http" as const,
                 url: endpoint.url,
                 headers: endpoint.headers,
-                tools,
+                tools: tools === "*" ? ["*"] : tools,
               },
         ]),
       ),
@@ -112,7 +104,8 @@ export class CopilotSessionService {
   }
 
   private async toolFilters(scoped: AutomationProviderTools, definitions: Tool[], model?: string) {
-    const { policy, mcp } = scoped;
+    const { policy } = scoped;
+    validateWorkspaceMcpReferences(scoped, this.mcpServers);
     const allowed = policy.allow && new ToolSet();
     const excluded = new ToolSet().addBuiltIn("ask_user");
     for (const tool of definitions) allowed?.addCustom(tool.name);
@@ -121,19 +114,15 @@ export class CopilotSessionService {
       ? (await this.runtime.client.rpc.tools.list({ model })).tools : [];
     let includeMcp = false;
     for (const id of ids) {
-      const [source, name, tool] = id.split(":");
+      const [source, name] = id.split(":");
       const include = permitsTool(policy, id);
       if (source === "native") {
         if (!native.some(entry => entry.name === name) || name === "ask_user" && include) {
           throw new HarnessError("harness_unsupported_feature", `Unavailable Copilot tool: ${id}`);
         }
         (include ? allowed : excluded)?.addBuiltIn(name!);
-      } else if (source === "mcp") {
-        const matches = this.mcpServers.filter(endpoint => endpoint.serverKey === name);
-        if (matches.length !== 1 || !mcp.find(server => server.serverId === matches[0]!.serverId)?.tools.includes(tool!)) {
-          throw new HarnessError("harness_unsupported_feature", `Verify the workspace MCP server before using ${id}.`);
-        }
-        if (include) includeMcp = true;
+      } else if (source === "mcp" && include) {
+        includeMcp = true;
       }
     }
     // Server configs select exact raw names. Copilot's wire names can differ
@@ -523,7 +512,7 @@ export class CopilotSessionService {
     const tools = binding.controlTools ? this.nativeControlTools(definitions, binding.controlChatId) : [];
     if (binding.secretFiles !== 1) return tools;
     for (const definition of [secretToolDefinition, listSecretsToolDefinition]) {
-      if (scoped && !permitsTool(scoped.policy, `clanky:${definition.name}`)) continue;
+      if (!permitsSecretTool(true, definition.name, scoped)) continue;
       const request = definition === secretToolDefinition;
       tools.push({
         name: definition.name,

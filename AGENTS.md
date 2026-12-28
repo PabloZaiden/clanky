@@ -32,8 +32,11 @@ you found, what remains and what to do next.
   no incident is required. Skip claims that depend on unsupported inputs,
   deliberately broken setups or authority already granted by the trust model.
 - **Implementation:** Use typed signals or authoritative state, never message
-  text, to decide behavior. Add compatibility only with explicit approval or
-  an established policy such as [Mesh protocol evolution](docs/mesh-worker.md#protocol-evolution).
+  text, to decide behavior. Implement harness and provider features consistently
+  across all supported providers (`copilot`, `claude`, `opencode2`, `codex`);
+  never ship a single-provider feature unless explicitly requested. Add
+  compatibility only with explicit approval or an established policy such as
+  [Mesh protocol evolution](docs/mesh-worker.md#protocol-evolution).
   For persistence, follow [shared SQL](docs/development/architecture.md#shared-sql).
 - **Development hosts:** Use explicitly assigned or mentioned hosts for
   everyday work, including investigations, builds, tests and native UI checks.

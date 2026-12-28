@@ -17,6 +17,15 @@ import type { ControlToolConnection } from "../../core/control-tool-transport";
 import { listSecretsToolDefinition, SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
 import { LIST_SECRETS_TOOL_NAME, SECRET_TOOL_NAME } from "@/shared/harness-secrets";
 import { resolveStdioCommandWithCwd, type HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
+import type { AutomationProviderTools } from "@/contracts/schemas/automation";
+import {
+  allowedNativeToolNames,
+  deniedNativeToolNames,
+  permitsSecretTool,
+  requiredPolicyTools,
+  selectWorkspaceMcpServers,
+  validateWorkspaceMcpReferences,
+} from "../provider-tool-policy";
 
 const log = createLogger("opencode2-control-tools");
 const SessionInputSchema = z.object({ sessionId: z.string().min(1).max(500) }).strict();
@@ -32,12 +41,78 @@ const ConfigSchema = z.object({
   ])).optional(),
 }).passthrough();
 
+interface OpenCodeToolFilter {
+  mode: "allow" | "deny";
+  nativeNames: string[];
+  mcpWireNames: string[];
+  requiredNative: string[];
+  requiredMcp: Array<{ id: string; candidates: string[] }>;
+  denyQuestion: boolean;
+}
+
 interface ControlConversation {
   binding: HarnessConversationBinding;
   definitions: readonly ClankyControlToolDefinition[];
+  childDefinitions: readonly ClankyControlToolDefinition[];
+  filter?: OpenCodeToolFilter;
   active?: { context?: ClankyControlContext; abort: AbortController };
   interrupting: boolean;
   generation: number;
+}
+
+function mcpWireCandidates(serverKey: string, toolName: string): string[] {
+  const raw = `${serverKey}_${toolName}`;
+  const sanitized = raw.replace(/[^a-zA-Z0-9_-]/g, "_") || "_";
+  return sanitized === raw ? [raw] : [raw, sanitized];
+}
+
+function buildOpenCodeToolFilter(
+  binding: HarnessConversationBinding,
+  scoped: AutomationProviderTools,
+  mcpServers: readonly HarnessMcpProxyEndpoint[],
+): OpenCodeToolFilter {
+  const { policy } = scoped;
+  const denyQuestion = binding.questionPolicy !== "interactive";
+  const requiredNative = requiredPolicyTools(policy, "native:").map((id) => id.slice("native:".length));
+  const requiredMcp = requiredPolicyTools(policy, "mcp:").map((id) => {
+    const [, serverKey, toolName] = id.split(":");
+    return { id, candidates: mcpWireCandidates(serverKey!, toolName!) };
+  });
+  if (policy.allow) {
+    const nativeNames = allowedNativeToolNames(policy).filter((name) => !denyQuestion || name !== "question");
+    const mcpWireNames = new Set<string>();
+    for (const { endpoint, tools } of selectWorkspaceMcpServers(mcpServers, scoped)) {
+      const names = tools === "*"
+        ? (scoped.mcp.find((server) => server.serverId === endpoint.serverId)?.tools ?? [])
+        : tools;
+      for (const toolName of names) {
+        for (const candidate of mcpWireCandidates(endpoint.serverKey, toolName)) mcpWireNames.add(candidate);
+      }
+    }
+    return {
+      mode: "allow",
+      nativeNames,
+      mcpWireNames: [...mcpWireNames],
+      requiredNative,
+      requiredMcp,
+      denyQuestion,
+    };
+  }
+  const mcpWireNames = new Set<string>();
+  for (const id of policy.deny ?? []) {
+    if (!id.startsWith("mcp:")) continue;
+    const [, serverKey, toolName] = id.split(":");
+    if (!serverKey || !toolName) continue;
+    for (const candidate of mcpWireCandidates(serverKey, toolName)) mcpWireNames.add(candidate);
+  }
+  return {
+    mode: "deny",
+    nativeNames: deniedNativeToolNames(policy),
+    mcpWireNames: [...mcpWireNames],
+    requiredNative,
+    requiredMcp,
+    denyQuestion,
+  };
 }
 
 export class OpenCodeControlTools {
@@ -59,7 +134,7 @@ export class OpenCodeControlTools {
 
   async open(environment: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<NodeJS.ProcessEnv> {
     const [definitions, skills] = await Promise.all([
-      this.control ? this.getToolService().listTools({ signal }) : [],
+      this.control ? this.getToolService().inventory({ signal }).then((result) => result.tools) : [],
       this.control ? harnessSkills() : undefined,
     ]);
     this.definitions = [
@@ -171,11 +246,31 @@ export class OpenCodeControlTools {
       if (!this.conversations.has(binding.nativeId) && this.conversations.size >= 128) {
         throw new HarnessError("harness_request_failed", "OpenCode Control conversation capacity reached.");
       }
-      const definitions = [
-        ...(binding.controlTools ? await this.getToolService().listTools({ chatId: binding.controlChatId }) : []),
-        ...(binding.secretFiles === 1 ? [secretToolDefinition, listSecretsToolDefinition] : []),
+      const inventory = binding.controlTools
+        ? await this.getToolService().inventory({ chatId: binding.controlChatId })
+        : undefined;
+      const scoped = inventory?.providerTools;
+      if (scoped) {
+        validateWorkspaceMcpReferences(scoped, this.mcpServers);
+        if (
+          binding.questionPolicy !== "interactive"
+          && requiredPolicyTools(scoped.policy, "native:").includes("native:question")
+        ) {
+          throw new HarnessError("harness_unsupported_feature", "Unavailable OpenCode tool: native:question");
+        }
+      }
+      const secretTools = [
+        ...(permitsSecretTool(binding.secretFiles === 1, secretToolDefinition.name, scoped) ? [secretToolDefinition] : []),
+        ...(permitsSecretTool(binding.secretFiles === 1, listSecretsToolDefinition.name, scoped) ? [listSecretsToolDefinition] : []),
       ];
-      this.conversations.set(binding.nativeId, { binding, definitions, interrupting: false, generation: 0 });
+      const definitions = [
+        ...(inventory?.tools ?? []),
+        ...secretTools,
+      ];
+      const filter = scoped ? buildOpenCodeToolFilter(binding, scoped, this.mcpServers) : undefined;
+      this.conversations.set(binding.nativeId, {
+        binding, definitions, childDefinitions: secretTools, filter, interrupting: false, generation: 0,
+      });
     } else {
       this.conversations.delete(binding.nativeId);
     }
@@ -357,9 +452,18 @@ export class OpenCodeControlTools {
     const permittedTools = !conversation
       ? []
       : isChild
-        ? (conversation.binding.secretFiles === 1 ? [secretToolDefinition, listSecretsToolDefinition] : [])
+        ? conversation.childDefinitions
         : conversation.definitions;
-    if (path === "/context") return Response.json({ tools: active ? permittedTools : [] });
+    if (path === "/context") {
+      return Response.json({
+        tools: active ? permittedTools : [],
+        filter: active && conversation?.filter
+          ? (isChild
+            ? { ...conversation.filter, requiredNative: [], requiredMcp: [] }
+            : conversation.filter)
+          : null,
+      });
+    }
     if (!active) return Response.json({
       ok: false,
       error: { code: "control_context_unavailable", message: "The control tool call is not correlated with an active owned turn." },

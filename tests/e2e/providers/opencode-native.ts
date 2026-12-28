@@ -10,6 +10,13 @@ import { instructionReport } from "./native-instructions";
 import {
   BACKGROUND_DELEGATED, backgroundControlRequests, backgroundWork, readBackgroundFile, type BackgroundWork,
 } from "./background-work";
+import { LIST_SECRETS_TOOL, formatListedSecrets, isListSecretsRequest } from "./secret-file";
+
+const OPENCODE_BUILTINS: Record<string, { description: string; input: unknown }> = {
+  bash: { description: "Run shell command", input: { type: "object" } },
+  read: { description: "Read file", input: { type: "object" } },
+  edit: { description: "Edit file", input: { type: "object" } },
+};
 
 interface Session {
   id: string;
@@ -214,7 +221,10 @@ async function execute(session: Session): Promise<void> {
     for (const hook of promptHooks) await hook({ sessionID: session.id });
     const event: ContextEvent = {
       sessionID: session.id,
-      tools: Object.fromEntries([...tools].map(([name, tool]) => [name, { description: tool.description, input: tool.input }])),
+      tools: {
+        ...OPENCODE_BUILTINS,
+        ...Object.fromEntries([...tools].map(([name, tool]) => [name, { description: tool.description, input: tool.input }])),
+      },
     };
     for (const hook of contextHooks) await hook(event);
     if (execution.prompt.includes("[agent-instructions-check]")) {
@@ -222,6 +232,43 @@ async function execute(session: Session): Promise<void> {
         ? session.instructions["clanky.guidance"]
         : null;
       finishTurn(session, messageID, await instructionReport(guidance, config.skills));
+      return;
+    }
+    if (execution.prompt.includes("[tool-inventory]")) {
+      const names = Object.keys(event.tools).sort();
+      let value: unknown = "none";
+      const quoteTool = names.includes("custom_quote") ? tools.get("custom_quote") : undefined;
+      if (quoteTool) {
+        const callId = crypto.randomUUID();
+        emit(session, "session.tool.input.started", { id: callId, name: "custom_quote" });
+        emit(session, "session.tool.called", { id: callId, input: { tickets: 3 } });
+        const quoteResult = await quoteTool.execute({ tickets: 3 }, { sessionID: session.id, messageID, signal: execution.abort.signal });
+        emit(session, "session.tool.success", {
+          id: callId, content: typeof quoteResult.content === "string" ? [{ type: "text", text: quoteResult.content }] : quoteResult.content,
+        });
+        const output = quoteResult.output as { result?: unknown; code?: string };
+        value = output.result ?? output.code ?? "none";
+      }
+      const returnTool = event.tools["return_result"] ? tools.get("return_result") : undefined;
+      if (!returnTool) throw new Error("return_result tool unavailable.");
+      const returnId = crypto.randomUUID();
+      emit(session, "session.tool.input.started", { id: returnId, name: "return_result" });
+      emit(session, "session.tool.called", { id: returnId, input: { names, value } });
+      const returned = await returnTool.execute({ names, value }, { sessionID: session.id, messageID, signal: execution.abort.signal });
+      emit(session, "session.tool.success", {
+        id: returnId, content: typeof returned.content === "string" ? [{ type: "text", text: returned.content }] : returned.content,
+      });
+      finishTurn(session, messageID, JSON.stringify({ names, value }));
+      return;
+    }
+    if (isListSecretsRequest(execution.prompt)) {
+      const secretListTool = event.tools[LIST_SECRETS_TOOL] ? tools.get(LIST_SECRETS_TOOL) : undefined;
+      if (!secretListTool) {
+        finishTurn(session, messageID, "List secrets tool unavailable.");
+        return;
+      }
+      const result = await secretListTool.execute({}, { sessionID: session.id, messageID, signal: execution.abort.signal });
+      finishTurn(session, messageID, formatListedSecrets(result.output));
       return;
     }
     const requests: Array<{ name: string; input: unknown }> = execution.prompt.split("\n")

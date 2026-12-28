@@ -71,6 +71,30 @@ export default {
         for (const name of definitions.keys()) {
           if (!applicable.has(name)) delete event.tools[name];
         }
+        const filter = context.filter;
+        if (!filter) return;
+        for (const name of filter.requiredNative) {
+          if (!(name in event.tools)) throw new Error("OpenCode did not offer native:" + name + ".");
+        }
+        for (const entry of filter.requiredMcp) {
+          if (!entry.candidates.some((candidate) => candidate in event.tools)) {
+            throw new Error("OpenCode did not offer " + entry.id + ".");
+          }
+        }
+        if (filter.mode === "allow") {
+          const allowed = new Set([...applicable, ...filter.nativeNames, ...filter.mcpWireNames]);
+          for (const name of Object.keys(event.tools)) {
+            if (!allowed.has(name)) delete event.tools[name];
+          }
+        } else {
+          const denied = new Set([...filter.nativeNames, ...filter.mcpWireNames]);
+          for (const name of Object.keys(event.tools)) {
+            if (definitions.has(name)) continue;
+            if (denied.has(name) || (filter.denyQuestion && name === "question")) {
+              delete event.tools[name];
+            }
+          }
+        }
       }));
     } catch (error) {
       lifetime.abort();
