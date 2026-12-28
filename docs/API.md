@@ -266,10 +266,10 @@ and gets no custom functions. `add` extends that set; use `allow` instead to
 replace it. `deny` always wins. `allow: []` removes all optional tools but
 preserves structured result submission. Use exact names, including the full
 Clanky tool name. For `mcp:server-key:tool_name`, verify the workspace server
-first and use its normalized harness key. Copilot must confirm the effective
-inventory before a closed list or a native, MCP or secret-tool rule can run.
-Other adapters support adding custom functions and filtering Clanky control
-tools; they reject policies they cannot enforce.
+first and use its normalized harness key. All supported providers (`copilot`,
+`claude`, `opencode2`, `codex`) enforce closed lists and native, MCP and
+secret-tool rules and fail closed when a referenced server is unverified or
+enforcement cannot be guaranteed (including Codex hooks for native rules).
 
 Policies govern tool **names**, not equivalent actions through an allowed
 shell, generic API operation or another agent. They cannot expand a grant.

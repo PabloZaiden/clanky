@@ -25,6 +25,27 @@ function argument(name: string): string | undefined {
   return index < 0 ? undefined : process.argv[index + 1];
 }
 
+function allArguments(name: string): string[] {
+  const values: string[] = [];
+  for (let index = 0; index < process.argv.length; index++) {
+    const entry = process.argv[index]!;
+    if (entry.startsWith(`${name}=`)) values.push(entry.slice(name.length + 1));
+    else if (entry === name && index + 1 < process.argv.length) values.push(process.argv[++index]!);
+  }
+  return values;
+}
+
+const CLAUDE_BUILTINS = ["Bash", "Read", "Edit"] as const;
+const toolsFlag = argument("--tools");
+const allowedBuiltins = toolsFlag === undefined
+  ? [...CLAUDE_BUILTINS]
+  : toolsFlag === ""
+    ? []
+    : toolsFlag.split(",").map((name) => name.trim()).filter((name) => (CLAUDE_BUILTINS as readonly string[]).includes(name));
+const disallowedTools = new Set(
+  allArguments("--disallowedTools").flatMap((entry) => entry.split(",").map((name) => name.trim()).filter(Boolean)),
+);
+
 const sessionId = argument("--session-id") ?? argument("--resume") ?? crypto.randomUUID();
 const directory = process.cwd();
 const project = join(process.env["CLAUDE_CONFIG_DIR"] ?? join(process.env["HOME"]!, ".claude"),
@@ -34,7 +55,7 @@ const persistent = !process.argv.includes("--no-session-persistence");
 const model = argument("--model") ?? "claude-sanity";
 let appendedSystemPrompt: string | null = argument("--append-system-prompt") ?? null;
 const pending = new Map<string, ReturnType<typeof Promise.withResolvers<Record<string, unknown>>>>();
-let hooks: Array<{ hookCallbackIds: string[] }> = [];
+let hooks: Array<{ matcher?: string; hookCallbackIds: string[] }> = [];
 let subagentStartHooks: Array<{ hookCallbackIds: string[] }> = [];
 let subagentStopHooks: Array<{ hookCallbackIds: string[] }> = [];
 let tools: Array<{ name: string }> = [];
@@ -68,6 +89,33 @@ async function request(value: Record<string, unknown>): Promise<Record<string, u
   return await response.promise;
 }
 
+async function runPreToolUseHooks(
+  toolName: string,
+  input: Record<string, unknown>,
+  options?: { agentId?: string; mcpServer?: { name: string; source: string } },
+): Promise<string | undefined> {
+  const id = crypto.randomUUID();
+  for (const hook of hooks) {
+    if (hook.matcher && !new RegExp(hook.matcher).test(toolName)) continue;
+    for (const callback_id of hook.hookCallbackIds) {
+      const response = await request({
+        subtype: "hook_callback", callback_id, tool_use_id: id,
+        input: {
+          hook_event_name: "PreToolUse", session_id: sessionId, cwd: directory,
+          transcript_path: path, tool_name: toolName, tool_input: input, tool_use_id: id,
+          ...(options?.agentId ? { agent_id: options.agentId } : {}),
+          ...(options?.mcpServer ? { mcp_server: options.mcpServer } : {}),
+        },
+      });
+      const output = response["hookSpecificOutput"];
+      if (record(output) && output["permissionDecision"] === "deny") {
+        return String(output["permissionDecisionReason"] ?? "Denied by PreToolUse hook.");
+      }
+    }
+  }
+  return undefined;
+}
+
 async function call(
   name: string,
   input: Record<string, unknown>,
@@ -82,23 +130,15 @@ async function call(
       content: [{ type: "tool_use", id, name: nativeName, input }],
     },
   }, true);
-  for (const hook of hooks) for (const callback_id of hook.hookCallbackIds) {
-    const response = await request({
-      subtype: "hook_callback", callback_id, tool_use_id: id,
-      input: {
-        hook_event_name: "PreToolUse", session_id: sessionId, cwd: directory,
-        transcript_path: path, tool_name: nativeName, tool_input: input, tool_use_id: id,
-        ...(options?.agentId ? { agent_id: options.agentId } : {}),
-        mcp_server: { name: "clanky", source: "sdk" },
-      },
-    });
-    const output = response["hookSpecificOutput"];
-    if (record(output) && output["permissionDecision"] === "deny") {
-      if (options?.allowDenied) {
-        return { ok: false, error: { code: "pre_tool_use_denied", message: String(output["permissionDecisionReason"]) } };
-      }
-      throw new Error(String(output["permissionDecisionReason"]));
+  const deniedReason = await runPreToolUseHooks(nativeName, input, {
+    agentId: options?.agentId,
+    mcpServer: { name: "clanky", source: "sdk" },
+  });
+  if (deniedReason !== undefined) {
+    if (options?.allowDenied) {
+      return { ok: false, error: { code: "pre_tool_use_denied", message: deniedReason } };
     }
+    throw new Error(deniedReason);
   }
   const response = await request({
     subtype: "mcp_message", server_name: "clanky", message: {
@@ -171,6 +211,21 @@ async function execute(frame: Record<string, unknown>): Promise<void> {
   if (prompt.includes("[agent-instructions-check]")) {
     const plugin = argument("--plugin-dir");
     answer = await instructionReport(appendedSystemPrompt, plugin ? [join(plugin, "skills")] : []);
+  } else if (prompt.includes("[tool-inventory]")) {
+    const names = [
+      ...allowedBuiltins.filter((name) => !disallowedTools.has(name)),
+      ...tools.map((tool) => tool.name).filter((name) => !disallowedTools.has(`mcp__clanky__${name}`)),
+    ].sort();
+    const probe = /\[probe-native:([^\]\r\n]+)\]/.exec(prompt)?.[1];
+    let value: unknown = "none";
+    if (names.includes("custom_quote")) {
+      const response = await call("custom_quote", { tickets: 3 }) as { result?: unknown; code?: string };
+      value = response.result ?? response.code ?? "none";
+    } else if (probe) {
+      value = (await runPreToolUseHooks(probe, {})) ? "denied" : "allowed";
+    }
+    await call("return_result", { names, value });
+    answer = JSON.stringify({ names, value });
   } else if (prompt.startsWith("Subagent secret check: ")) {
     const spec = JSON.parse(prompt.slice("Subagent secret check: ".length)) as { saved: string; missing: string };
     const agentId = `subagent-${crypto.randomUUID()}`;
@@ -203,8 +258,15 @@ async function execute(frame: Record<string, unknown>): Promise<void> {
     }
     answer = `Subagent secrets: ${JSON.stringify({ listed, savedOutcome, missingOutcome, controlAttempt })}`;
   }
-  else if (isListSecretsRequest(prompt)) answer = formatListedSecrets(await call(LIST_SECRETS_TOOL, {}));
-  else if (secret) answer = await consumeSecretFile(await call(SECRET_TOOL, secret));
+  else if (isListSecretsRequest(prompt)) {
+    answer = tools.some((tool) => tool.name === LIST_SECRETS_TOOL)
+      ? formatListedSecrets(await call(LIST_SECRETS_TOOL, {}))
+      : "List secrets tool unavailable.";
+  } else if (secret) {
+    answer = tools.some((tool) => tool.name === SECRET_TOOL)
+      ? await consumeSecretFile(await call(SECRET_TOOL, secret))
+      : "Secret tool unavailable.";
+  }
   else {
     const requests = prompt.split("\n").filter((line) => line.startsWith("Control request: "))
       .flatMap((line): Array<{ name: string; input: Record<string, unknown> }> => JSON.parse(line.slice("Control request: ".length)));
@@ -273,9 +335,9 @@ async function dispatch(frame: Record<string, unknown>): Promise<void> {
         appendedSystemPrompt = input["appendSystemPrompt"];
       }
       const nativeHooks = input["hooks"];
-      const readHookList = (key: string): Array<{ hookCallbackIds: string[] }> =>
+      const readHookList = (key: string): Array<{ matcher?: string; hookCallbackIds: string[] }> =>
         record(nativeHooks) && Array.isArray(nativeHooks[key])
-          ? nativeHooks[key].filter((hook): hook is { hookCallbackIds: string[] } =>
+          ? nativeHooks[key].filter((hook): hook is { matcher?: string; hookCallbackIds: string[] } =>
             record(hook) && Array.isArray(hook["hookCallbackIds"]))
           : [];
       hooks = readHookList("PreToolUse");

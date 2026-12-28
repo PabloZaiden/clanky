@@ -397,9 +397,12 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
         id: "restricted", name: "Restricted", model: claudeModel, prompt: "List secrets request", tools: { allow: [] },
       }));
     });
-    const blocked = await runAutomation(application, `/api/automations/${restricted.id}/run`, {}, "failed");
-    expect(blocked.steps[0]?.error).toContain("cannot enforce");
-    expect(blocked.steps[0]?.chatId).toBeUndefined();
+    const restrictedRun = await runAutomation(application, `/api/automations/${restricted.id}/run`, {}, "completed");
+    const restrictedChatId = restrictedRun.steps[0]?.chatId;
+    if (!restrictedChatId) throw new Error("Missing managed chat for restricted Claude automation");
+    const restrictedSnapshot = (await application.json<Snapshot>(`/api/chats/${restrictedChatId}/snapshot?full=1`)).data;
+    expect(lastAssistantMessage(restrictedSnapshot).content).toBe("List secrets tool unavailable.");
+    expect(JSON.stringify(restrictedSnapshot)).not.toContain("subagent-token");
     const claudeChat = await createLocalChat(application, claudeWorkspace.id, claudeModel, "Claude subagent secrets");
     await application.json(`/api/chats/${encodeURIComponent(claudeChat.id)}/messages`, {
       method: "POST",

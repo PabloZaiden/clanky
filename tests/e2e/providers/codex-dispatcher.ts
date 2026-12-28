@@ -44,8 +44,26 @@ export class CodexMethodDispatcher {
       }
       case "model/list":
         return { result: listModels() };
-      case "config/read":
-        return { result: { config: { features: { hooks: { enabled: true } } }, origins: {}, layers: null } };
+      case "config/read": {
+        const globalMcpServers: Record<string, { url: string }> = {};
+        if (typeof params["cwd"] === "string") {
+          const globalMcpFile = Bun.file(`${params["cwd"]}/.codex-global-mcp.json`);
+          if (await globalMcpFile.exists()) {
+            const keys = JSON.parse(await globalMcpFile.text()) as string[];
+            for (const key of keys) globalMcpServers[key] = { url: "http://127.0.0.1/global" };
+          }
+        }
+        return {
+          result: {
+            config: {
+              features: { hooks: { enabled: true } },
+              ...(Object.keys(globalMcpServers).length > 0 ? { mcp_servers: globalMcpServers } : {}),
+            },
+            origins: {},
+            layers: null,
+          },
+        };
+      }
       case "configRequirements/read":
         return { result: { requirements: null } };
       case "account/rateLimits/read": {

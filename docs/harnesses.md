@@ -22,6 +22,10 @@ workspaces are the exception: their persistent hook manages the selected native
 CLI in a private workspace prefix. See
 [automatic workspace runtimes](mesh-worker.md#automatic-workspace-runtimes).
 
+Unless explicitly scoped to a single runtime, harness capabilities must be
+implemented across all four supported adapters (`copilot`, `claude`,
+`opencode2`, `codex`) with consistent fail-closed semantics.
+
 Local hosts and end-to-end Mesh paths support native adapters. A Mesh route
 requires Mesh v8 and TLS on every hop across its controller, relay (if used),
 and worker. A native failure does not switch adapters. See

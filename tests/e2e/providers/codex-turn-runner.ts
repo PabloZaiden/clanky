@@ -11,8 +11,105 @@ import { instructionReport } from "./native-instructions";
 import {
   BACKGROUND_DELEGATED, backgroundControlRequests, backgroundWork, readBackgroundFile, type BackgroundWork,
 } from "./background-work";
+import { LIST_SECRETS_TOOL, formatListedSecrets, isListSecretsRequest } from "./secret-file";
 
 const TOOL_NAME = "clanky_list_workspaces";
+
+function codexFixtureMatcherInputs(toolName: string): readonly string[] {
+  if (
+    toolName === "exec_command"
+    || toolName === "shell"
+    || toolName === "shell_command"
+    || toolName === "bash"
+    || toolName === "local_shell"
+    || toolName === "Bash"
+  ) {
+    return ["Bash"];
+  }
+  if (toolName === "apply_patch") return ["apply_patch", "Write", "Edit"];
+  if (toolName === "spawn_agent") return ["spawn_agent", "Agent"];
+  return [toolName];
+}
+
+function runCodexPreToolUseHook(thread: ActiveTurn["thread"], toolName: string): { denied: boolean; reason?: string } {
+  const hooks = isRecord(thread.config?.["hooks"]) ? thread.config["hooks"] : undefined;
+  const groups = Array.isArray(hooks?.["PreToolUse"]) ? hooks["PreToolUse"] : [];
+  const matcherInputs = codexFixtureMatcherInputs(toolName);
+  for (const group of groups) {
+    if (!isRecord(group) || typeof group["matcher"] !== "string" || !Array.isArray(group["hooks"])) continue;
+    const matcher = new RegExp(group["matcher"]);
+    if (!matcherInputs.some((input) => matcher.test(input))) continue;
+    for (const handler of group["hooks"]) {
+      if (!isRecord(handler) || typeof handler["command"] !== "string") continue;
+      const run = Bun.spawnSync(["sh", "-c", handler["command"]], {
+        stdin: Buffer.from(JSON.stringify({ tool_name: matcherInputs[0] })),
+      });
+      const stdout = run.stdout.toString().trim();
+      if (!stdout) continue;
+      const parsed = JSON.parse(stdout) as {
+        hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string };
+      };
+      if (parsed.hookSpecificOutput?.permissionDecision === "deny") {
+        return { denied: true, reason: parsed.hookSpecificOutput.permissionDecisionReason };
+      }
+    }
+  }
+  return { denied: false };
+}
+
+async function runDynamicTool(
+  active: ActiveTurn,
+  rpc: CodexJsonRpcSession,
+  toolName: string,
+  args: Record<string, unknown>,
+): Promise<{ contentItems: unknown[]; success: boolean; text: string }> {
+  const { thread, turn } = active;
+  const callId = randomUUID();
+  const startedAtMs = Date.now();
+  const toolItem = {
+    type: "dynamicToolCall",
+    id: callId,
+    namespace: null,
+    tool: toolName,
+    arguments: args,
+    status: "inProgress",
+    contentItems: null,
+    success: null,
+    durationMs: null,
+  };
+  rpc.notify("item/started", {
+    item: toolItem,
+    threadId: thread.id,
+    turnId: turn.id,
+    startedAtMs,
+  });
+  const response = await rpc.requestClient("item/tool/call", {
+    supportedResultFormat: "structuredContent",
+    threadId: thread.id,
+    turnId: turn.id,
+    callId,
+    namespace: null,
+    tool: toolName,
+    arguments: args,
+  });
+  const toolResult = readToolText(response.result);
+  const completedToolItem = {
+    ...toolItem,
+    status: toolResult.success ? "completed" : "failed",
+    contentItems: toolResult.contentItems,
+    success: toolResult.success,
+    durationMs: Date.now() - startedAtMs,
+  };
+  turn.items.push(completedToolItem);
+  turn.itemTimes[callId] = { startedAtMs, completedAtMs: Date.now() };
+  rpc.notify("item/completed", {
+    item: completedToolItem,
+    threadId: thread.id,
+    turnId: turn.id,
+    completedAtMs: Date.now(),
+  });
+  return toolResult;
+}
 
 function persistedTool(thread: ActiveTurn["thread"]): boolean {
   return thread.dynamicTools.some(
@@ -196,6 +293,65 @@ export async function runCodexTurn(
   }
   if (prompt.includes("[agent-instructions-check]")) {
     return finishTurn(await instructionReport(thread.developerInstructions ?? null, store.skillRoots));
+  }
+  if (prompt.includes("[tool-inventory]")) {
+    const config = thread.config ?? {};
+    const dynamicNames = thread.dynamicTools
+      .filter((entry): entry is { name: string } => isRecord(entry) && typeof entry["name"] === "string")
+      .map((entry) => entry.name);
+    const enabledBuiltins = [
+      ...(config["features.shell_tool"] === false ? [] : ["exec_command"]),
+      ...(config["features.view_image"] === false ? [] : ["view_image"]),
+      ...(config["web_search"] === "disabled" ? [] : ["web_search"]),
+      ...(config["tools.update_plan.enabled"] === false ? [] : ["update_plan"]),
+      "apply_patch",
+    ];
+    const mcpHookNames: string[] = [];
+    const disabledMcpKeys = new Set<string>();
+    const rawMcpServers = isRecord(config["mcp_servers"]) ? config["mcp_servers"] : undefined;
+    if (rawMcpServers) {
+      for (const [serverKey, entry] of Object.entries(rawMcpServers)) {
+        if (!isRecord(entry)) continue;
+        if (entry["enabled"] === false) {
+          disabledMcpKeys.add(serverKey);
+          continue;
+        }
+        if (Array.isArray(entry["enabled_tools"])) {
+          const ns = serverKey.replace(/[^A-Za-z0-9_]/g, "_") || "_";
+          const prefixedNs = ns.startsWith("mcp__") ? ns : `mcp__${ns}`;
+          for (const tool of entry["enabled_tools"]) {
+            if (typeof tool !== "string") continue;
+            const sanitizedTool = tool.replace(/[^A-Za-z0-9_]/g, "_") || "_";
+            mcpHookNames.push(`${prefixedNs.replace(/_+$/, "")}__${sanitizedTool.replace(/^_+/, "")}`);
+          }
+        }
+      }
+    }
+    const names = [...dynamicNames, ...enabledBuiltins, ...mcpHookNames]
+      .filter((name) => !runCodexPreToolUseHook(thread, name).denied)
+      .sort();
+    const probe = /\[probe-native:([^\]\r\n]+)\]/.exec(prompt)?.[1];
+    const probeDisabledMcp = /\[probe-disabled-mcp:([^\]\r\n]+)\]/.exec(prompt)?.[1];
+    let value: unknown = "none";
+    if (names.includes("custom_quote")) {
+      const response = await runDynamicTool(active, rpc, "custom_quote", { tickets: 3 });
+      const parsed = JSON.parse(response.text) as { result?: unknown; code?: string };
+      value = parsed.result ?? parsed.code ?? "none";
+    } else if (probeDisabledMcp) {
+      value = disabledMcpKeys.has(probeDisabledMcp) ? "disabled" : "enabled";
+    } else if (probe) {
+      value = runCodexPreToolUseHook(thread, probe).denied ? "denied" : "allowed";
+    }
+    await runDynamicTool(active, rpc, "return_result", { names, value });
+    return finishTurn(JSON.stringify({ names, value }));
+  }
+  if (isListSecretsRequest(prompt)) {
+    const hasListSecrets = thread.dynamicTools.some(
+      (entry) => isRecord(entry) && entry["name"] === LIST_SECRETS_TOOL,
+    );
+    if (!hasListSecrets) return finishTurn("List secrets tool unavailable.");
+    const response = await runDynamicTool(active, rpc, LIST_SECRETS_TOOL, {});
+    return finishTurn(formatListedSecrets(JSON.parse(response.text)));
   }
   if (prompt.includes("Echo prompt after quota:")) {
     return finishTurn(`Codex received manual message: ${prompt}`);

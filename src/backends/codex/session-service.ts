@@ -33,6 +33,8 @@ import type { HarnessUsageSnapshot, SubscriptionLimitsSnapshot, TokenCounts } fr
 import { buildAgentInstructions } from "@/shared/agent-instructions";
 import { controlResultContent } from "@/shared/control-tool-result";
 import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
+import type { AutomationProviderTools } from "@/contracts/schemas/automation";
+import { permitsSecretTool, selectWorkspaceMcpServers, validateWorkspaceMcpReferences } from "../provider-tool-policy";
 
 const DynamicToolCallParamsSchema = z.object({
   threadId: z.string().min(1),
@@ -56,6 +58,7 @@ interface Conversation {
   info: AgentSession;
   model?: string;
   effort?: ReasoningEffort;
+  providerTools?: AutomationProviderTools;
   activeControlTurn?: { context?: ClankyControlContext; abort: AbortController };
   interrupting?: boolean;
   admitting?: boolean;
@@ -119,17 +122,23 @@ export class CodexSessionService {
     if (!options.ownership || options.directory !== this.dependencies.runtime.directory) {
       throw new HarnessError("harness_session_not_owned", "Native threads require a matching Clanky ownership binding.");
     }
-    const [, dynamicTools, threadConfig] = await Promise.all([
+    const [, controlInventory] = await Promise.all([
       options.model ? this.dependencies.catalog.requireModel(options.model) : Promise.resolve(undefined),
-      options.ownership.controlTools ? this.nativeControlTools(options.ownership.controlChatId) : Promise.resolve([]),
-      this.buildThreadConfig(options.ownership.questionPolicy),
+      options.ownership.controlTools ? this.nativeControlInventory(options.ownership.controlChatId) : Promise.resolve({ tools: [], scoped: undefined }),
     ]);
-    if (options.ownership.secretFiles === 1) {
-      dynamicTools.push(
-        { type: "function", ...secretToolDefinition },
-        { type: "function", ...listSecretsToolDefinition },
-      );
+    const scoped = controlInventory.scoped;
+    const dynamicTools: DynamicToolSpec[] = [...controlInventory.tools];
+    if (permitsSecretTool(options.ownership.secretFiles === 1, secretToolDefinition.name, scoped)) {
+      dynamicTools.push({ type: "function", ...secretToolDefinition });
     }
+    if (permitsSecretTool(options.ownership.secretFiles === 1, listSecretsToolDefinition.name, scoped)) {
+      dynamicTools.push({ type: "function", ...listSecretsToolDefinition });
+    }
+    const threadConfig = await this.buildThreadConfig(
+      options.ownership.questionPolicy,
+      scoped,
+      dynamicTools.map((tool) => tool.name),
+    );
     const developerInstructions = await this.instructions({
       ...options.ownership,
       htmlArtifacts: dynamicTools.some((tool) => tool.name === "clanky_html_render") ? 1 : undefined,
@@ -146,7 +155,7 @@ export class CodexSessionService {
       ...(dynamicTools.some((tool) => tool.name === "clanky_html_render") ? { htmlArtifacts: 1 as const } : {}),
     };
     try {
-      return await this.attach(result.thread, binding, options.title);
+      return await this.attach(result.thread, binding, options.title, scoped);
     } catch (error) {
       try { await this.dependencies.runtime.rpc.request("thread/delete", { threadId: result.thread.id }); } catch (cleanupError) {
         throw new AggregateError([error, cleanupError], "Native root creation and rollback failed.");
@@ -178,16 +187,24 @@ export class CodexSessionService {
   }
 
   private async resumeNative(binding: HarnessConversationBinding, options?: ResumeSessionOptions): Promise<AgentSession> {
-    const dynamicTools = binding.controlTools ? await this.nativeControlTools(binding.controlChatId) : [];
+    const controlInventory = binding.controlTools
+      ? await this.nativeControlInventory(binding.controlChatId)
+      : { tools: [], scoped: undefined };
+    const scoped = controlInventory.scoped;
+    const dynamicToolNames = [
+      ...controlInventory.tools.map((tool) => tool.name),
+      ...(permitsSecretTool(binding.secretFiles === 1, secretToolDefinition.name, scoped) ? [secretToolDefinition.name] : []),
+      ...(permitsSecretTool(binding.secretFiles === 1, listSecretsToolDefinition.name, scoped) ? [listSecretsToolDefinition.name] : []),
+    ];
     // Core supplies only its persisted owned binding; no native directory/session import.
-    const threadConfig = await this.buildThreadConfig(binding.questionPolicy);
+    const threadConfig = await this.buildThreadConfig(binding.questionPolicy, scoped, dynamicToolNames);
     const result = await this.dependencies.runtime.rpc.request("thread/resume", {
       threadId: binding.nativeId, excludeTurns: true, cwd: binding.directory,
       approvalPolicy: "never", sandbox: "danger-full-access",
       config: threadConfig,
       developerInstructions: await this.instructions(
         binding,
-        dynamicTools.some((tool) => tool.name === "clanky_list_operations"),
+        controlInventory.tools.some((tool) => tool.name === "clanky_list_operations"),
         options?.customInstructions,
       ),
     });
@@ -195,32 +212,60 @@ export class CodexSessionService {
       throw new HarnessError("harness_session_not_owned", "The native root thread does not match its persisted binding.");
     }
 
-    return this.attach(result.thread, binding);
+    return this.attach(result.thread, binding, undefined, scoped);
   }
 
-  private async buildThreadConfig(questionPolicy: HarnessConversationBinding["questionPolicy"]) {
-    const base = (await codexQuestionConfig(this.dependencies.runtime, questionPolicy)) ?? {};
-    const mcpServers = this.dependencies.mcpServers;
-    if (!mcpServers || mcpServers.length === 0) {
+  private async buildThreadConfig(
+    questionPolicy: HarnessConversationBinding["questionPolicy"],
+    scoped?: AutomationProviderTools,
+    dynamicToolNames: readonly string[] = [],
+  ) {
+    const mcpServers = this.dependencies.mcpServers ?? [];
+    if (scoped) validateWorkspaceMcpReferences(scoped, mcpServers);
+    const selectedMcp = selectWorkspaceMcpServers(mcpServers, scoped);
+    const { config: base, globalMcpServerKeys } = await codexQuestionConfig(
+      this.dependencies.runtime,
+      questionPolicy,
+      { scoped, dynamicToolNames, selectedMcp, allMcpServers: mcpServers },
+    );
+    const selectedKeys = new Set(selectedMcp.map((entry) => entry.endpoint.serverKey));
+    const excludedWorkspaceKeys = new Set(
+      mcpServers
+        .map((endpoint) => endpoint.serverKey)
+        .filter((key) => !selectedKeys.has(key)),
+    );
+    const disabledGlobal = scoped?.policy.allow
+      ? globalMcpServerKeys.filter((key) => !selectedKeys.has(key))
+      : scoped
+        ? globalMcpServerKeys.filter((key) => excludedWorkspaceKeys.has(key))
+        : [];
+    if (selectedMcp.length === 0 && disabledGlobal.length === 0) {
       return base;
     }
     const mcpConfig: Record<
       string,
-      | { url: string; http_headers: Record<string, string> }
-      | { command: string; args: string[]; env?: Record<string, string>; cwd?: string }
+      | { enabled: false }
+      | { url: string; http_headers: Record<string, string>; enabled_tools?: string[] }
+      | { command: string; args: string[]; env?: Record<string, string>; cwd?: string; enabled_tools?: string[] }
     > = {};
-    for (const endpoint of mcpServers) {
+    for (const key of disabledGlobal) {
+      mcpConfig[key] = { enabled: false };
+    }
+    for (const { endpoint, tools } of selectedMcp) {
+      const toolSelection = tools === "*" ? {} : { enabled_tools: tools };
       if (endpoint.transport === "stdio") {
         mcpConfig[endpoint.serverKey] = {
           command: endpoint.command,
           args: [...endpoint.args],
           ...(endpoint.env && Object.keys(endpoint.env).length > 0 ? { env: endpoint.env } : {}),
           ...(endpoint.cwd ? { cwd: endpoint.cwd } : {}),
+          ...toolSelection,
         };
       } else {
         mcpConfig[endpoint.serverKey] = {
           url: endpoint.url,
           http_headers: endpoint.headers,
+          ...toolSelection,
         };
       }
     }
@@ -421,6 +466,15 @@ export class CodexSessionService {
       });
     }
     if (params.tool === SECRET_TOOL_NAME) {
+      if (!permitsSecretTool(conversation.info.binding.secretFiles === 1, SECRET_TOOL_NAME, conversation.providerTools)) {
+        return dynamicToolResponse({
+          ok: false,
+          error: {
+            code: "tool_not_permitted",
+            message: `Tool "${SECRET_TOOL_NAME}" is not permitted by this automation step policy.`,
+          },
+        });
+      }
       return dynamicToolResponse(await this.secrets.request(
         conversation.info.binding,
         params.arguments,
@@ -429,6 +483,15 @@ export class CodexSessionService {
       ));
     }
     if (params.tool === LIST_SECRETS_TOOL_NAME) {
+      if (!permitsSecretTool(conversation.info.binding.secretFiles === 1, LIST_SECRETS_TOOL_NAME, conversation.providerTools)) {
+        return dynamicToolResponse({
+          ok: false,
+          error: {
+            code: "tool_not_permitted",
+            message: `Tool "${LIST_SECRETS_TOOL_NAME}" is not permitted by this automation step policy.`,
+          },
+        });
+      }
       return dynamicToolResponse(await this.secrets.listNames(
         conversation.info.binding,
         params.arguments,
@@ -501,10 +564,16 @@ export class CodexSessionService {
     this.subscriptionLimits = undefined;
   }
 
-  private async attach(thread: Thread, binding: HarnessConversationBinding, title?: string): Promise<AgentSession> {
+  private async attach(
+    thread: Thread,
+    binding: HarnessConversationBinding,
+    title?: string,
+    providerTools?: AutomationProviderTools,
+  ): Promise<AgentSession> {
     const conversation: Conversation = {
       info: { id: thread.id, binding, title, createdAt: new Date(thread.createdAt * 1000).toISOString() },
       model: thread.model ?? undefined, effort: thread.reasoningEffort ?? undefined,
+      providerTools,
     };
     await this.updateInfo(conversation);
     this.conversations.set(thread.id, conversation);
@@ -654,13 +723,20 @@ export class CodexSessionService {
     }
   }
 
-  private async nativeControlTools(chatId?: string): Promise<DynamicToolSpec[]> {
-    return (await this.getControlToolService().listTools({ chatId })).map((definition) => ({
-      type: "function",
-      name: definition.name,
-      description: definition.description,
-      inputSchema: definition.inputSchema,
-    }));
+  private async nativeControlInventory(chatId?: string): Promise<{
+    tools: DynamicToolSpec[];
+    scoped?: AutomationProviderTools;
+  }> {
+    const inventory = await this.getControlToolService().inventory({ chatId });
+    return {
+      tools: inventory.tools.map((definition) => ({
+        type: "function",
+        name: definition.name,
+        description: definition.description,
+        inputSchema: definition.inputSchema,
+      })),
+      scoped: inventory.providerTools,
+    };
   }
 
   private getControlToolService(): ClankyControlToolService {

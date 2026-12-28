@@ -54,12 +54,15 @@ On a prompt or prompt file, `"tools":{"add":["custom:glossary"],
 "deny":["clanky:clanky_send_notification"]}` keeps the usual tools except
 the named exclusion and adds `custom_glossary`. Use `allow` **instead of**
 `add` for a closed list. `allow: []` leaves only `return_result` if needed.
-`deny` wins. Use exact IDs, never wildcards. `native:bash` and
-`mcp:server-key:tool_name` use the provider name and verified workspace MCP
-server key respectively. Closed lists, native, MCP and secret-tool filters
-require Copilot with tool inventory support; unsupported steps fail before
-prompting. These lists restrict the agent's tool calls, not the actions of
-trusted code or other tools. Inspect tool inputs and results in run history.
+`deny` wins. Use exact IDs, never wildcards. `native:bash` and `mcp:server-key:tool_name` use the provider name and
+verified workspace MCP server key respectively. All supported providers
+(`copilot`, `claude`, `opencode2`, `codex`) enforce closed lists, native,
+MCP and secret-tool filters and fail closed when a referenced server is
+unverified or an enforcement requirement is unavailable (such as Codex
+hooks). On Codex, built-in tools without a configuration toggle remain
+blocked at execution time by `PreToolUse` hooks. These lists restrict the
+agent's tool calls, not the actions of trusted code or other tools. Inspect
+tool inputs and results in run history.
 
 Keep custom tool and agent-facing step outputs compact: never return more
 than ~64 KB inline. When a tool or code step can produce larger data,

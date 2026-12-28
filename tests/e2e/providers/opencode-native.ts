@@ -10,6 +10,13 @@ import { instructionReport } from "./native-instructions";
 import {
   BACKGROUND_DELEGATED, backgroundControlRequests, backgroundWork, readBackgroundFile, type BackgroundWork,
 } from "./background-work";
+import { LIST_SECRETS_TOOL, formatListedSecrets, isListSecretsRequest } from "./secret-file";
+
+const OPENCODE_BUILTINS: Record<string, { description: string; input: unknown }> = {
+  bash: { description: "Run shell command", input: { type: "object" } },
+  read: { description: "Read file", input: { type: "object" } },
+  edit: { description: "Edit file", input: { type: "object" } },
+};
 
 interface Session {
   id: string;
@@ -193,6 +200,51 @@ async function reviewBackground(options: {
   finishTurn(session, messageID, `Background report: ${report}${controlLine}`);
 }
 
+async function listConfiguredMcpTools(): Promise<ContextEvent["tools"]> {
+  const discovered: ContextEvent["tools"] = {};
+  const mcp = config.mcp && typeof config.mcp === "object" && !Array.isArray(config.mcp)
+    ? (config.mcp as Record<string, { type?: string; url?: string; headers?: Record<string, string>; enabled?: boolean }>)
+    : {};
+  for (const [serverKey, entry] of Object.entries(mcp)) {
+    if (!entry || entry.enabled === false || entry.type !== "remote" || typeof entry.url !== "string") continue;
+    try {
+      const headers = {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(entry.headers ?? {}),
+      };
+      const init = await fetch(entry.url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "opencode-fixture", version: "1.0.0" } },
+        }),
+      });
+      const mcpSessionId = init.headers.get("mcp-session-id");
+      const listResponse = await fetch(entry.url, {
+        method: "POST",
+        headers: mcpSessionId ? { ...headers, "mcp-session-id": mcpSessionId } : headers,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+      });
+      const text = await listResponse.text();
+      const payloadText = text.startsWith("event:")
+        ? text.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).join("")
+        : text;
+      const parsed = JSON.parse(payloadText) as { result?: { tools?: Array<{ name: string; description?: string }> } };
+      for (const tool of parsed.result?.tools ?? []) {
+        const wireName = `${serverKey}_${tool.name}`.replace(/[^a-zA-Z0-9_-]/g, "_") || "_";
+        discovered[wireName] = { description: tool.description ?? "", input: {} };
+      }
+    } catch {
+      // Ignore unreachable MCP fixtures during unrelated turns.
+    }
+  }
+  return discovered;
+}
+
 async function execute(session: Session): Promise<void> {
   const execution = active.get(session.id);
   if (!execution) return;
@@ -212,9 +264,14 @@ async function execute(session: Session): Promise<void> {
       return;
     }
     for (const hook of promptHooks) await hook({ sessionID: session.id });
+    const mcpTools = await listConfiguredMcpTools();
     const event: ContextEvent = {
       sessionID: session.id,
-      tools: Object.fromEntries([...tools].map(([name, tool]) => [name, { description: tool.description, input: tool.input }])),
+      tools: {
+        ...OPENCODE_BUILTINS,
+        ...mcpTools,
+        ...Object.fromEntries([...tools].map(([name, tool]) => [name, { description: tool.description, input: tool.input }])),
+      },
     };
     for (const hook of contextHooks) await hook(event);
     if (execution.prompt.includes("[agent-instructions-check]")) {
@@ -222,6 +279,69 @@ async function execute(session: Session): Promise<void> {
         ? session.instructions["clanky.guidance"]
         : null;
       finishTurn(session, messageID, await instructionReport(guidance, config.skills));
+      return;
+    }
+    if (execution.prompt.includes("[tool-inventory]")) {
+      const names = Object.keys(event.tools).sort();
+      let value: unknown = "none";
+      const quoteTool = names.includes("custom_quote") ? tools.get("custom_quote") : undefined;
+      if (quoteTool) {
+        const callId = crypto.randomUUID();
+        emit(session, "session.tool.input.started", { id: callId, name: "custom_quote" });
+        emit(session, "session.tool.called", { id: callId, input: { tickets: 3 } });
+        const quoteResult = await quoteTool.execute({ tickets: 3 }, { sessionID: session.id, messageID, signal: execution.abort.signal });
+        emit(session, "session.tool.success", {
+          id: callId, content: typeof quoteResult.content === "string" ? [{ type: "text", text: quoteResult.content }] : quoteResult.content,
+        });
+        const output = quoteResult.output as { result?: unknown; code?: string };
+        value = output.result ?? output.code ?? "none";
+      }
+      const returnTool = event.tools["return_result"] ? tools.get("return_result") : undefined;
+      if (!returnTool) throw new Error("return_result tool unavailable.");
+      const returnId = crypto.randomUUID();
+      emit(session, "session.tool.input.started", { id: returnId, name: "return_result" });
+      emit(session, "session.tool.called", { id: returnId, input: { names, value } });
+      const returned = await returnTool.execute({ names, value }, { sessionID: session.id, messageID, signal: execution.abort.signal });
+      emit(session, "session.tool.success", {
+        id: returnId, content: typeof returned.content === "string" ? [{ type: "text", text: returned.content }] : returned.content,
+      });
+      finishTurn(session, messageID, JSON.stringify({ names, value }));
+      const childReportPath = /\[child-after-root:([^\]\r\n]+)\]/.exec(execution.prompt)?.[1];
+      if (childReportPath) {
+        const childOperation = (async () => {
+          // Wait for Clanky to process the root turn completion before the owned child evaluates /context.
+          await Bun.sleep(200);
+          const child: Session = {
+            ...structuredClone(session), id: crypto.randomUUID(), parentID: session.id,
+            title: "Post-root child", agent: "explore", metadata: {}, sequence: 0, messages: [], events: [],
+            time: { created: Date.now(), updated: Date.now() },
+            cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          };
+          sessions.set(child.id, child);
+          await save(child);
+          const childEvent: ContextEvent = {
+            sessionID: child.id,
+            tools: {
+              ...OPENCODE_BUILTINS,
+              ...mcpTools,
+              ...Object.fromEntries([...tools].map(([name, tool]) => [name, { description: tool.description, input: tool.input }])),
+            },
+          };
+          for (const hook of contextHooks) await hook(childEvent);
+          await Bun.write(childReportPath, JSON.stringify(Object.keys(childEvent.tools).sort()));
+        })().finally(() => { operations.delete(childOperation); });
+        operations.add(childOperation);
+      }
+      return;
+    }
+    if (isListSecretsRequest(execution.prompt)) {
+      const secretListTool = event.tools[LIST_SECRETS_TOOL] ? tools.get(LIST_SECRETS_TOOL) : undefined;
+      if (!secretListTool) {
+        finishTurn(session, messageID, "List secrets tool unavailable.");
+        return;
+      }
+      const result = await secretListTool.execute({}, { sessionID: session.id, messageID, signal: execution.abort.signal });
+      finishTurn(session, messageID, formatListedSecrets(result.output));
       return;
     }
     const requests: Array<{ name: string; input: unknown }> = execution.prompt.split("\n")

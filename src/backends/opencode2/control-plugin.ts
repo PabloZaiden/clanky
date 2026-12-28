@@ -71,6 +71,41 @@ export default {
         for (const name of definitions.keys()) {
           if (!applicable.has(name)) delete event.tools[name];
         }
+        const filter = context.filter;
+        if (!filter) return;
+        const knownMcp = new Set(filter.knownMcpWireNames);
+        const mcpPrefixes = filter.mcpServerPrefixes;
+        const isMcpTool = (name) => knownMcp.has(name) || mcpPrefixes.some((prefix) => name.startsWith(prefix));
+        const isNativeTool = (name) => !definitions.has(name) && !isMcpTool(name);
+        for (const name of filter.requiredNative) {
+          if (!(name in event.tools) || !isNativeTool(name)) {
+            throw new Error("OpenCode did not offer native:" + name + ".");
+          }
+        }
+        for (const entry of filter.requiredMcp) {
+          if (!entry.candidates.some((candidate) => candidate in event.tools && !definitions.has(candidate))) {
+            throw new Error("OpenCode did not offer " + entry.id + ".");
+          }
+        }
+        const nativeSet = new Set(filter.nativeNames);
+        const allowedMcp = new Set(filter.allowedMcpWireNames);
+        const deniedMcp = new Set(filter.deniedMcpWireNames);
+        for (const name of Object.keys(event.tools)) {
+          if (definitions.has(name)) continue;
+          if (isMcpTool(name)) {
+            if (filter.mode === "allow") {
+              if (!allowedMcp.has(name) || deniedMcp.has(name)) delete event.tools[name];
+            } else if (deniedMcp.has(name)) {
+              delete event.tools[name];
+            }
+            continue;
+          }
+          if (filter.mode === "allow") {
+            if (!nativeSet.has(name)) delete event.tools[name];
+          } else if (nativeSet.has(name) || (filter.denyQuestion && name === "question")) {
+            delete event.tools[name];
+          }
+        }
       }));
     } catch (error) {
       lifetime.abort();
