@@ -14,7 +14,7 @@ import { useWorkspaceExecutionTargets } from "../../hooks/workspace-server-setti
 import { resolveWorkspaceBranchSelection } from "../../lib/workspace-branch-selection";
 import { getAvailableModelKey, ModelSelector, parseModelKey } from "../ModelSelector";
 import { useWorkspaceModelOptions } from "./use-workspace-model-options";
-import { BranchOption, ChatOption } from "./chat-option";
+import { BranchOption, ChatOption, ChatSelectOption } from "./chat-option";
 import { DestinationIcon } from "./destination-section";
 import { RepositoryBaseFields } from "../common/repository-base-fields";
 import { ProviderAuthBanner } from "../provider-auth";
@@ -562,14 +562,23 @@ export function ComposeChatView({
             <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2.5 text-[17px] font-semibold [&::-webkit-details-marker]:hidden">
               <DestinationIcon name="next" className="group-open:rotate-90" />Advanced
             </summary>
-            <div className="space-y-4 rounded-xl bg-(--wapp-surface) p-3 sm:px-5 sm:py-4">
-              <SelectField
+            <div className="rounded-xl bg-(--wapp-surface) p-2 sm:px-5 sm:py-4">
+              <ChatSelectOption
                 id="chat-agent-config"
                 label="Agent configuration"
-                fieldWidth="full"
                 value={agentSelection}
-                onChange={(event) => {
-                  const next = event.target.value;
+                valueLabel={(() => {
+                  if (agentsLoading && !initialAgentRun) return "Loading…";
+                  if (!agentSelection) return "None";
+                  if (agentSelection === "__run__") {
+                    return initialAgentRun?.step ? `Automation run (${initialAgentRun.step})` : "Automation run";
+                  }
+                  if (agentSelection === "__custom__") return "Custom path…";
+                  const matched = discoveredAgents.find((agent) => agent.path === agentSelection);
+                  if (!matched) return agentSelection;
+                  return matched.kind === "automation" ? `${matched.name} (Automation)` : matched.name;
+                })()}
+                onChange={(next) => {
                   setAgentSelection(next);
                   const matched = discoveredAgents.find((agent) => agent.path === next);
                   if (matched?.model) {
@@ -594,18 +603,24 @@ export function ComposeChatView({
                   </option>
                 ))}
                 <option value="__custom__">Custom path…</option>
-              </SelectField>
-              {agentsError && <ErrorState title="Unable to load agent configurations" description={agentsError} />}
+              </ChatSelectOption>
+              {agentsError && (
+                <div className="mt-2 px-2.5 pb-2">
+                  <ErrorState title="Unable to load agent configurations" description={agentsError} />
+                </div>
+              )}
               {agentSelection === "__custom__" && (
-                <TextField
-                  id="chat-agent-config-path"
-                  label="Config path"
-                  fieldWidth="full"
-                  value={customAgentPath}
-                  onChange={(event) => setCustomAgentPath(event.target.value)}
-                  placeholder=".clanky/agents/my-agent/agent.json"
-                  className="font-mono"
-                />
+                <div className="mt-2 px-2.5 pb-2">
+                  <TextField
+                    id="chat-agent-config-path"
+                    label="Config path"
+                    fieldWidth="full"
+                    value={customAgentPath}
+                    onChange={(event) => setCustomAgentPath(event.target.value)}
+                    placeholder=".clanky/agents/my-agent/agent.json"
+                    className="font-mono"
+                  />
+                </div>
               )}
             </div>
           </details>
