@@ -93,6 +93,7 @@ export class CodexControl implements HarnessControl {
         status: thread.status.type === "active" ? (thread.status.activeFlags.length ? "waiting" : "running")
           : thread.status.type === "idle" ? "idle" : thread.status.type === "systemError" ? "failed" : "unknown",
         ownership: "owned", workspaceWrites: thread.status.type === "notLoaded" ? "unknown" : "possible",
+        ...(thread.status.type === "notLoaded" ? { historical: true as const } : {}),
         spawningToolCallId: sessions.getThread(thread.id)?.spawningToolCallId,
         requestedModel: thread.model ?? undefined,
         native: { adapter: "codex", conversationId: thread.id, activityId: thread.id },

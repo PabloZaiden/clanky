@@ -71,10 +71,20 @@ export interface HarnessActivity {
   status: "queued" | "running" | "waiting" | "idle" | "stopping" | "stopped" | "completed" | "failed" | "unknown";
   ownership: "owned" | "unverified";
   workspaceWrites: "possible" | "none" | "unknown";
+  /** Confirmed unloaded historical descendant with no live work (e.g. Codex `notLoaded` threads). */
+  historical?: true;
   native: HarnessNativeReferences;
   requestedModel?: string;
   effectiveModel?: string;
   lastActivity?: string;
+}
+
+export function isHarnessActivitySettled(entry: Pick<HarnessActivity, "status" | "historical">): boolean {
+  if (entry.historical === true) return true;
+  return entry.status === "stopped"
+    || entry.status === "completed"
+    || entry.status === "failed"
+    || entry.status === "idle";
 }
 
 export type HarnessActivitySnapshot =
@@ -150,6 +160,7 @@ export interface HarnessConversationState {
   deferredTurn?: HarnessDeferredTurn;
   capabilities?: HarnessCapabilities;
   remoteExecutionLost?: true;
+  remoteExecutionReleased?: true;
   activeTurnAttachmentBytes?: number;
   unfinishedMessages?: { nativeId: string; messageIds: string[]; completedTurnMessageIds?: string[] };
   nativeHistoryRecovery?: HarnessConversationBinding;

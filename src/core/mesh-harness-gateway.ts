@@ -5,8 +5,7 @@
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { Backend, AgentSession } from "../backends/types";
 import { createLocalHarnessBackend } from "../backends/harness-factory";
-import type { HarnessConversationBinding } from "@/shared/harness-control";
-import type { HarnessActivitySnapshot } from "@/shared/harness-control";
+import { isHarnessActivitySettled, type HarnessActivitySnapshot, type HarnessConversationBinding } from "@/shared/harness-control";
 import type { HarnessEvent } from "@/shared/harness-events";
 import type { MeshHarnessOperation } from "@/contracts/schemas/mesh-harness";
 import { MeshHarnessSessionHistorySchema, MeshHarnessSubagentHistorySchema } from "@/contracts/schemas/mesh-harness";
@@ -177,7 +176,7 @@ export class MeshHarnessGateway {
       try {
         const activity = await host.backend.harness.getActivity(conversation.binding.nativeId);
         if (activity.observation === "unavailable" || activity.principalProcessing
-          || activity.activities.some((entry) => !["stopped", "completed", "failed", "idle"].includes(entry.status))) {
+          || activity.activities.some((entry) => !isHarnessActivitySettled(entry))) {
           return false;
         }
       } catch (error) {
