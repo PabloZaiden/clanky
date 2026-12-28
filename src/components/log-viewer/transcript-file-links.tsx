@@ -776,11 +776,12 @@ export function TranscriptTextContent({
 }) {
   const parts = useMemo(() => {
     const result: Array<{ type: "text" | "code" | "fenced"; value: string; offset: number }> = [];
-    const codeTokenPattern = /((?:^|\n)(?:`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n(?:`{3,}|~{3,})(?=\r?\n|$)|$))|`([^`\n\r]+)`/g;
+    const codeTokenPattern =
+      /((?:^|\r?\n) {0,3}(?:(`{3,})[^`\n]*\r?\n[\s\S]*?(?:\r?\n {0,3}\2`*[ \t]*(?=\r?\n|$)|$)|(~{3,})[^\n]*\r?\n[\s\S]*?(?:\r?\n {0,3}\3~*[ \t]*(?=\r?\n|$)|$)))|`([^`\n\r]+)`/g;
     let currentIndex = 0;
 
     for (const match of content.matchAll(codeTokenPattern)) {
-      const [fullMatch, fencedValue, inlineCodeValue] = match;
+      const [fullMatch, fencedValue, , , inlineCodeValue] = match;
       const matchIndex = match.index ?? 0;
       if (matchIndex > currentIndex) {
         result.push({ type: "text", value: content.slice(currentIndex, matchIndex), offset: currentIndex });

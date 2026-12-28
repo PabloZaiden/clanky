@@ -260,23 +260,28 @@ class GitHubReferenceResolver {
         queue.push(resolve);
         this.hostWaiters.set(hostScopeKey, queue);
       });
+    } else {
+      this.runningPerHost.set(hostScopeKey, running + 1);
     }
-    this.runningPerHost.set(hostScopeKey, (this.runningPerHost.get(hostScopeKey) ?? 0) + 1);
     try {
       return await task();
     } finally {
-      const nextCount = (this.runningPerHost.get(hostScopeKey) ?? 1) - 1;
       const waiters = this.hostWaiters.get(hostScopeKey);
       const nextWaiter = waiters?.shift();
       if (waiters && waiters.length === 0) {
         this.hostWaiters.delete(hostScopeKey);
       }
-      if (nextCount <= 0) {
-        this.runningPerHost.delete(hostScopeKey);
+      if (nextWaiter) {
+        // Transfer this occupied slot directly so concurrent arrivals cannot exceed the cap.
+        nextWaiter();
       } else {
-        this.runningPerHost.set(hostScopeKey, nextCount);
+        const nextCount = (this.runningPerHost.get(hostScopeKey) ?? 1) - 1;
+        if (nextCount <= 0) {
+          this.runningPerHost.delete(hostScopeKey);
+        } else {
+          this.runningPerHost.set(hostScopeKey, nextCount);
+        }
       }
-      nextWaiter?.();
     }
   }
 

@@ -1,5 +1,6 @@
 import {
   GITHUB_REFERENCE_MAX_NUMBER,
+  GitHubReferenceQueryItemSchema,
   isValidGitHubRepositorySlug,
 } from "@/contracts/schemas/github-references";
 
@@ -14,7 +15,8 @@ export interface ParsedGitHubReferenceMatch {
 }
 
 const REFERENCE_PATTERN =
-  /(https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100})\/(?:pull|issues)\/([1-9]\d{0,6})(?:[^\s<>"'`]*)?)|(?:([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}))?#([1-9]\d{0,6})/g;
+  /(https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100})\/(?:pull|issues)\/([^\s<>"'`]+))|(?:([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}))?#([1-9]\d{0,6})/g;
+const URL_NUMBER_SUFFIX_PATTERN = /^([1-9]\d{0,6})(?:$|[/?#])/;
 
 function trimTrailingUrlPunctuation(value: string): string {
   let result = value;
@@ -75,21 +77,26 @@ export function findGitHubReferences(text: string): ParsedGitHubReferenceMatch[]
     if (match[1]) {
       const cleanedUrl = trimTrailingUrlPunctuation(match[1]);
       const repository = match[2] ?? "";
-      const number = Number(match[3] ?? "");
-      if (
-        !isValidGitHubRepositorySlug(repository)
-        || !Number.isSafeInteger(number)
-        || number < 1
-        || number > GITHUB_REFERENCE_MAX_NUMBER
-      ) {
+      const rawSuffix = match[3] ?? "";
+      const trimmedCount = match[1].length - cleanedUrl.length;
+      const trimmedSuffix = trimmedCount > 0 ? rawSuffix.slice(0, Math.max(0, rawSuffix.length - trimmedCount)) : rawSuffix;
+      const numberMatch = URL_NUMBER_SUFFIX_PATTERN.exec(trimmedSuffix);
+      if (!numberMatch) {
+        continue;
+      }
+      const parsed = GitHubReferenceQueryItemSchema.safeParse({
+        repository,
+        number: Number(numberMatch[1]),
+      });
+      if (!parsed.success || !parsed.data.repository) {
         continue;
       }
       matches.push({
         start,
         end: start + cleanedUrl.length,
         rawText: cleanedUrl,
-        repository,
-        number,
+        repository: parsed.data.repository,
+        number: parsed.data.number,
         overrideUrl: cleanedUrl,
       });
       continue;

@@ -1,6 +1,7 @@
 import {
   formatGitHubReferenceKey,
   GITHUB_REFERENCE_MAX_BATCH,
+  GitHubReferenceQueryItemSchema,
   type GitHubReferenceQueryItem,
   type GitHubReferenceResolution,
   type ResolveChatGitHubReferencesResponse,
@@ -21,16 +22,27 @@ interface CachedClientEntry {
   expiresAt: number;
 }
 
-interface ScopeMeta {
+interface ChatScopeMeta {
   /** undefined = unknown, null = no single default repo (e.g. multi-git/non-git), string = owner/repo */
   defaultRepository?: string | null;
   defaultRepositoryExpiresAt: number;
   unavailableUntil: number;
+  retryTimer: ReturnType<typeof setTimeout> | null;
+}
+
+interface ActiveReferenceDemand {
+  chatId: string;
+  chatScopeKey: string;
+  explicitScopeKey: string;
+  repository: string | null;
+  number: number;
+  count: number;
 }
 
 interface PendingBatch {
   chatId: string;
-  scopeKey: string;
+  chatScopeKey: string;
+  explicitScopeKey: string;
   items: Map<string, GitHubReferenceQueryItem>;
   timer: ReturnType<typeof setTimeout> | null;
 }
@@ -51,28 +63,30 @@ function entryKey(scopeKey: string, refKey: string): string {
   return `${scopeKey}\0${refKey}`;
 }
 
-class GitHubReferencesClientStore {
+export class GitHubReferencesClientStore {
   private readonly cache = new Map<string, CachedClientEntry>();
-  private readonly scopeMeta = new Map<string, ScopeMeta>();
+  private readonly chatMeta = new Map<string, ChatScopeMeta>();
+  private readonly activeDemands = new Map<string, Map<string, ActiveReferenceDemand>>();
   private readonly inFlight = new Set<string>();
   private readonly pendingBatches = new Map<string, PendingBatch>();
   private readonly listeners = new Map<string, Set<() => void>>();
 
-  private getOrCreateScopeMeta(scopeKey: string): ScopeMeta {
-    let meta = this.scopeMeta.get(scopeKey);
+  private getOrCreateChatMeta(chatScopeKey: string): ChatScopeMeta {
+    let meta = this.chatMeta.get(chatScopeKey);
     if (!meta) {
       meta = {
         defaultRepository: undefined,
         defaultRepositoryExpiresAt: 0,
         unavailableUntil: 0,
+        retryTimer: null,
       };
-      this.scopeMeta.set(scopeKey, meta);
+      this.chatMeta.set(chatScopeKey, meta);
     }
     return meta;
   }
 
-  private getKnownDefaultRepository(scopeKey: string, now: number): string | null | undefined {
-    const meta = this.scopeMeta.get(scopeKey);
+  private getKnownDefaultRepository(chatScopeKey: string, now: number): string | null | undefined {
+    const meta = this.chatMeta.get(chatScopeKey);
     if (!meta || meta.defaultRepository === undefined) {
       return undefined;
     }
@@ -83,25 +97,35 @@ class GitHubReferencesClientStore {
     return meta.defaultRepository;
   }
 
+  private primaryEntryKey(
+    chatScopeKey: string,
+    explicitScopeKey: string,
+    repository: string | null,
+    number: number,
+  ): string {
+    const refKey = formatGitHubReferenceKey(repository, number);
+    return entryKey(repository ? explicitScopeKey : chatScopeKey, refKey);
+  }
+
   private resolveEffectiveKey(
-    scopeKey: string,
+    chatScopeKey: string,
+    explicitScopeKey: string,
     repository: string | null,
     number: number,
     now: number,
   ): { primaryKey: string; aliasKey: string | null } {
-    const directRefKey = formatGitHubReferenceKey(repository, number);
-    const primaryKey = entryKey(scopeKey, directRefKey);
-    const defaultRepo = this.getKnownDefaultRepository(scopeKey, now);
+    const primaryKey = this.primaryEntryKey(chatScopeKey, explicitScopeKey, repository, number);
+    const defaultRepo = this.getKnownDefaultRepository(chatScopeKey, now);
     if (!repository && defaultRepo) {
       return {
         primaryKey,
-        aliasKey: entryKey(scopeKey, formatGitHubReferenceKey(defaultRepo, number)),
+        aliasKey: entryKey(explicitScopeKey, formatGitHubReferenceKey(defaultRepo, number)),
       };
     }
     if (repository && defaultRepo && repository.toLowerCase() === defaultRepo.toLowerCase()) {
       return {
         primaryKey,
-        aliasKey: entryKey(scopeKey, formatGitHubReferenceKey(null, number)),
+        aliasKey: entryKey(chatScopeKey, formatGitHubReferenceKey(null, number)),
       };
     }
     return { primaryKey, aliasKey: null };
@@ -127,13 +151,51 @@ class GitHubReferencesClientStore {
     }
   }
 
+  private clearCooldownRetry(chatScopeKey: string): void {
+    const meta = this.chatMeta.get(chatScopeKey);
+    if (meta && meta.retryTimer !== null) {
+      clearTimeout(meta.retryTimer);
+      meta.retryTimer = null;
+    }
+  }
+
+  private scheduleCooldownRetry(chatScopeKey: string, now: number): void {
+    const meta = this.chatMeta.get(chatScopeKey);
+    if (!meta || meta.unavailableUntil <= now) {
+      return;
+    }
+    const demands = this.activeDemands.get(chatScopeKey);
+    if (!demands || demands.size === 0) {
+      this.clearCooldownRetry(chatScopeKey);
+      return;
+    }
+    if (meta.retryTimer !== null) {
+      return;
+    }
+    const delayMs = Math.max(0, meta.unavailableUntil - now);
+    meta.retryTimer = setTimeout(() => {
+      meta.retryTimer = null;
+      const currentDemands = this.activeDemands.get(chatScopeKey);
+      if (!currentDemands || currentDemands.size === 0) {
+        return;
+      }
+      const retryNow = Date.now();
+      if (meta.unavailableUntil > retryNow) {
+        this.scheduleCooldownRetry(chatScopeKey, retryNow);
+        return;
+      }
+      this.retryActiveDemands(chatScopeKey, retryNow);
+    }, delayMs);
+  }
+
   subscribe(
-    scopeKey: string,
+    chatScopeKey: string,
+    explicitScopeKey: string,
     repository: string | null,
     number: number,
     listener: () => void,
   ): () => void {
-    const key = entryKey(scopeKey, formatGitHubReferenceKey(repository, number));
+    const key = this.primaryEntryKey(chatScopeKey, explicitScopeKey, repository, number);
     let set = this.listeners.get(key);
     if (!set) {
       set = new Set();
@@ -151,12 +213,19 @@ class GitHubReferencesClientStore {
   }
 
   getSnapshot(
-    scopeKey: string,
+    chatScopeKey: string,
+    explicitScopeKey: string,
     repository: string | null,
     number: number,
   ): GitHubReferenceResolution | null {
     const now = Date.now();
-    const { primaryKey, aliasKey } = this.resolveEffectiveKey(scopeKey, repository, number, now);
+    const { primaryKey, aliasKey } = this.resolveEffectiveKey(
+      chatScopeKey,
+      explicitScopeKey,
+      repository,
+      number,
+      now,
+    );
     const direct = this.cache.get(primaryKey);
     if (direct && direct.expiresAt > now) {
       return direct.resolution;
@@ -172,33 +241,94 @@ class GitHubReferencesClientStore {
 
   request(
     chatId: string,
-    scopeKey: string,
+    chatScopeKey: string,
+    explicitScopeKey: string,
     repository: string | null,
     number: number,
-  ): void {
+  ): () => void {
     if (getDemoStorage() !== undefined) {
-      return;
+      return () => {};
+    }
+
+    const parsed = GitHubReferenceQueryItemSchema.safeParse(
+      repository ? { repository, number } : { number },
+    );
+    if (!parsed.success) {
+      return () => {};
+    }
+    const validRepository = parsed.data.repository ?? null;
+    const validNumber = parsed.data.number;
+
+    const refKey = formatGitHubReferenceKey(validRepository, validNumber);
+    let scopeDemands = this.activeDemands.get(chatScopeKey);
+    if (!scopeDemands) {
+      scopeDemands = new Map();
+      this.activeDemands.set(chatScopeKey, scopeDemands);
+    }
+    const existing = scopeDemands.get(refKey);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      scopeDemands.set(refKey, {
+        chatId,
+        chatScopeKey,
+        explicitScopeKey,
+        repository: validRepository,
+        number: validNumber,
+        count: 1,
+      });
     }
 
     const now = Date.now();
-    if (this.getSnapshot(scopeKey, repository, number) !== null) {
+    this.enqueueReference(chatId, chatScopeKey, explicitScopeKey, validRepository, validNumber, now);
+
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const currentScopeDemands = this.activeDemands.get(chatScopeKey);
+      const demand = currentScopeDemands?.get(refKey);
+      if (!currentScopeDemands || !demand) {
+        return;
+      }
+      demand.count -= 1;
+      if (demand.count <= 0) {
+        currentScopeDemands.delete(refKey);
+      }
+      if (currentScopeDemands.size === 0) {
+        this.activeDemands.delete(chatScopeKey);
+        this.clearCooldownRetry(chatScopeKey);
+      }
+    };
+  }
+
+  private enqueueReference(
+    chatId: string,
+    chatScopeKey: string,
+    explicitScopeKey: string,
+    repository: string | null,
+    number: number,
+    now: number,
+  ): void {
+    if (this.getSnapshot(chatScopeKey, explicitScopeKey, repository, number) !== null) {
       return;
     }
 
-    const meta = this.scopeMeta.get(scopeKey);
+    const meta = this.chatMeta.get(chatScopeKey);
     if (meta && meta.unavailableUntil > now) {
+      this.scheduleCooldownRetry(chatScopeKey, now);
       return;
     }
 
-    const knownDefaultRepo = this.getKnownDefaultRepository(scopeKey, now);
+    const knownDefaultRepo = this.getKnownDefaultRepository(chatScopeKey, now);
     if (!repository && knownDefaultRepo === null) {
       return;
     }
 
     const refKey = formatGitHubReferenceKey(repository, number);
-    const fullKey = entryKey(scopeKey, refKey);
+    const fullKey = this.primaryEntryKey(chatScopeKey, explicitScopeKey, repository, number);
     const canonicalFullKey = !repository && knownDefaultRepo
-      ? entryKey(scopeKey, formatGitHubReferenceKey(knownDefaultRepo, number))
+      ? entryKey(explicitScopeKey, formatGitHubReferenceKey(knownDefaultRepo, number))
       : fullKey;
 
     if (this.inFlight.has(fullKey) || this.inFlight.has(canonicalFullKey)) {
@@ -209,7 +339,8 @@ class GitHubReferencesClientStore {
     if (!batch) {
       batch = {
         chatId,
-        scopeKey,
+        chatScopeKey,
+        explicitScopeKey,
         items: new Map(),
         timer: null,
       };
@@ -252,20 +383,26 @@ class GitHubReferencesClientStore {
 
     for (let index = 0; index < allEntries.length; index += GITHUB_REFERENCE_MAX_BATCH) {
       const slice = allEntries.slice(index, index + GITHUB_REFERENCE_MAX_BATCH);
-      void this.sendBatch(batch.chatId, batch.scopeKey, slice);
+      void this.sendBatch(batch.chatId, batch.chatScopeKey, batch.explicitScopeKey, slice);
     }
   }
 
   private async sendBatch(
     chatId: string,
-    scopeKey: string,
+    chatScopeKey: string,
+    explicitScopeKey: string,
     entries: ReadonlyArray<readonly [string, GitHubReferenceQueryItem]>,
   ): Promise<void> {
     const trackedKeys: string[] = [];
     const references: GitHubReferenceQueryItem[] = [];
 
-    for (const [refKey, item] of entries) {
-      const fullKey = entryKey(scopeKey, refKey);
+    for (const [, item] of entries) {
+      const fullKey = this.primaryEntryKey(
+        chatScopeKey,
+        explicitScopeKey,
+        item.repository ?? null,
+        item.number,
+      );
       if (this.inFlight.has(fullKey)) {
         continue;
       }
@@ -291,29 +428,35 @@ class GitHubReferencesClientStore {
       );
 
       const now = Date.now();
-      const meta = this.getOrCreateScopeMeta(scopeKey);
-      meta.defaultRepository = response.defaultRepository;
-      meta.defaultRepositoryExpiresAt = now + DEFAULT_REPO_TTL_MS;
-      if (!response.available) {
-        meta.unavailableUntil = now + UNAVAILABLE_COOLDOWN_MS;
-      } else {
-        meta.unavailableUntil = 0;
+      const meta = this.getOrCreateChatMeta(chatScopeKey);
+      if (response.available || response.defaultRepository !== null) {
+        meta.defaultRepository = response.defaultRepository;
+        meta.defaultRepositoryExpiresAt = now + DEFAULT_REPO_TTL_MS;
       }
 
+      let hasUnavailableResult = !response.available;
       const keysToNotify = new Set<string>();
       for (const [refKey, resolution] of Object.entries(response.results)) {
+        if (resolution.status === "unavailable") {
+          hasUnavailableResult = true;
+          continue;
+        }
         const ttl = ttlForClientResolution(resolution);
         if (ttl === null) continue;
 
-        const fullKey = entryKey(scopeKey, refKey);
+        const isBare = refKey.startsWith("#");
+        const fullKey = entryKey(isBare ? chatScopeKey : explicitScopeKey, refKey);
         this.setCacheEntry(fullKey, resolution, ttl, now);
         keysToNotify.add(fullKey);
 
         if (response.defaultRepository) {
-          if (refKey.startsWith("#")) {
+          if (isBare) {
             const number = Number(refKey.slice(1));
             if (Number.isSafeInteger(number) && number > 0) {
-              const explicitKey = entryKey(scopeKey, formatGitHubReferenceKey(response.defaultRepository, number));
+              const explicitKey = entryKey(
+                explicitScopeKey,
+                formatGitHubReferenceKey(response.defaultRepository, number),
+              );
               this.setCacheEntry(explicitKey, resolution, ttl, now);
               keysToNotify.add(explicitKey);
             }
@@ -326,7 +469,7 @@ class GitHubReferencesClientStore {
               && Number.isSafeInteger(number)
               && number > 0
             ) {
-              const bareKey = entryKey(scopeKey, formatGitHubReferenceKey(null, number));
+              const bareKey = entryKey(chatScopeKey, formatGitHubReferenceKey(null, number));
               this.setCacheEntry(bareKey, resolution, ttl, now);
               keysToNotify.add(bareKey);
             }
@@ -334,16 +477,90 @@ class GitHubReferencesClientStore {
         }
       }
 
+      const failedExplicitKeys = new Set<string>();
+      for (const [, item] of entries) {
+        if (item.repository) {
+          const refKey = formatGitHubReferenceKey(item.repository, item.number);
+          const resolution = response.results[refKey];
+          if (!resolution || resolution.status === "unavailable") {
+            failedExplicitKeys.add(refKey);
+          }
+        }
+      }
+
+      if (hasUnavailableResult) {
+        meta.unavailableUntil = Math.max(meta.unavailableUntil, now + UNAVAILABLE_COOLDOWN_MS);
+        this.scheduleCooldownRetry(chatScopeKey, now);
+        this.schedulePeerExplicitRetries(chatScopeKey, explicitScopeKey, failedExplicitKeys, now);
+      } else {
+        const wasInCooldown = meta.unavailableUntil > now;
+        meta.unavailableUntil = 0;
+        this.clearCooldownRetry(chatScopeKey);
+        if (wasInCooldown) {
+          this.retryActiveDemands(chatScopeKey, now);
+        }
+      }
+
       for (const key of keysToNotify) {
         this.notifyKey(key);
       }
     } catch {
-      const meta = this.getOrCreateScopeMeta(scopeKey);
-      meta.unavailableUntil = Date.now() + UNAVAILABLE_COOLDOWN_MS;
+      const now = Date.now();
+      const meta = this.getOrCreateChatMeta(chatScopeKey);
+      meta.unavailableUntil = Math.max(meta.unavailableUntil, now + UNAVAILABLE_COOLDOWN_MS);
+      this.scheduleCooldownRetry(chatScopeKey, now);
+      const failedExplicitKeys = new Set<string>();
+      for (const [, item] of entries) {
+        if (item.repository) {
+          failedExplicitKeys.add(formatGitHubReferenceKey(item.repository, item.number));
+        }
+      }
+      this.schedulePeerExplicitRetries(chatScopeKey, explicitScopeKey, failedExplicitKeys, now);
     } finally {
       for (const key of trackedKeys) {
         this.inFlight.delete(key);
       }
+    }
+  }
+
+  private retryActiveDemands(chatScopeKey: string, now: number): void {
+    const currentDemands = this.activeDemands.get(chatScopeKey);
+    if (!currentDemands || currentDemands.size === 0) {
+      return;
+    }
+    for (const demand of currentDemands.values()) {
+      this.enqueueReference(
+        demand.chatId,
+        demand.chatScopeKey,
+        demand.explicitScopeKey,
+        demand.repository,
+        demand.number,
+        now,
+      );
+    }
+  }
+
+  private schedulePeerExplicitRetries(
+    sourceChatScopeKey: string,
+    explicitScopeKey: string,
+    failedExplicitKeys: ReadonlySet<string>,
+    now: number,
+  ): void {
+    if (failedExplicitKeys.size === 0) return;
+    for (const [peerChatScopeKey, demands] of this.activeDemands.entries()) {
+      if (peerChatScopeKey === sourceChatScopeKey) continue;
+      let matched = false;
+      for (const refKey of failedExplicitKeys) {
+        const demand = demands.get(refKey);
+        if (demand && demand.explicitScopeKey === explicitScopeKey) {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) continue;
+      const peerMeta = this.getOrCreateChatMeta(peerChatScopeKey);
+      peerMeta.unavailableUntil = Math.max(peerMeta.unavailableUntil, now + UNAVAILABLE_COOLDOWN_MS);
+      this.scheduleCooldownRetry(peerChatScopeKey, now);
     }
   }
 }

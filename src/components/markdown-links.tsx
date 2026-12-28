@@ -1,4 +1,5 @@
 import { memo, useState, type ReactNode } from "react";
+import { GitHubReferenceQueryItemSchema } from "@/contracts/schemas/github-references";
 import { GitHubReferenceLink, useGitHubReference } from "./log-viewer/github-reference-links";
 
 const GITHUB_RESERVED_ROOTS = new Set([
@@ -275,13 +276,14 @@ const EnrichedGitHubExternalLink = memo(function EnrichedGitHubExternalLink({
   parsedGitHub: Extract<ParsedGitHubLink, { number: string }>;
   deferred?: boolean;
 }) {
-  const repository = `${parsedGitHub.owner}/${parsedGitHub.repo}`;
-  const number = Number(parsedGitHub.number);
-  const validNumber = Number.isSafeInteger(number) && number >= 1;
+  const parsedQuery = GitHubReferenceQueryItemSchema.safeParse({
+    repository: `${parsedGitHub.owner}/${parsedGitHub.repo}`,
+    number: Number(parsedGitHub.number),
+  });
   const resolution = useGitHubReference(
-    repository,
-    validNumber ? number : 0,
-    deferred || !validNumber,
+    parsedQuery.success ? (parsedQuery.data.repository ?? null) : null,
+    parsedQuery.success ? parsedQuery.data.number : 0,
+    deferred || !parsedQuery.success,
   );
 
   if (resolution?.status === "found") {

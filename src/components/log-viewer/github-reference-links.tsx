@@ -25,8 +25,10 @@ import { renderRevealedText } from "./streaming-text";
 
 export interface GitHubReferenceContextValue {
   chatId: string;
-  /** Shared cache scope (workspace-scoped when available, otherwise chat-scoped). */
-  scopeKey: string;
+  /** Per-chat scope for bare `#123` references, default repository, and cooldowns. */
+  chatScopeKey: string;
+  /** Workspace-shared scope (when available) for explicitly qualified `owner/repo#123` references on the same host. */
+  explicitScopeKey: string;
 }
 
 const GitHubReferenceContext = createContext<GitHubReferenceContextValue | null>(null);
@@ -42,9 +44,11 @@ export function GitHubReferenceProvider({
 }) {
   const value = useMemo<GitHubReferenceContextValue | null>(() => {
     if (!chatId) return null;
+    const chatScopeKey = `chat:${chatId}`;
     return {
       chatId,
-      scopeKey: workspaceId ? `workspace:${workspaceId}` : `chat:${chatId}`,
+      chatScopeKey,
+      explicitScopeKey: workspaceId ? `workspace:${workspaceId}` : chatScopeKey,
     };
   }, [chatId, workspaceId]);
 
@@ -68,34 +72,49 @@ export function useGitHubReference(
   deferred = false,
 ): GitHubReferenceResolution | null {
   const context = useContext(GitHubReferenceContext);
-  const scopeKey = context?.scopeKey ?? null;
   const chatId = context?.chatId ?? null;
+  const chatScopeKey = context?.chatScopeKey ?? null;
+  const explicitScopeKey = context?.explicitScopeKey ?? null;
 
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
-      if (!scopeKey) return () => {};
-      return githubReferencesStore.subscribe(scopeKey, repository, number, onStoreChange);
+      if (!chatScopeKey || !explicitScopeKey) return () => {};
+      return githubReferencesStore.subscribe(
+        chatScopeKey,
+        explicitScopeKey,
+        repository,
+        number,
+        onStoreChange,
+      );
     },
-    [scopeKey, repository, number],
+    [chatScopeKey, explicitScopeKey, repository, number],
   );
 
   const getSnapshot = useCallback(
-    () => (scopeKey ? githubReferencesStore.getSnapshot(scopeKey, repository, number) : null),
-    [scopeKey, repository, number],
+    () => (chatScopeKey && explicitScopeKey
+      ? githubReferencesStore.getSnapshot(chatScopeKey, explicitScopeKey, repository, number)
+      : null),
+    [chatScopeKey, explicitScopeKey, repository, number],
   );
 
   const resolution = useSyncExternalStore(
-    scopeKey ? subscribe : NOOP_SUBSCRIBE,
-    scopeKey ? getSnapshot : NULL_SNAPSHOT,
+    chatScopeKey && explicitScopeKey ? subscribe : NOOP_SUBSCRIBE,
+    chatScopeKey && explicitScopeKey ? getSnapshot : NULL_SNAPSHOT,
     NULL_SNAPSHOT,
   );
 
   useEffect(() => {
-    if (!chatId || !scopeKey || deferred || resolution !== null) {
+    if (!chatId || !chatScopeKey || !explicitScopeKey || deferred || resolution !== null) {
       return;
     }
-    githubReferencesStore.request(chatId, scopeKey, repository, number);
-  }, [chatId, scopeKey, repository, number, deferred, resolution]);
+    return githubReferencesStore.request(
+      chatId,
+      chatScopeKey,
+      explicitScopeKey,
+      repository,
+      number,
+    );
+  }, [chatId, chatScopeKey, explicitScopeKey, repository, number, deferred, resolution]);
 
   return resolution;
 }

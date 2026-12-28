@@ -153,10 +153,19 @@ export class ChatDirectoryService {
       const workspace = isWorkspaceChat(chat)
         ? await this.state.getWorkspace(getChatWorkspaceId(chat))
         : null;
-      const disableDefaultRepository = Boolean(
-        chat.state.worktree?.group || workspace?.workspaceType === "multi-git",
+      const chatBaseDirectory = chat.config.useWorktree
+        ? chat.config.directory
+        : (chat.state.session?.binding?.directory ?? chat.config.directory);
+      const matchesWorkspaceDirectory = Boolean(
+        workspace && executionPathsEqual(chatBaseDirectory, workspace.directory),
       );
-      const persistedRepoUrl = workspace?.workspaceType === "git" ? workspace.repoUrl ?? null : null;
+      const disableDefaultRepository = Boolean(
+        chat.state.worktree?.group
+        || (workspace?.workspaceType === "multi-git" && matchesWorkspaceDirectory),
+      );
+      const persistedRepoUrl = workspace?.workspaceType === "git" && matchesWorkspaceDirectory
+        ? workspace.repoUrl ?? null
+        : null;
       return githubReferenceResolver.resolveBatch(
         {
           ownerId,
