@@ -145,13 +145,20 @@ export class OpenCodeSessionService {
   ): Promise<void> {
     const entries = this.dependencies.client.experimental.session.instructions.entry;
     const key = "clanky.guidance";
-    const value = buildAgentInstructions({
+    const base = buildAgentInstructions({
       controlTools: binding.controlTools,
       operationTools: this.dependencies.controlTools.hasOperationTools(sessionID),
       htmlArtifacts: this.dependencies.controlTools.hasHtmlTools(sessionID),
       chatId: binding.controlChatId,
       customInstructions,
     });
+    const sections = [
+      ...(base ? [base] : []),
+      ...(binding.questionPolicy === "interactive" ? [
+        "When asking the user questions with the native form tool, use only plain string, select, multiselect, boolean, number, or integer fields; do not use conditional (`when`), hidden, regex/format-constrained, or external fields.",
+      ] : []),
+    ];
+    const value = sections.length > 0 ? sections.join("\n\n") : undefined;
     if (options?.isNewSession) {
       if (value) await entries.put({ sessionID, key, value });
       return;
