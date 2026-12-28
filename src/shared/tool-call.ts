@@ -84,7 +84,13 @@ export function isToolCallDetailsStale(
 
 export function createToolCallSummary(
   tool: ToolCallRecord,
-  metadata: { hasInput?: boolean; hasOutput?: boolean; hasImagePreview?: boolean; detailRevision?: string } = {},
+  metadata: {
+    hasInput?: boolean;
+    hasOutput?: boolean;
+    hasImagePreview?: boolean;
+    detailRevision?: string;
+    resolvedTargetName?: string;
+  } = {},
 ): ToolCallSummary {
   const summaryTool = { ...tool, input: htmlToolSummaryInput(tool.name, tool.input) };
   const hasImagePreview = !(isHtmlToolName(tool.name) && tool.name.endsWith("_preview"))
@@ -92,6 +98,10 @@ export function createToolCallSummary(
   const kind = inferToolCallKind(summaryTool, { hasImagePreview });
   const compactInput = compactToolSummaryInput(summaryTool, kind);
   const detailRevision = metadata.detailRevision ?? tool.detailRevision;
+  const summaryContext = {
+    hasImagePreview,
+    ...(metadata.resolvedTargetName !== undefined ? { resolvedTargetName: metadata.resolvedTargetName } : {}),
+  };
   return {
     id: tool.id,
     name: tool.name,
@@ -99,7 +109,7 @@ export function createToolCallSummary(
     status: tool.status,
     timestamp: tool.timestamp,
     ...(tool.completedAt !== undefined ? { completedAt: tool.completedAt } : {}),
-    summary: getToolCallSummary(summaryTool, kind, { hasImagePreview }),
+    summary: getToolCallSummary(summaryTool, kind, summaryContext),
     kind,
     outputLabel: getToolCallOutputLabel(kind, tool.status),
     outputType: typeof tool.output === "string" ? "text" : "json",

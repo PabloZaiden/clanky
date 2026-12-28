@@ -1,14 +1,6 @@
-import { useCallback, useContext, useLayoutEffect, useRef, type DependencyList } from "react";
-import { ChatReadingPositions } from "../../hooks/chat-state-context";
-import type { ConversationViewerProps } from "./types";
+import { useCallback, useLayoutEffect, useRef, type DependencyList } from "react";
 import { isDocumentVisible, useDocumentVisibility } from "../../hooks/useDocumentVisibility";
 import { isEditableShortcutTarget } from "../app-shell/shell-shortcuts";
-
-const BOTTOM_THRESHOLD_PX = 48;
-
-function isNearBottom(element: HTMLElement): boolean {
-  return element.scrollHeight - element.scrollTop - element.clientHeight <= BOTTOM_THRESHOLD_PX;
-}
 
 // A size query around the history makes WebKit restyle every message on every
 // frame of a sidebar toggle. Only the breakpoint and scrollbar affect the CSS.
@@ -24,10 +16,6 @@ function fitTranscript(container: HTMLElement) {
   }
 }
 
-function isRenderSentinel(element: Element): boolean {
-  return element.hasAttribute("data-render-sentinel");
-}
-
 function readingAnchor(container: HTMLElement, content: HTMLElement) {
   const top = container.getBoundingClientRect().top;
   const rows = content.children;
@@ -38,160 +26,61 @@ function readingAnchor(container: HTMLElement, content: HTMLElement) {
     if (rows[mid]!.getBoundingClientRect().bottom <= top) start = mid + 1;
     else end = mid;
   }
-  while (start < rows.length && isRenderSentinel(rows[start]!)) {
-    start += 1;
-  }
-  let row = rows.item(start);
-  if (!row) {
-    for (let index = rows.length - 1; index >= 0; index -= 1) {
-      if (!isRenderSentinel(rows[index]!)) {
-        row = rows[index]!;
-        break;
-      }
-    }
-  }
+  const row = rows.item(start);
   return row && { row, offset: row.getBoundingClientRect().top - top };
 }
 
-export function useStickyBottomScroll(
-  dependencies: DependencyList,
-  readingWindow?: ConversationViewerProps["readingWindow"],
-  canPinToBottom = true,
-) {
+export function useStickyBottomScroll(dependencies: DependencyList, chatId?: string) {
   const visible = useDocumentVisibility();
-  const positions = useContext(ChatReadingPositions);
-  const scrollKey = readingWindow?.chatId;
-  const cursor = useRef(readingWindow?.nextCursor);
-  useLayoutEffect(() => { cursor.current = readingWindow?.nextCursor; }, [readingWindow?.nextCursor]);
-  const canPinToBottomRef = useRef(canPinToBottom);
-  useLayoutEffect(() => {
-    canPinToBottomRef.current = canPinToBottom;
-    if (!canPinToBottom) {
-      isPinnedToBottomRef.current = false;
-    }
-  }, [canPinToBottom]);
   const containerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const isPinnedToBottomRef = useRef(true);
   const wasVisibleRef = useRef(visible);
   const lastVisibleScrollTopRef = useRef(0);
-  const animationFrameRef = useRef<number | null>(null);
-  const scheduledScrollTopRef = useRef(0);
   const pendingPrependScrollRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
-  const pendingAnchorScrollRef = useRef<{ row: Element; offset: number } | null>(null);
-
-  const cancelScheduledScroll = useCallback(() => {
-    if (animationFrameRef.current === null) {
-      return;
-    }
-    cancelAnimationFrame(animationFrameRef.current);
-    animationFrameRef.current = null;
-  }, []);
-
-  const scrollToBottomIfPinned = useCallback(() => {
-    if (!wasVisibleRef.current || !isDocumentVisible()) {
-      return;
-    }
-    const currentContainer = containerRef.current;
-    if (!currentContainer) {
-      return;
-    }
-    const wasPinnedWhenScheduled = isPinnedToBottomRef.current;
-    const scheduledScrollTop = currentContainer.scrollTop;
-    if (!wasPinnedWhenScheduled) {
-      return;
-    }
-    scheduledScrollTopRef.current = scheduledScrollTop;
-
-    cancelScheduledScroll();
-    animationFrameRef.current = requestAnimationFrame(() => {
-      animationFrameRef.current = null;
-      if (!wasVisibleRef.current || !isDocumentVisible()) {
-        return;
-      }
-      const container = containerRef.current;
-      if (!container) {
-        return;
-      }
-      const stayedNearScheduledPosition = container.scrollTop >= scheduledScrollTop - BOTTOM_THRESHOLD_PX;
-      if (!isPinnedToBottomRef.current && !isNearBottom(container) && !stayedNearScheduledPosition) {
-        return;
-      }
-
-      isPinnedToBottomRef.current = true;
-      container.scrollTop = container.scrollHeight;
-      isPinnedToBottomRef.current = isNearBottom(container);
-    });
-  }, [cancelScheduledScroll]);
 
   const preserveScrollPosition = useCallback(() => {
     const container = containerRef.current;
     if (!container) {
       return;
     }
-    pendingAnchorScrollRef.current = null;
     pendingPrependScrollRef.current = {
       scrollHeight: container.scrollHeight,
       scrollTop: container.scrollTop,
     };
   }, []);
 
-  const preserveAnchorScrollPosition = useCallback(() => {
-    const container = containerRef.current;
-    const content = contentRef.current;
-    if (!container || !content) {
-      return;
-    }
-    const anchor = readingAnchor(container, content);
-    if (anchor) {
-      pendingPrependScrollRef.current = null;
-      pendingAnchorScrollRef.current = anchor;
-      return;
-    }
-    preserveScrollPosition();
-  }, [preserveScrollPosition]);
-
   const releaseBottomPin = useCallback(() => {
     isPinnedToBottomRef.current = false;
     if (containerRef.current) {
       lastVisibleScrollTopRef.current = containerRef.current.scrollTop;
     }
-    cancelScheduledScroll();
-  }, [cancelScheduledScroll]);
+  }, []);
 
   const cancelPreservedScrollPosition = useCallback(() => {
     pendingPrependScrollRef.current = null;
-    pendingAnchorScrollRef.current = null;
   }, []);
 
   useLayoutEffect(() => {
     const container = containerRef.current;
-    if (!container || !scrollKey) return;
+    if (!container || !chatId) return;
     fitTranscript(container);
-    if (!positions) return;
-    const position = positions.get(scrollKey);
-    const anchor = position && container.querySelector<HTMLElement>(`[data-message-anchor="${CSS.escape(position.message)}"]`);
-    isPinnedToBottomRef.current = true;
-    if (position && anchor) {
-      container.scrollTop += anchor.getBoundingClientRect().top - container.getBoundingClientRect().top - position.offset;
-      lastVisibleScrollTopRef.current = container.scrollTop;
-      isPinnedToBottomRef.current = false;
-    }
-    return () => {
-      positions.delete(scrollKey);
-      if (isPinnedToBottomRef.current) return;
-      const top = container.getBoundingClientRect().top;
-      const message = Array.from(container.querySelectorAll<HTMLElement>("[data-message-anchor]"))
-        .find((node) => node.getBoundingClientRect().bottom > top);
-      if (!message?.dataset["messageAnchor"]) return;
-      positions.set(scrollKey, {
-        message: message.dataset["messageAnchor"],
-        offset: message.getBoundingClientRect().top - top,
-        nextCursor: cursor.current,
-      });
-      if (positions.size > 50) positions.delete(positions.keys().next().value!);
+    const followLatest = () => {
+      isPinnedToBottomRef.current = true;
+      container.scrollTop = container.scrollHeight;
     };
-  }, [positions, scrollKey]);
+    followLatest();
+    // Selecting the current chat does not change the route or remount the transcript.
+    const handleSelection = (event: MouseEvent) => {
+      if (event.defaultPrevented) return;
+      const button = event.composedPath().find((node) => node instanceof HTMLButtonElement);
+      if (button?.ariaCurrent !== "page") return;
+      const selection = button.querySelector<HTMLElement>("[data-clanky-chat-selection]");
+      if (selection?.dataset["clankyChatSelection"] === chatId) followLatest();
+    };
+    document.addEventListener("click", handleSelection);
+    return () => document.removeEventListener("click", handleSelection);
+  }, [chatId]);
 
   useLayoutEffect(() => {
     // WebKit can deliver a resumed scroll before its visibility event.
@@ -216,10 +105,13 @@ export function useStickyBottomScroll(
       scrollTop = container.scrollTop;
       anchor = content && !isPinnedToBottomRef.current ? readingAnchor(container, content) : null;
     };
+    const startScrollingUp = () => {
+      if (container.scrollHeight > container.clientHeight) releaseBottomPin();
+    };
     const handleWheel = (event: WheelEvent) => {
       if (event.defaultPrevented || !event.deltaY) return;
       userScrolling = true;
-      if (event.deltaY < 0) releaseBottomPin();
+      if (event.deltaY < 0) startScrollingUp();
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || isEditableShortcutTarget(event.target)) {
@@ -230,7 +122,7 @@ export function useStickyBottomScroll(
         || event.key === " " && event.shiftKey
       ) {
         userScrolling = true;
-        releaseBottomPin();
+        startScrollingUp();
       } else if (event.key === "ArrowDown" || event.key === "PageDown" || event.key === "End" || event.key === " ") {
         userScrolling = true;
       }
@@ -243,7 +135,7 @@ export function useStickyBottomScroll(
       const currentY = event.touches.length === 1 ? event.touches[0]?.clientY ?? null : null;
       if (touchY !== null && currentY !== null && currentY !== touchY) {
         userScrolling = true;
-        if (currentY > touchY) releaseBottomPin();
+        if (currentY > touchY) startScrollingUp();
       }
       touchY = currentY;
     };
@@ -266,15 +158,8 @@ export function useStickyBottomScroll(
         // A shorter transcript can clamp the old position to its new end.
         if (container.scrollTop === Math.min(scrollTop, container.scrollHeight - container.clientHeight)) return;
       }
-      const isCurrentlyNearBottom = canPinToBottomRef.current && isNearBottom(container);
-      if (
-        animationFrameRef.current !== null &&
-        !isCurrentlyNearBottom &&
-        Math.abs(container.scrollTop - scheduledScrollTopRef.current) > BOTTOM_THRESHOLD_PX
-      ) {
-        cancelScheduledScroll();
-      }
-      isPinnedToBottomRef.current = isCurrentlyNearBottom;
+      // Only allow for fractional scrollTop rounding, not the start of a swipe.
+      isPinnedToBottomRef.current = container.scrollHeight - container.clientHeight - container.scrollTop <= 1;
       recordLayout();
     };
 
@@ -286,7 +171,7 @@ export function useStickyBottomScroll(
     container.addEventListener("touchmove", handleTouchMove, { passive: true });
     const observer = typeof ResizeObserver !== "undefined" && content
       ? new ResizeObserver(() => {
-        if (scrollKey) fitTranscript(container);
+        if (chatId) fitTranscript(container);
         // Correct the position before paint. Waiting for another animation
         // frame exposes earlier messages throughout a sidebar transition.
         if (isPinnedToBottomRef.current) {
@@ -315,54 +200,31 @@ export function useStickyBottomScroll(
       container.removeEventListener("touchmove", handleTouchMove);
       observer?.disconnect();
     };
-  }, [visible, scrollKey, cancelScheduledScroll, releaseBottomPin]);
+  }, [visible, chatId, releaseBottomPin]);
 
   useLayoutEffect(() => {
     const resuming = visible && !wasVisibleRef.current;
     wasVisibleRef.current = visible;
-    if (!visible) {
-      return cancelScheduledScroll;
-    }
+    if (!visible || !isDocumentVisible()) return;
     const container = containerRef.current;
-    if (!container) {
-      return cancelScheduledScroll;
-    }
-    const pendingAnchorScroll = pendingAnchorScrollRef.current;
-    if (pendingAnchorScroll) {
-      pendingAnchorScrollRef.current = null;
-      const content = contentRef.current;
-      if (content && pendingAnchorScroll.row.parentElement === content) {
-        container.scrollTop += pendingAnchorScroll.row.getBoundingClientRect().top
-          - container.getBoundingClientRect().top
-          - pendingAnchorScroll.offset;
-        lastVisibleScrollTopRef.current = container.scrollTop;
-        return cancelScheduledScroll;
-      }
-    }
+    if (!container) return;
     const pendingPrependScroll = pendingPrependScrollRef.current;
     if (pendingPrependScroll) {
       pendingPrependScrollRef.current = null;
       container.scrollTop = pendingPrependScroll.scrollTop
         + container.scrollHeight
         - pendingPrependScroll.scrollHeight;
-      return cancelScheduledScroll;
+    } else if (isPinnedToBottomRef.current) {
+      container.scrollTop = container.scrollHeight;
+    } else if (resuming && container.scrollTop !== lastVisibleScrollTopRef.current) {
+      container.scrollTop = lastVisibleScrollTopRef.current;
     }
-    if (resuming && !isPinnedToBottomRef.current) {
-      if (container.scrollTop !== lastVisibleScrollTopRef.current) {
-        container.scrollTop = lastVisibleScrollTopRef.current;
-      }
-      return cancelScheduledScroll;
-    }
-    scrollToBottomIfPinned();
-    return cancelScheduledScroll;
-  }, [...dependencies, visible, scrollToBottomIfPinned, cancelScheduledScroll]);
+  }, [...dependencies, visible]);
 
   return {
     containerRef,
     contentRef,
-    isPinnedToBottomRef,
     preserveScrollPosition,
-    preserveAnchorScrollPosition,
     cancelPreservedScrollPosition,
     releaseBottomPin,
   };

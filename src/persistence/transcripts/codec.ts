@@ -243,31 +243,37 @@ function getEntryId(row: TranscriptRow): string {
     : row.entry_id;
 }
 
-function decodeToolCompletedAt(value: string | null): string | undefined {
+function decodeToolPayloadMeta(value: string | null): {
+  completedAt?: string;
+  resolvedTargetName?: string;
+} {
   if (value === null || value === "{}") {
-    return undefined;
+    return {};
   }
   try {
     const parsed: unknown = JSON.parse(value);
-    if (isRecord(parsed) && isString(parsed["completedAt"])) {
-      return parsed["completedAt"];
+    if (!isRecord(parsed)) {
+      return {};
     }
+    return {
+      ...(isString(parsed["completedAt"]) ? { completedAt: parsed["completedAt"] } : {}),
+      ...(isString(parsed["resolvedTargetName"]) ? { resolvedTargetName: parsed["resolvedTargetName"] } : {}),
+    };
   } catch {
-    return undefined;
+    return {};
   }
-  return undefined;
 }
 
 function createNormalizedTool(
   row: TranscriptRow,
   resource: TranscriptResource,
   includeToolPayload: boolean,
+  completedAt: string | undefined,
 ): ToolCallRecord | null {
   if (row.tool_name === null || row.tool_status === null) {
     return null;
   }
   const toolId = getEntryId(row);
-  const completedAt = decodeToolCompletedAt(row.payload);
   const input = decodeToolValue(
     row.tool_input,
     `${resource}_transcript_tool_input`,
@@ -317,7 +323,8 @@ export function rowToStorageEntry(
     };
   }
 
-  const normalizedTool = createNormalizedTool(row, resource, includeToolPayload);
+  const toolMeta = decodeToolPayloadMeta(row.payload);
+  const normalizedTool = createNormalizedTool(row, resource, includeToolPayload, toolMeta.completedAt);
   if (normalizedTool) {
     return {
       id,
@@ -334,6 +341,9 @@ export function rowToStorageEntry(
         : {}),
       ...(row.tool_has_output !== undefined && row.tool_has_output !== null
         ? { toolHasOutput: row.tool_has_output === 1 }
+        : {}),
+      ...(toolMeta.resolvedTargetName !== undefined
+        ? { toolResolvedTargetName: toolMeta.resolvedTargetName }
         : {}),
     };
   }
