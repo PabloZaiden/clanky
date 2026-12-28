@@ -1,4 +1,4 @@
-import { memo, useId, useMemo, useState } from "react";
+import { memo, useCallback, useMemo } from "react";
 import type { ToolGroupEntryBase } from "./types";
 import type { ToolCallData } from "@/shared";
 import type { ToolCallKind } from "@/shared/tool-call-presentation";
@@ -6,6 +6,8 @@ import {
   formatTime,
   isToolCallInProgress,
 } from "./utils";
+import { ActivityIndicator } from "./activity-indicator";
+import { LazyDetails } from "./lazy-details";
 import { ToolEntry } from "./tool-entry";
 import { getToolMeta } from "./tool-inference";
 import { useToolHarnessActivityMap } from "../harness-activity";
@@ -20,8 +22,6 @@ interface ToolGroupEntryProps {
   toolPathDisplayRoot?: string;
   onLoadToolDetails?: (toolCallId: string) => Promise<ToolCallData | null>;
 }
-
-const INLINE_TOOL_GROUP_THRESHOLD = 3;
 
 interface ToolCategoryLabels {
   singular: string;
@@ -136,78 +136,59 @@ export const ToolGroupEntry = memo(function ToolGroupEntry({
   toolPathDisplayRoot,
   onLoadToolDetails,
 }: ToolGroupEntryProps) {
-  const [isExpanded, setIsExpanded] = useState(false);
-  const panelId = useId();
-  const labelId = useId();
   const activitiesByToolId = useToolHarnessActivityMap();
   const header = useMemo(
     () => getToolGroupHeader(entry, toolPathDisplayRoot, activitiesByToolId),
     [activitiesByToolId, entry, toolPathDisplayRoot]
   );
-  const rows = entry.tools.map((tool) => (
-    <ToolEntry
-      key={`tool-${tool.id}`}
-      data={tool}
-      isActive={isToolCallInProgress(tool)}
-      toolPathDisplayRoot={toolPathDisplayRoot}
-      onLoadToolDetails={onLoadToolDetails}
-    />
-  ));
-
-  if (entry.tools.length < INLINE_TOOL_GROUP_THRESHOLD) {
-    return (
-      <div
-        className={`group ${spacingClass}`.trim()}
-        data-entry-type="tool-group"
-        data-tool-group-inline="true"
-      >
-        <div className="min-w-0">
-          {entry.showTimestamp && (
-            <time className="mb-0.5 block text-[11px] text-[var(--wapp-muted)]" dateTime={entry.timestamp}>
-              {formatTime(entry.timestamp, entry.showDate)}
-            </time>
-          )}
-          <div className="clanky-work-list">
-            {rows}
-          </div>
-        </div>
+  const renderContent = useCallback(
+    () => (
+      <div className="clanky-work-list clanky-work-list-scroll" data-tool-group-panel="true">
+        {entry.tools.map((tool) => (
+          <ToolEntry
+            key={`tool-${tool.id}`}
+            data={tool}
+            isActive={isToolCallInProgress(tool)}
+            toolPathDisplayRoot={toolPathDisplayRoot}
+            onLoadToolDetails={onLoadToolDetails}
+          />
+        ))}
       </div>
-    );
-  }
+    ),
+    [entry.tools, onLoadToolDetails, toolPathDisplayRoot],
+  );
 
   return (
-    <div className={`group ${spacingClass}`.trim()} data-entry-type="tool-group">
-      <div className="min-w-0">
-        <div className="flex min-w-0 items-center justify-between gap-2">
-          <button
-            type="button"
-            className="clanky-work-disclosure"
-            aria-expanded={isExpanded}
-            aria-controls={panelId}
-            id={labelId}
-            onClick={() => setIsExpanded((current) => !current)}
-            data-tool-group-toggle="true"
+    <div
+      className={`group ${spacingClass}`.trim()}
+      data-entry-type="tool-group"
+      data-tool-group-active={entry.isActive ? "true" : "false"}
+    >
+      {entry.showTimestamp && (
+        <time className="mb-1 block text-[11px] text-[var(--wapp-muted)]" dateTime={entry.timestamp}>
+          {formatTime(entry.timestamp, entry.showDate)}
+        </time>
+      )}
+      <LazyDetails
+        summary={
+          <ActivityIndicator
+            active={entry.isActive}
+            label="Working"
+            transitionValue={entry.isActive ? "" : undefined}
+            className="min-w-0"
+            data-tool-group-summary="true"
           >
-            <span className="shrink-0">{header.primary}</span>
-            {header.detail && <span className="min-w-0 truncate">· {header.detail}</span>}
-          </button>
-          {entry.showTimestamp && (
-            <time className="shrink-0 text-[13px] text-[var(--wapp-muted)]" dateTime={entry.timestamp}>
-              {formatTime(entry.timestamp, entry.showDate)}
-            </time>
-          )}
-        </div>
-        <div
-          hidden={!isExpanded}
-          id={panelId}
-          role="region"
-          aria-labelledby={labelId}
-          className="clanky-work-list clanky-work-list-scroll mt-1"
-          data-tool-group-panel="true"
-        >
-          {rows}
-        </div>
-      </div>
+            <span className="inline-flex min-w-0 max-w-full items-center gap-1">
+              <span className="shrink-0">{header.primary}</span>
+              {header.detail && <span className="min-w-0 truncate">· {header.detail}</span>}
+            </span>
+          </ActivityIndicator>
+        }
+        renderContent={renderContent}
+        className="w-full"
+        triggerClassName="clanky-work-disclosure"
+        panelClassName="mt-1"
+      />
     </div>
   );
 });
