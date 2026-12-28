@@ -8,6 +8,7 @@ import { decodeCollaborationResourceReference } from "@/shared/collaboration-ref
 import { formatSidebarRelativeTime } from "../../utils";
 import { ProviderIcon, WorkspaceIdentity } from "../common";
 import { SidebarPullRequestBadge } from "./sidebar-pull-requests";
+import { SidebarQueuedMessagesBadge } from "./sidebar-queued-messages";
 
 export type ActiveWorkSidebarItemType = "Chat" | "Live Voice" | "Terminal";
 
@@ -69,12 +70,14 @@ function ActiveWorkMetadata({
   chatId,
   lastInteractionAt,
   workspace,
+  queuedBadge,
   prBadge,
 }: {
   itemType: ActiveWorkSidebarItemType;
   chatId?: string;
   lastInteractionAt: string;
   workspace?: Workspace;
+  queuedBadge?: ReactNode;
   prBadge?: ReactNode;
 }) {
   const nowMs = useActiveWorkClock();
@@ -84,7 +87,8 @@ function ActiveWorkMetadata({
       {relativeTime ? (
         <small className="min-w-0 truncate"><time dateTime={lastInteractionAt}>{relativeTime}</time></small>
       ) : null}
-      <span data-clanky-chat-selection={chatId} className="ml-auto inline-flex shrink-0 items-center gap-1">
+      <span data-clanky-chat-selection={chatId} className="ml-auto inline-flex shrink-0 items-center gap-1.5">
+        {queuedBadge}
         {prBadge}
         <small>{itemType}</small>
         {workspace ? (
@@ -129,6 +133,7 @@ export function ActiveWorkSidebarItem({
           chatId={visibleChat?.config.id}
           lastInteractionAt={lastInteractionAt}
           workspace={workspace}
+          queuedBadge={visibleChat ? <SidebarQueuedMessagesBadge chat={visibleChat} /> : undefined}
           prBadge={requests?.length ? <SidebarPullRequestBadge requests={requests} /> : undefined}
         />
       )}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, ErrorState, LoadingState, SelectField, type WebAppRoute } from "@pablozaiden/webapp/web";
 import type { Automation, AutomationRun, ChatSnapshot, ChatTranscript } from "@/shared";
 import { isAutomationRunActiveStatus } from "@/shared/automation";
@@ -23,12 +23,17 @@ function StepConversation({ chatId, active }: { chatId: string; active: boolean 
     baseUrl: `/api/chats/${encodeURIComponent(chatId)}`,
     decodeSnapshot: (snapshot) => ({ resource: snapshot.config, transcript: snapshot.transcript }),
   });
+  const githubReferenceScope = useMemo(
+    () => ({ chatId, workspaceId: resource.resource?.workspaceId }),
+    [chatId, resource.resource?.workspaceId],
+  );
   if (resource.error || resource.notFound) return <ErrorState title="Conversation unavailable" description={resource.error ?? undefined} />;
   if (resource.loading && !resource.resource) return <LoadingState title="Loading conversation" />;
   const { transcript } = resource;
   return <ConversationViewer id="automation-step-conversation" maxHeight="32rem"
     messages={transcript.messages} logs={transcript.logs} toolCalls={transcript.toolCalls}
-    isActive={active} markdownEnabled={markdownEnabled} onLoadToolDetails={resource.loadToolDetails}
+    isActive={active} markdownEnabled={markdownEnabled} githubReferenceScope={githubReferenceScope}
+    onLoadToolDetails={resource.loadToolDetails}
     hasOlderTranscript={transcript.hasOlder} onLoadMoreTranscript={resource.loadMoreTranscript}
     onLoadFullTranscript={resource.loadFullTranscript} loadingTranscript={resource.loadingTranscript} />;
 }

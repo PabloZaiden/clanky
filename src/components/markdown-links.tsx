@@ -1,4 +1,6 @@
-import { useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
+import { GitHubReferenceQueryItemSchema } from "@/contracts/schemas/github-references";
+import { GitHubReferenceLink, useGitHubReference } from "./log-viewer/github-reference-links";
 
 const GITHUB_RESERVED_ROOTS = new Set([
   "about",
@@ -265,12 +267,60 @@ function ExternalLinkFavicon({ url }: { url: URL }) {
   );
 }
 
+const EnrichedGitHubExternalLink = memo(function EnrichedGitHubExternalLink({
+  href,
+  parsedGitHub,
+  deferred = false,
+}: {
+  href: string;
+  parsedGitHub: Extract<ParsedGitHubLink, { number: string }>;
+  deferred?: boolean;
+}) {
+  const parsedQuery = GitHubReferenceQueryItemSchema.safeParse({
+    repository: `${parsedGitHub.owner}/${parsedGitHub.repo}`,
+    number: Number(parsedGitHub.number),
+  });
+  const resolution = useGitHubReference(
+    parsedQuery.success ? (parsedQuery.data.repository ?? null) : null,
+    parsedQuery.success ? parsedQuery.data.number : 0,
+    deferred || !parsedQuery.success,
+  );
+
+  if (resolution?.status === "found") {
+    return (
+      <GitHubReferenceLink
+        item={resolution.item}
+        showRepository={true}
+        hrefOverride={href}
+      />
+    );
+  }
+
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={href}
+      data-markdown-link-kind="github"
+      className="inline text-[var(--wapp-primary)] no-underline underline-offset-2 hover:underline"
+    >
+      <span className="mr-1 inline-flex align-[-0.14em] no-underline">
+        <GitHubIcon />
+      </span>
+      {renderGitHubLabel(parsedGitHub)}
+    </a>
+  );
+});
+
 export function MarkdownExternalLink({
   href,
   children,
+  deferGitHubReference = false,
 }: {
   href?: string;
   children: ReactNode;
+  deferGitHubReference?: boolean;
 }) {
   const parsedUrl = href ? parseHttpUrl(href) : null;
 
@@ -290,7 +340,19 @@ export function MarkdownExternalLink({
 
   const github = isGitHubHost(parsedUrl.hostname);
   const parsedGitHub = github ? parseGitHubUrl(parsedUrl) : null;
-  const formattedContent = parsedGitHub && isRawUrlText(children, href)
+  const isRawUrl = Boolean(parsedGitHub && isRawUrlText(children, href));
+
+  if (isRawUrl && parsedGitHub && (parsedGitHub.kind === "pr" || parsedGitHub.kind === "issue")) {
+    return (
+      <EnrichedGitHubExternalLink
+        href={href}
+        parsedGitHub={parsedGitHub}
+        deferred={deferGitHubReference}
+      />
+    );
+  }
+
+  const formattedContent = isRawUrl && parsedGitHub
     ? renderGitHubLabel(parsedGitHub)
     : children;
 

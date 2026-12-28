@@ -278,6 +278,10 @@ export class ChatManager {
     return new ChatDirectoryService(this.services.state).getRepositoryContext(chatId, repository);
   }
 
+  resolveGitHubReferences(chatId: string, references: readonly import("@/contracts/schemas/github-references").GitHubReferenceQueryItem[]) {
+    return new ChatDirectoryService(this.services.state).resolveGitHubReferences(chatId, references);
+  }
+
   withCachedPullRequests(chats: Chat[], includePrivate: boolean): Promise<Chat[]> {
     const directory = new ChatDirectoryService(this.services.state);
     return Promise.all(chats.map((chat) => directory.withCachedPullRequests(chat, includePrivate)));

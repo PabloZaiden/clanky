@@ -152,7 +152,7 @@ export const MeshHarnessEventSchema = z.intersection(z.discriminatedUnion("type"
   z.object({ type: z.literal("activity.changed"), activity: HarnessActivitySchema.optional() }),
   z.object({ type: z.literal("user.message"), content: z.string(), messageId: Id.optional() }),
   z.object({ type: z.literal("message.start"), messageId: Id }),
-  z.object({ type: z.literal("message.delta"), content: z.string(), messageId: Id.optional() }),
+  z.object({ type: z.literal("message.delta"), content: z.string(), messageId: Id.optional(), complete: z.boolean().optional() }),
   z.object({
     type: z.literal("message.complete"),
     content: z.string(),
