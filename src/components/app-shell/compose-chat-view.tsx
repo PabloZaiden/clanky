@@ -576,7 +576,8 @@ export function ComposeChatView({
                   if (agentSelection === "__custom__") return "Custom path…";
                   const matched = discoveredAgents.find((agent) => agent.path === agentSelection);
                   if (!matched) return agentSelection;
-                  return matched.kind === "automation" ? `${matched.name} (Automation)` : matched.name;
+                  const baseLabel = matched.kind === "automation" ? `${matched.name} (Automation)` : matched.name;
+                  return matched.issue ? `${baseLabel} — Invalid` : baseLabel;
                 })()}
                 onChange={(next) => {
                   setAgentSelection(next);
