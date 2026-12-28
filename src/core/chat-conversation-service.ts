@@ -21,6 +21,7 @@ import type {
   TranscriptChangeSet,
 } from "@/shared";
 import { createTranscriptChangeSet, shouldIncludeConversationTranscriptLog } from "@/shared";
+import { retainAcceptedSubmissionIds } from "@/shared/harness-control";
 import { attachmentUploadService } from "./attachment-upload-service";
 import {
   ChatBusyError,
@@ -384,7 +385,6 @@ export class ChatConversationService implements ChatConversationPort {
       content: input.message,
       attachments: input.attachments.length > 0 ? input.attachments : undefined,
       timestamp: createTimestamp(),
-      ...(messageSubmissionIds ? { submissionIds: messageSubmissionIds } : {}),
     };
     const requeueOnLimit: QueuedChatMessage[] | undefined = options.requeueOnLimit?.length
       ? [...options.requeueOnLimit]
@@ -568,28 +568,37 @@ export class ChatConversationService implements ChatConversationPort {
           activeTurn,
           onAdmitted: async () => {
             const appendOnAdmission = deferQueuedMessage && !deferUntilAccepted;
+            const admittedMessage: MessageData = messageSubmissionIds?.length
+              ? { ...userMessage, submissionIds: messageSubmissionIds }
+              : userMessage;
+            activeTurn.message = admittedMessage;
             const updated = await this.state.mutateState(chat.config.id, (latest) => {
               const remainingQueuedMessages = latest.state.queuedMessages?.filter(
                 (entry) => !options.clearQueuedMessageIds?.includes(entry.id),
               );
+              const acceptedSubmissionIds = retainAcceptedSubmissionIds(
+                latest.state.harness?.acceptedSubmissionIds,
+                messageSubmissionIds,
+              );
               return {
                 ...latest.state,
                 messages: appendOnAdmission
-                  ? [...latest.state.messages.filter((message) => message.id !== userMessage.id), userMessage]
+                  ? [...latest.state.messages.filter((message) => message.id !== admittedMessage.id), admittedMessage]
                   : latest.state.messages,
                 queuedMessages: remainingQueuedMessages,
                 harness: {
                   ...latest.state.harness,
+                  ...(acceptedSubmissionIds ? { acceptedSubmissionIds } : {}),
                   ...(deferUntilAccepted && latest.state.session?.binding?.nativeId ? {
                     deferredTurn: {
                       nativeId: latest.state.session.binding.nativeId,
                       message: {
-                        id: userMessage.id,
+                        id: admittedMessage.id,
                         role: "user" as const,
-                        content: userMessage.content,
-                        ...(userMessage.attachments ? { attachments: userMessage.attachments } : {}),
-                        timestamp: userMessage.timestamp,
-                        ...(userMessage.submissionIds?.length ? { submissionIds: userMessage.submissionIds } : {}),
+                        content: admittedMessage.content,
+                        ...(admittedMessage.attachments ? { attachments: admittedMessage.attachments } : {}),
+                        timestamp: admittedMessage.timestamp,
+                        ...(admittedMessage.submissionIds?.length ? { submissionIds: admittedMessage.submissionIds } : {}),
                       },
                       ...(activeTurn.requeueOnLimit?.length ? {
                         requeueOnLimit: activeTurn.requeueOnLimit.map((entry) => ({
@@ -606,7 +615,7 @@ export class ChatConversationService implements ChatConversationPort {
                     },
                   } : {}),
                   inputs: clearAdmittedAndOrphanedUnknownReceipts(latest.state.harness?.inputs, {
-                    admittedInputIds: [userMessage.id, ...(options.clearQueuedMessageIds ?? [])],
+                    admittedInputIds: [admittedMessage.id, ...(options.clearQueuedMessageIds ?? [])],
                     queuedMessages: remainingQueuedMessages,
                     questions: latest.state.harness?.questions,
                   }),
@@ -615,7 +624,7 @@ export class ChatConversationService implements ChatConversationPort {
             });
             if (appendOnAdmission) {
               activeTurn.persistedInTranscript = true;
-              this.emitMessage(updated, userMessage);
+              this.emitMessage(updated, admittedMessage);
             }
             this.state.emitChatUpdated(updated);
           },
@@ -2611,6 +2620,10 @@ export class ChatConversationService implements ChatConversationPort {
     const binding = chat.state.session?.binding;
     if (!binding) throw new Error("Steered input requires an owned conversation.");
     const transcriptMessage = message.transcriptMessage;
+    const acceptedSubmissionIds = retainAcceptedSubmissionIds(
+      chat.state.harness?.acceptedSubmissionIds,
+      message.submissionId ? [message.submissionId] : undefined,
+    );
     return this.appendMessage(chat, (transcriptMessage && chat.state.messages.find(
       (entry) => entry.id === transcriptMessage.id,
     )) ?? transcriptMessage ?? {
@@ -2621,6 +2634,7 @@ export class ChatConversationService implements ChatConversationPort {
       queuedMessages: chat.state.queuedMessages?.filter((entry) => entry.id !== message.id),
       harness: {
         ...chat.state.harness,
+        ...(acceptedSubmissionIds ? { acceptedSubmissionIds } : {}),
         inputs: retainHarnessInputReceipt(chat.state.harness?.inputs ?? [], {
           conversation: binding, admission, submittedAt: message.createdAt,
         }),

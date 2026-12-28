@@ -20,7 +20,7 @@ import { isBlobMessageAttachment, type BlobMessageAttachment } from "@/shared/me
 import { createTimestamp } from "@/shared/events";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { HarnessError } from "../backends/harness-errors";
-import type { HarnessInputAdmission } from "@/shared/harness-control";
+import { retainAcceptedSubmissionIds, type HarnessInputAdmission } from "@/shared/harness-control";
 import { isHarnessInputValidationError, retainHarnessInputReceipt } from "./harness-input-ledger";
 import { DomainError, isDomainError } from "../domain/domain-error";
 import type { ChatQuestionService } from "./chat-question-service";
@@ -694,10 +694,17 @@ export class ChatInteractionService implements ChatInteractionPort {
       if ((current.state.queuedMessages?.length ?? 0) >= 200) {
         throw new HarnessError("harness_input_capacity", "Queued input capacity reached.");
       }
+      const nextHarness = updateQuestionAnswerStatus(current.state.harness, queuedMessage.id, "queued");
+      const acceptedSubmissionIds = retainAcceptedSubmissionIds(
+        nextHarness?.acceptedSubmissionIds,
+        input.submissionId ? [input.submissionId] : undefined,
+      );
       return {
         ...current.state,
         queuedMessages: [...(current.state.queuedMessages ?? []), queuedMessage],
-        harness: updateQuestionAnswerStatus(current.state.harness, queuedMessage.id, "queued"),
+        harness: acceptedSubmissionIds
+          ? { ...nextHarness, acceptedSubmissionIds }
+          : nextHarness,
         lastActivityAt: now,
       };
     });

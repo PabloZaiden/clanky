@@ -153,6 +153,9 @@ export function hasAcceptedChatSubmission(
   if (!submissionId) {
     return false;
   }
+  if (chat.state.harness?.acceptedSubmissionIds?.includes(submissionId)) {
+    return true;
+  }
   if (chat.state.messages?.some((message) => (
     message.role === "user" && message.submissionIds?.includes(submissionId)
   ))) {

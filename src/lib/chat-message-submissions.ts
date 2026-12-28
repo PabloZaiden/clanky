@@ -99,6 +99,8 @@ const EMPTY_SNAPSHOT: ChatMessageSubmissionSnapshot = {
 
 const RECONCILE_TRANSIENT_BACKOFF_MS = [350, 800] as const;
 const RECONCILE_CONFIRM_DELAY_MS = 250;
+const RECONCILE_STARTING_POLL_MS = 500;
+const RECONCILE_STARTING_MAX_MS = 120_000;
 
 const records = new Map<string, ChatSubmissionRecord>();
 let lastObservedScope = "";
@@ -435,6 +437,7 @@ async function probeAcceptedSubmission(
 ): Promise<{ accepted: true; snapshot: ChatSnapshot } | { accepted: false }> {
   let cleanMissCount = 0;
   let transientAttempt = 0;
+  let startingObservedAt: number | null = null;
 
   while (isStillCurrent() && !entry.reconciled) {
     await waitForForegroundAndOnline(entry, signal);
@@ -463,6 +466,15 @@ async function probeAcceptedSubmission(
       }
       if (hasAcceptedChatSubmission(snapshot, submissionId, snapshot.transcript.messages)) {
         return { accepted: true, snapshot };
+      }
+      if (snapshot.state.status === "starting") {
+        // Server dispatch is still preparing/connecting and has neither admitted nor failed yet.
+        startingObservedAt ??= Date.now();
+        if (Date.now() - startingObservedAt < RECONCILE_STARTING_MAX_MS) {
+          cleanMissCount = 0;
+          await waitInterruptibleDelay(RECONCILE_STARTING_POLL_MS, entry, signal);
+          continue;
+        }
       }
       cleanMissCount += 1;
       if (cleanMissCount >= 2) {
