@@ -388,6 +388,26 @@ async function sendInput(session: Session | undefined, params: Record<string, un
 }
 
 async function handleProjectInput(session: Session): Promise<boolean> {
+  if (session.prompt.includes("[copilot-soft-cap]")) {
+    event(session, "session.error", {
+      errorType: "session_limits",
+      errorCode: "ai_credit_soft_cap_exhausted",
+      retryAfterSeconds: 60,
+      message: "AI credit soft cap exhausted.",
+    });
+    idle(session);
+    return true;
+  }
+  if (session.prompt.includes("[copilot-auth-expired]")) {
+    event(session, "session.error", {
+      errorType: "authentication",
+      errorCode: "no_account",
+      statusCode: 401,
+      message: "Copilot session authentication expired.",
+    });
+    idle(session);
+    return true;
+  }
   if (session.prompt.includes("[agent-instructions-check]")) {
     finish(session, await instructionReport(session.systemMessageContent ?? null, session.skillRoots));
     return true;

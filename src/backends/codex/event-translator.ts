@@ -129,7 +129,7 @@ export class CodexEventTranslator {
           details: { provider: "codex", adapter: "codex", nativeCode, status },
         };
       }
-      const failure = providerFailure(info === "usageLimitExceeded" ? { kind: "quota" }
+      const failure = providerFailure(info === "usageLimitExceeded" || info === "sessionBudgetExceeded" ? { kind: "quota" }
         : info === "rateLimitExceeded" ? { kind: "rate_limit" } : undefined);
       return { ...failure, details: {
         ...failure.details, nativeCode,

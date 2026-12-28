@@ -269,6 +269,12 @@ export async function runCodexTurn(
     await store.setQuotaExhaustedUntilMs(undefined);
     return finishTurn(`Codex handled after reset: ${prompt}`);
   }
+  if (prompt.includes("Hit Codex session budget")) {
+    await store.setQuotaExhaustedUntilMs(undefined);
+    await store.failTurn(active, "Session budget exceeded.", "sessionBudgetExceeded");
+    notifyCodexTurnCompleted(active, rpc);
+    return;
+  }
   if (prompt.includes("Hit Codex quota without reset signal")) {
     if (!thread.turns.slice(0, -1).some((entry) => entry.error?.codexErrorInfo === "usageLimitExceeded")) {
       await store.setQuotaExhaustedUntilMs(undefined);
