@@ -129,9 +129,15 @@ export function buildSidebarDomainNodes({
       route: { view: "compose", kind: "chat", scopeId: workspaceId },
     } : undefined;
     const sessions = items.filter((item) => item.route?.view === "terminal");
-    const secondary = (key: string, title: string, children: SidebarNode[], sectionIcon: SidebarNode["sectionIcon"]): SidebarNode[] =>
+    const secondary = (
+      key: string,
+      title: string,
+      children: SidebarNode[],
+      sectionIcon: SidebarNode["sectionIcon"],
+      dock?: SidebarNode["dock"],
+    ): SidebarNode[] =>
       children.length ? [{
-        type: "section", id: `${node.id}:${key}`, title, children, sectionIcon, badge: String(children.length), defaultCollapsed: true,
+        type: "section", id: `${node.id}:${key}`, title, children, sectionIcon, badge: String(children.length), defaultCollapsed: true, dock,
       }] : [];
     const scheduled = workspaceId ? automationsByWorkspace.get(workspaceId) ?? [] : [];
     return {
@@ -139,9 +145,9 @@ export function buildSidebarDomainNodes({
       children: [
         { type: "section", id: `${node.id}:chats`, title: "Chats", sectionStyle: "heading", sectionIcon: createElement(ChatIcon), children: open,
           action: newChat, emptyLabel: "No active chats" },
-        ...secondary("done", "Done", chats.filter(done), createElement(InboxClearIcon)),
         ...secondary("automations", "Automations", scheduled, createElement(AutomationIcon)),
         ...secondary("terminals", "Terminals", sessions, createElement(TerminalIcon)),
+        ...secondary("done", "Done", chats.filter(done), createElement(InboxClearIcon), "bottom"),
       ],
     };
   }
@@ -161,10 +167,11 @@ export function buildSidebarDomainNodes({
       type: "section", id: "active-work", title: "Chats", sectionStyle: "hidden", sectionIcon: createElement(ChatIcon),
       children: activeChats.map(workNode), emptyLabel: "All caught up", emptyIcon: createElement(InboxClearIcon),
     },
-    {
-      type: "section", id: "done", title: "Done", destination: "explore", sectionIcon: createElement(InboxClearIcon),
-      children: history.map(workNode), emptyLabel: "No completed chats",
-    },
+    ...(history.length > 0 ? [{
+      type: "section" as const, id: "done", title: "Done", sectionIcon: createElement(InboxClearIcon),
+      badge: String(history.length), defaultCollapsed: true, dock: "bottom" as const,
+      children: history.map(workNode),
+    }] : []),
     {
       type: "section" as const,
       id: "workspaces",

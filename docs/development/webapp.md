@@ -180,15 +180,19 @@ cannot be listed. If a Mesh server cannot load the full tree but can list the
 initial directory, that view loads folders on demand without changing the
 saved preference.
 
-The sidebar opens on standalone chats without a heading. **Explore → Done**
-opens completed chats without reactivating them. Keep saved pins for completed
-chats hidden until they resume. **Explore** also lists workspaces, archived workspaces,
-terminals, workers and Trash where available. Search across the
+The sidebar opens on standalone chats without a heading. When completed chats
+exist, a collapsible **Done** section is docked at the bottom of the sidebar
+above **Explore** so users can open completed chats across all workspaces and
+workers without reactivating them; the inbox-clear state remains visible when
+only completed chats remain. Keep saved pins for completed
+chats hidden until they resume. **Explore** lists workspaces, archived workspaces,
+terminals, workers, Stats and Trash where available. Search across the
 authorized snapshot, omitting obscured items and duplicate results.
 
 Opening a workspace from any entry point shows its overview and scopes the
-sidebar to its chats, Done, automations and terminals. Workers show only their
-own chats and terminals. Preserve inherited privacy and access rules.
+sidebar to its chats, automations and terminals, with its collapsible **Done**
+section docked at the bottom above **Explore**. Workers show only their
+own chats, docked **Done**, and terminals. Preserve inherited privacy and access rules.
 Lists sort by most recent interaction (the newer of a chat user message
 or actual status transition, or a terminal connection, falling back to creation).
 Chat status-transition times are persisted server timestamps; assistant output,
