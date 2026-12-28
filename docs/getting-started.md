@@ -127,8 +127,8 @@ conversations, and close the panel to return to the chat.
 
 **Diff**, in the chat's top-right menu, shows committed branch changes and pending
 changes, including new files. Individual patches load only when you expand a
-file; new-file line counts appear after opening it. Select the chat title to
-open **Chat info** for repository details and **Usage**. A compact row shows the
+file; new-file line counts appear after opening it. Choose **Info** in the chat
+header for repository details and **Usage**. A compact row shows the
 actual branch, truncated when needed; select it to copy the complete name.
 An existing PR appears as a linked number with a green open, red closed or
 purple merged icon. An open PR takes priority; otherwise the most recently

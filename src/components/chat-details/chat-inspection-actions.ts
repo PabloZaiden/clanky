@@ -16,7 +16,7 @@ export function chatInfoAction(
 ): ActionMenuItem {
   return {
     id: "chat-info",
-    label: "Chat info",
+    label: "Info",
     icon: createElement(InfoIcon),
     systemImage: "info.circle",
     group: "inspect",

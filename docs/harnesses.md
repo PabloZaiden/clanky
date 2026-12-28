@@ -351,7 +351,7 @@ shows cumulative counters separately, including chats predating turn tracking.
 Do not add these totals to the timeline. **Partial** means some counts are
 missing; a dash means a metric was unavailable.
 
-Choose **Chat info** in the chat header to open **Chat info**. **Usage** shows three rows
+Choose **Info** in the chat header to open **Info**. **Usage** shows three rows
 when token counts are available: **Input tokens**, **Output tokens**,
 and **Cached**. Cached is the percentage of total input read from the prompt
 cache; cache writes are not included in that percentage. It is unavailable
