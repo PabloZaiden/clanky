@@ -66,11 +66,13 @@ export function useActiveWorkClock(): number {
 
 function ActiveWorkMetadata({
   itemType,
+  chatId,
   lastInteractionAt,
   workspace,
   prBadge,
 }: {
   itemType: ActiveWorkSidebarItemType;
+  chatId?: string;
   lastInteractionAt: string;
   workspace?: Workspace;
   prBadge?: ReactNode;
@@ -82,7 +84,7 @@ function ActiveWorkMetadata({
       {relativeTime ? (
         <small className="min-w-0 truncate"><time dateTime={lastInteractionAt}>{relativeTime}</time></small>
       ) : null}
-      <span className="ml-auto inline-flex shrink-0 items-center gap-1">
+      <span data-clanky-chat-selection={chatId} className="ml-auto inline-flex shrink-0 items-center gap-1">
         {prBadge}
         <small>{itemType}</small>
         {workspace ? (
@@ -124,6 +126,7 @@ export function ActiveWorkSidebarItem({
       metadata={(
         <ActiveWorkMetadata
           itemType={itemType}
+          chatId={visibleChat?.config.id}
           lastInteractionAt={lastInteractionAt}
           workspace={workspace}
           prBadge={requests?.length ? <SidebarPullRequestBadge requests={requests} /> : undefined}

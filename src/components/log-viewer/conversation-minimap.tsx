@@ -70,20 +70,12 @@ export const ConversationMinimap = memo(function ConversationMinimap({
   containerRef,
   contentRef,
   onBeforeJump,
-  onEnsureMessageVisible,
-  renderedWindowKey,
-  isAtConversationEnd = true,
-  windowLeadingTurnId = null,
 }: {
   messages: TranscriptMessage[];
   localDayKey: number;
   containerRef: RefObject<HTMLDivElement | null>;
   contentRef: RefObject<HTMLDivElement | null>;
   onBeforeJump: () => void;
-  onEnsureMessageVisible?: (messageId: string) => boolean;
-  renderedWindowKey?: string;
-  isAtConversationEnd?: boolean;
-  windowLeadingTurnId?: string | null;
 }) {
   const userTurnsCacheRef = useRef<{
     userMessages: TranscriptMessage[];
@@ -153,9 +145,8 @@ export const ConversationMinimap = memo(function ConversationMinimap({
   const touchScrubRef = useRef<TouchScrubState | null>(null);
   const scrubAutoScrollFrameRef = useRef(0);
   const suppressNextClickRef = useRef<{ turnId: string; until: number } | null>(null);
-  const pendingJumpRef = useRef<{ turnId: string; behavior: ScrollBehavior } | null>(null);
 
-  const computeActiveTurn = useCallback((): void => {
+  const computeActiveTurn = useCallback((anchors: NodeListOf<HTMLElement>): void => {
     if (touchScrubRef.current) {
       return;
     }
@@ -165,28 +156,15 @@ export const ConversationMinimap = memo(function ConversationMinimap({
     }
 
     const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight <= 24;
-    if (isAtConversationEnd && nearBottom) {
+    if (nearBottom) {
       setActiveTurnId(turns[turns.length - 1]?.id ?? null);
       return;
     }
 
     const containerRect = container.getBoundingClientRect();
     const referenceY = containerRect.top + Math.min(120, containerRect.height * 0.25);
-    const anchors = container.querySelectorAll<HTMLElement>('[data-message-role="user"][data-message-anchor]');
-    if (anchors.length === 0) {
-      const fallbackTurnId = windowLeadingTurnId && turnsById.has(windowLeadingTurnId)
-        ? windowLeadingTurnId
-        : turns[0]!.id;
-      setActiveTurnId(fallbackTurnId);
-      return;
-    }
-
-    const firstAnchor = anchors[0]!;
-    if (firstAnchor.getBoundingClientRect().top > referenceY) {
-      const firstId = firstAnchor.dataset["messageAnchor"];
-      const firstTurn = firstId ? turnsById.get(firstId) : undefined;
-      const precedingTurn = firstTurn && firstTurn.index > 1 ? turns[firstTurn.index - 2] : turns[0];
-      setActiveTurnId(precedingTurn?.id ?? turns[0]!.id);
+    if (!anchors.length || anchors[0]!.getBoundingClientRect().top > referenceY) {
+      setActiveTurnId(turns[0]!.id);
       return;
     }
 
@@ -205,7 +183,7 @@ export const ConversationMinimap = memo(function ConversationMinimap({
     }
     const activeId = anchors[best]!.dataset["messageAnchor"];
     setActiveTurnId(activeId && turnsById.has(activeId) ? activeId : turns[0]!.id);
-  }, [containerRef, isAtConversationEnd, turns, turnsById, windowLeadingTurnId]);
+  }, [containerRef, turns, turnsById]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -217,6 +195,7 @@ export const ConversationMinimap = memo(function ConversationMinimap({
 
     let frame = 0;
     const shell = container.parentElement;
+    const anchors = container.querySelectorAll<HTMLElement>('[data-message-role="user"][data-message-anchor]');
     const updateMetrics = () => {
       const shellWidth = shell?.clientWidth ?? container.clientWidth;
       const shouldShow = shellWidth >= MIN_SHELL_WIDTH_PX
@@ -224,7 +203,7 @@ export const ConversationMinimap = memo(function ConversationMinimap({
         && container.scrollHeight > container.clientHeight + MIN_OVERFLOW_PX;
       setVisible(shouldShow);
       if (shouldShow) {
-        computeActiveTurn();
+        computeActiveTurn(anchors);
       }
     };
 
@@ -301,14 +280,9 @@ export const ConversationMinimap = memo(function ConversationMinimap({
       `[data-message-anchor="${CSS.escape(turnId)}"]`,
     );
     if (!anchor) {
-      if (onEnsureMessageVisible?.(turnId)) {
-        pendingJumpRef.current = { turnId, behavior };
-        setActiveTurnId(turnId);
-      }
       return;
     }
 
-    pendingJumpRef.current = null;
     onBeforeJump();
     setActiveTurnId(turnId);
 
@@ -322,26 +296,7 @@ export const ConversationMinimap = memo(function ConversationMinimap({
       top: targetScrollTop,
       behavior: behavior === "smooth" && prefersReducedMotion ? "auto" : behavior,
     });
-  }, [containerRef, onBeforeJump, onEnsureMessageVisible]);
-
-  useEffect(() => {
-    const pending = pendingJumpRef.current;
-    if (!pending) {
-      return;
-    }
-    const container = containerRef.current;
-    if (!container) {
-      return;
-    }
-    const anchor = container.querySelector<HTMLElement>(
-      `[data-message-anchor="${CSS.escape(pending.turnId)}"]`,
-    );
-    if (!anchor) {
-      return;
-    }
-    pendingJumpRef.current = null;
-    scrollToTurn(pending.turnId, pending.behavior);
-  }, [containerRef, renderedWindowKey, scrollToTurn]);
+  }, [containerRef, onBeforeJump]);
 
   const showTooltipForTick = useCallback((turn: MinimapTurn, element: HTMLButtonElement) => {
     const rail = railRef.current;

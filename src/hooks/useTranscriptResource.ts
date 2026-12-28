@@ -149,7 +149,6 @@ export interface UseTranscriptResourceOptions<TResource, TSnapshot> {
   baseUrl: string;
   metadataUrl?: string;
   initialResource?: TResource | null;
-  initialWindow?: Pick<TranscriptSnapshotOptions, "since" | "full">;
   performanceDiagnostics?: boolean;
   resourceState?: TranscriptResourceState<TResource>;
   decodeSnapshot: (snapshot: TSnapshot) => TranscriptResourceSnapshot<TResource>;
@@ -258,7 +257,7 @@ export function useTranscriptResource<TResource, TSnapshot>(
   const { resourceId, resourceLabel, baseUrl, metadataUrl, stream, initialResource = null, resourceState } = options;
   const settings = useRef(options);
   settings.current = options;
-  const initialCacheUrl = buildSnapshotUrl(baseUrl, options.initialWindow ?? {});
+  const initialCacheUrl = buildSnapshotUrl(baseUrl);
   const initialCached = readTranscriptCache<TResource>(initialCacheUrl);
   const [localResource, setLocalResource] = useState<TResource | null>(
     initialCached ? (options.mergeResource?.(initialResource, initialCached.resource) ?? initialCached.resource) : initialResource,
@@ -278,7 +277,7 @@ export function useTranscriptResource<TResource, TSnapshot>(
   const realtimeStatusRef = useRef<"connecting" | "open" | "closed">("connecting");
   const metadataErrorRef = useRef<Error | undefined>(undefined);
   const metadataControllerRef = useRef<AbortController | null>(null);
-  const windowRef = useRef<TranscriptSnapshotOptions>(options.initialWindow ?? {});
+  const windowRef = useRef<TranscriptSnapshotOptions>({});
   const historyRef = useRef<ChatTranscript | null>(null);
   const historyController = useRef<AbortController | null>(null);
   const sync = useRef<ReturnType<typeof createVersionedSyncController<
@@ -348,7 +347,7 @@ export function useTranscriptResource<TResource, TSnapshot>(
       if (controller.signal.aborted || syncTranscriptCacheScope() !== requestScope) return;
       setResource((current) => {
         const merged = settings.current.mergeResource?.(current, incoming) ?? incoming;
-        const cacheUrl = buildSnapshotUrl(baseUrl, settings.current.initialWindow ?? {});
+        const cacheUrl = buildSnapshotUrl(baseUrl);
         const cached = readTranscriptCache<TResource>(cacheUrl, requestScope);
         if (cached) {
           writeTranscriptCache(cacheUrl, { ...cached, etag: null, resource: merged }, requestScope);
@@ -378,10 +377,9 @@ export function useTranscriptResource<TResource, TSnapshot>(
 
   useEffect(() => {
     const effectScope = syncTranscriptCacheScope();
-    const initialWindow = settings.current.initialWindow ?? {};
-    const initialUrl = buildSnapshotUrl(baseUrl, initialWindow);
+    const initialUrl = buildSnapshotUrl(baseUrl);
     const cachedInitial = readTranscriptCache<TResource>(initialUrl, effectScope);
-    windowRef.current = initialWindow;
+    windowRef.current = {};
     historyRef.current = null;
     metadataControllerRef.current?.abort();
     metadataControllerRef.current = null;
@@ -490,7 +488,7 @@ export function useTranscriptResource<TResource, TSnapshot>(
     let pendingPrefetch: Promise<void> | null = null;
     if (!cachedInitial) {
       prefetchController = new AbortController();
-      pendingPrefetch = fetchSnapshotRequest(initialUrl, initialWindow, prefetchController.signal)
+      pendingPrefetch = fetchSnapshotRequest(initialUrl, {}, prefetchController.signal)
         .then((result) => {
           if (disposed || committedTranscript || syncTranscriptCacheScope() !== effectScope) return;
           if (result.status !== 200) return;
