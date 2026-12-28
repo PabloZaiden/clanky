@@ -4,6 +4,7 @@ import type { WorkspaceFileEntry } from "@/shared";
 import { getFileExplorerFileMetadataApi } from "../../hooks/workspaceFileActions";
 import type { TranscriptFileLinkContext, TranscriptFileLinkTarget } from "./types";
 import { renderRevealedText } from "./streaming-text";
+import { splitPlainTextGitHubReferenceParts, useGitHubReferenceContext } from "./github-reference-links";
 
 const log = createLogger("transcript-file-links");
 
@@ -586,19 +587,40 @@ function trimTrailingPathPunctuation(value: string): { candidate: string; traili
   return { candidate, trailing };
 }
 
+export interface TranscriptTextRenderOptions {
+  enableGitHubReferences?: boolean;
+  deferTrailingGitHubReference?: boolean;
+}
+
 function splitPlainTextPathParts({
   content,
   fileLinkContext,
   revealFrom = content.length,
   offset = 0,
+  enableGitHubReferences = false,
+  deferTrailingGitHubReference = false,
 }: {
   content: string;
   fileLinkContext?: TranscriptFileLinkContext;
   revealFrom?: number;
   offset?: number;
+  enableGitHubReferences?: boolean;
+  deferTrailingGitHubReference?: boolean;
 }): ReactNode[] {
+  const renderSegment = (segment: string, segmentOffset: number, isTrailing: boolean): ReactNode[] => {
+    if (enableGitHubReferences) {
+      return splitPlainTextGitHubReferenceParts({
+        content: segment,
+        offset: segmentOffset,
+        revealFrom,
+        deferTrailing: deferTrailingGitHubReference && isTrailing,
+      });
+    }
+    return [renderRevealedText(segment, segmentOffset, revealFrom)];
+  };
+
   if (!fileLinkContext) {
-    return [renderRevealedText(content, offset, revealFrom)];
+    return renderSegment(content, offset, true);
   }
 
   const result: ReactNode[] = [];
@@ -617,7 +639,7 @@ function splitPlainTextPathParts({
     }
 
     if (candidateStartIndex > currentIndex) {
-      result.push(renderRevealedText(content.slice(currentIndex, candidateStartIndex), offset + currentIndex, revealFrom));
+      result.push(...renderSegment(content.slice(currentIndex, candidateStartIndex), offset + currentIndex, false));
     }
 
     const href = fileLinkContext.getFileHref(target);
@@ -632,18 +654,25 @@ function splitPlainTextPathParts({
       </TranscriptPathLink>,
     );
 
+    const matchEnd = matchIndex + fullMatch.length;
     if (trailing) {
-      result.push(renderRevealedText(trailing, offset + candidateStartIndex + candidate.length, revealFrom));
+      result.push(
+        ...renderSegment(
+          trailing,
+          offset + candidateStartIndex + candidate.length,
+          matchEnd >= content.length,
+        ),
+      );
     }
 
-    currentIndex = matchIndex + fullMatch.length;
+    currentIndex = matchEnd;
   }
 
   if (currentIndex < content.length) {
-    result.push(renderRevealedText(content.slice(currentIndex), offset + currentIndex, revealFrom));
+    result.push(...renderSegment(content.slice(currentIndex), offset + currentIndex, true));
   }
 
-  return result.length > 0 ? result : [renderRevealedText(content, offset, revealFrom)];
+  return result.length > 0 ? result : renderSegment(content, offset, true);
 }
 
 export function TranscriptInlineTextContent({
@@ -651,23 +680,54 @@ export function TranscriptInlineTextContent({
   fileLinkContext,
   revealFrom,
   offset,
+  enableGitHubReferences = false,
+  deferTrailingGitHubReference = false,
 }: {
   content: string;
   fileLinkContext?: TranscriptFileLinkContext;
   revealFrom?: number;
   offset?: number;
+  enableGitHubReferences?: boolean;
+  deferTrailingGitHubReference?: boolean;
 }) {
+  const hasGitHubContext = useGitHubReferenceContext() !== null;
+  const activeGitHubReferences = enableGitHubReferences && hasGitHubContext;
   const parts = useMemo(
-    () => splitPlainTextPathParts({ content, fileLinkContext, revealFrom, offset }),
-    [content, fileLinkContext, revealFrom, offset],
+    () => splitPlainTextPathParts({
+      content,
+      fileLinkContext,
+      revealFrom,
+      offset,
+      enableGitHubReferences: activeGitHubReferences,
+      deferTrailingGitHubReference,
+    }),
+    [content, fileLinkContext, revealFrom, offset, activeGitHubReferences, deferTrailingGitHubReference],
   );
   return <>{parts}</>;
 }
 
-export function renderTranscriptTextNodes(children: ReactNode, fileLinkContext?: TranscriptFileLinkContext): ReactNode {
-  return Children.map(children, (child) => {
+export function renderTranscriptTextNodes(
+  children: ReactNode,
+  fileLinkContext?: TranscriptFileLinkContext,
+  options?: TranscriptTextRenderOptions,
+): ReactNode {
+  const childCount = Children.count(children);
+  const enableGitHubReferences = options?.enableGitHubReferences ?? false;
+  const deferTrailing = options?.deferTrailingGitHubReference ?? false;
+
+  return Children.map(children, (child, index) => {
+    const isLastChild = index === childCount - 1;
+    const childDeferTrailing = deferTrailing && isLastChild;
+
     if (typeof child === "string") {
-      return <TranscriptInlineTextContent content={child} fileLinkContext={fileLinkContext} />;
+      return (
+        <TranscriptInlineTextContent
+          content={child}
+          fileLinkContext={fileLinkContext}
+          enableGitHubReferences={enableGitHubReferences}
+          deferTrailingGitHubReference={childDeferTrailing}
+        />
+      );
     }
     if (!isValidElement(child)) {
       return child;
@@ -675,12 +735,26 @@ export function renderTranscriptTextNodes(children: ReactNode, fileLinkContext?:
     if (child.type === "a" || child.type === "code" || child.type === "pre" || child.type === TranscriptInlineCode) {
       return child;
     }
-    const props = child.props as { children?: ReactNode; href?: unknown };
+    const props = child.props as {
+      children?: ReactNode;
+      href?: unknown;
+      node?: { tagName?: string };
+    };
+    if (
+      props.node?.tagName === "a"
+      || props.node?.tagName === "code"
+      || props.node?.tagName === "pre"
+    ) {
+      return child;
+    }
     if (typeof props.href === "string" || props.children === undefined) {
       return child;
     }
     return cloneElement(child as ReactElement<{ children?: ReactNode }>, {
-      children: renderTranscriptTextNodes(props.children, fileLinkContext),
+      children: renderTranscriptTextNodes(props.children, fileLinkContext, {
+        enableGitHubReferences,
+        deferTrailingGitHubReference: childDeferTrailing,
+      }),
     });
   });
 }
@@ -691,25 +765,31 @@ export function TranscriptTextContent({
   dimmed = false,
   fileLinkContext,
   revealFrom = content.length,
+  isStreaming = false,
 }: {
   content: string;
   className: string;
   dimmed?: boolean;
   fileLinkContext?: TranscriptFileLinkContext;
   revealFrom?: number;
+  isStreaming?: boolean;
 }) {
   const parts = useMemo(() => {
-    const result: Array<{ type: "text" | "code"; value: string; offset: number }> = [];
-    const inlineCodePattern = /`([^`\n\r]+)`/g;
+    const result: Array<{ type: "text" | "code" | "fenced"; value: string; offset: number }> = [];
+    const codeTokenPattern = /((?:^|\n)(?:`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n(?:`{3,}|~{3,})(?=\r?\n|$)|$))|`([^`\n\r]+)`/g;
     let currentIndex = 0;
 
-    for (const match of content.matchAll(inlineCodePattern)) {
-      const [fullMatch, inlineCodeValue = ""] = match;
+    for (const match of content.matchAll(codeTokenPattern)) {
+      const [fullMatch, fencedValue, inlineCodeValue] = match;
       const matchIndex = match.index ?? 0;
       if (matchIndex > currentIndex) {
         result.push({ type: "text", value: content.slice(currentIndex, matchIndex), offset: currentIndex });
       }
-      result.push({ type: "code", value: inlineCodeValue, offset: matchIndex });
+      if (fencedValue !== undefined) {
+        result.push({ type: "fenced", value: fencedValue, offset: matchIndex });
+      } else {
+        result.push({ type: "code", value: inlineCodeValue ?? "", offset: matchIndex });
+      }
       currentIndex = matchIndex + fullMatch.length;
     }
 
@@ -725,7 +805,28 @@ export function TranscriptTextContent({
       {parts.map((part, index) => (
         part.type === "code"
           ? <TranscriptInlineCode key={`code-${index}`} fileLinkContext={fileLinkContext}>{part.value}</TranscriptInlineCode>
-          : <TranscriptInlineTextContent key={`text-${index}`} content={part.value} fileLinkContext={fileLinkContext} revealFrom={revealFrom} offset={part.offset} />
+          : part.type === "fenced"
+            ? (
+              <TranscriptInlineTextContent
+                key={`fenced-${index}`}
+                content={part.value}
+                fileLinkContext={fileLinkContext}
+                revealFrom={revealFrom}
+                offset={part.offset}
+                enableGitHubReferences={false}
+              />
+            )
+            : (
+              <TranscriptInlineTextContent
+                key={`text-${index}`}
+                content={part.value}
+                fileLinkContext={fileLinkContext}
+                revealFrom={revealFrom}
+                offset={part.offset}
+                enableGitHubReferences={true}
+                deferTrailingGitHubReference={isStreaming && index === parts.length - 1}
+              />
+            )
       ))}
     </div>
   );

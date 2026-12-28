@@ -36,6 +36,15 @@ import {
 } from "./schemas";
 import type { z } from "zod";
 import type { ReplyToChatQuestionRequestSchema } from "./schemas/harness";
+export type {
+  GitHubReferenceKind,
+  GitHubReferenceMetadata,
+  GitHubReferenceQueryItem,
+  GitHubReferenceResolution,
+  GitHubReferenceState,
+  ResolveChatGitHubReferencesRequest,
+  ResolveChatGitHubReferencesResponse,
+} from "./schemas/github-references";
 export type { WorkspaceEnvironmentStatus, RemoveWorkspaceEnvironmentRequest } from "./schemas/environments";
 export type {
   ImportCliSessionRequest,

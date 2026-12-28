@@ -71,6 +71,10 @@ export function ChatTranscript({
   const isWorking = isActive && (
     chat.state.status !== "waiting" || hasConfirmedHarnessWork || hasActiveTranscriptWork
   );
+  const githubReferenceScope = useMemo(
+    () => ({ chatId: chat.config.id, workspaceId: chat.config.workspaceId }),
+    [chat.config.id, chat.config.workspaceId],
+  );
   const baseSyncWarnings = chat.state.worktree?.group?.repositories.filter((repository) => repository.baseSyncWarning) ?? [];
 
   return (
@@ -110,6 +114,7 @@ export function ChatTranscript({
         isWorking={isWorking}
         toolPathDisplayRoot={toolPathDisplayRoot}
         fileLinkContext={fileLinkContext}
+        githubReferenceScope={githubReferenceScope}
         onLoadMoreTranscript={onLoadMoreTranscript}
         onLoadFullTranscript={onLoadFullTranscript}
         loadingTranscript={loadingTranscript}

@@ -26,6 +26,7 @@ import { useLocalDayKey } from "./use-local-day-key";
 import { useTranslationSettings } from "../../hooks/useTranslationSettings";
 import { ActivityIndicator } from "./activity-indicator";
 import { ConversationMinimap } from "./conversation-minimap";
+import { GitHubReferenceProvider } from "./github-reference-links";
 import "./conversation.css";
 
 const EMPTY_TRANSLATION_LANGUAGES: VoiceTranslationLanguage[] = [];
@@ -84,6 +85,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
   readAloudStatus = null,
   toolPathDisplayRoot,
   fileLinkContext,
+  githubReferenceScope,
   onLoadToolDetails,
   hasOlderTranscript = false,
   onLoadMoreTranscript,
@@ -515,7 +517,13 @@ const ConversationPresentation = memo(function ConversationPresentation({
     </div>
   );
 
-  function renderMessage(message: TranscriptMessage, showTimestamp = false, showDate = false, spacingClass = "") {
+  function renderMessage(
+    message: TranscriptMessage,
+    showTimestamp = false,
+    showDate = false,
+    spacingClass = "",
+    isStreamingMessage = false,
+  ) {
     const isPlaying = playingReadAloudKey === message.id;
     return <MessageEntry
       key={`msg-${message.id}`}
@@ -524,6 +532,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
       showDate={showDate}
       spacingClass={spacingClass}
       markdownEnabled={markdownEnabled}
+      isStreaming={isStreamingMessage}
       fileLinkContext={resolvedFileLinkContext}
       onTranslate={translateMessage}
       translationLanguages={translationSettings.data?.enabled ? translationSettings.data.languages : EMPTY_TRANSLATION_LANGUAGES}
@@ -536,7 +545,10 @@ const ConversationPresentation = memo(function ConversationPresentation({
   }
 
   return (
-    <>
+    <GitHubReferenceProvider
+      chatId={githubReferenceScope?.chatId}
+      workspaceId={githubReferenceScope?.workspaceId}
+    >
       <div
         className={`clanky-thread-shell relative flex min-w-0 ${!maxHeight ? "flex-1 min-h-0" : ""}`}
         style={maxHeight ? { maxHeight } : undefined}
@@ -580,7 +592,16 @@ const ConversationPresentation = memo(function ConversationPresentation({
               const index = renderStartIndex + renderedIndex;
               const spacingClass = getEntrySpacingClass(entry, visibleEntries[index - 1]);
               if (entry.type === "message") {
-                return renderMessage(entry.data, entry.showTimestamp, entry.showDate, spacingClass);
+                const isStreamingMessage = hasActiveWork
+                  && index === visibleEntries.length - 1
+                  && entry.data.role === "assistant";
+                return renderMessage(
+                  entry.data,
+                  entry.showTimestamp,
+                  entry.showDate,
+                  spacingClass,
+                  isStreamingMessage,
+                );
               } else if (entry.type === "tool-group") {
                 return (
                   <ToolGroupEntry
@@ -666,6 +687,6 @@ const ConversationPresentation = memo(function ConversationPresentation({
           onClose={imagePreview.closeImagePreview}
         />
       )}
-    </>
+    </GitHubReferenceProvider>
   );
 });

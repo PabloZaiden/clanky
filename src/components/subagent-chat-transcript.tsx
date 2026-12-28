@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { ErrorState, LoadingState, useScreenFade } from "@pablozaiden/webapp/web";
 import type { Workspace } from "@/shared";
 import { isChatBusyStatus, type ChatMetadata } from "@/shared/chat";
@@ -52,6 +53,10 @@ export function SubagentChatTranscript({
   const active = isChatBusyStatus(status);
   const canStop = !readOnly && (active || status === "reconnecting");
   const speechAvailable = voice.settings.piper.available && voice.settings.capabilities.text.validated && !liveVoiceBusy;
+  const githubReferenceScope = useMemo(
+    () => ({ chatId: initialChat.id, workspaceId: workspace?.id ?? initialChat.workspaceId }),
+    [initialChat.id, initialChat.workspaceId, workspace?.id],
+  );
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
@@ -89,6 +94,7 @@ export function SubagentChatTranscript({
             transcript={resource.transcript}
             isActive={active}
             toolPathDisplayRoot={chat?.config.directory ?? initialChat.directory}
+            githubReferenceScope={githubReferenceScope}
             onLoadToolDetails={resource.loadToolDetails}
             onLoadMoreTranscript={resource.loadMoreTranscript}
             onLoadFullTranscript={resource.loadFullTranscript}

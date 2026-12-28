@@ -6,6 +6,7 @@ import { errorResponse, internalErrorResponse } from "../helpers";
 import { workspaceOperation } from "../workspace-delegation";
 import { chatActionErrorResponse } from "./helpers";
 import { ChatDiffFileQuerySchema } from "@/contracts/schemas/chat";
+import { ResolveChatGitHubReferencesRequestSchema } from "@/contracts/schemas/github-references";
 import { RepositoryQuerySchema } from "../route-schemas";
 
 const log = createLogger("api:chat-directory");
@@ -119,6 +120,35 @@ export const chatsDirectoryRoutes = defineRoutes({
       const query = RepositoryQuerySchema.safeParse(Object.fromEntries(new URL(req.url).searchParams));
       if (!query.success) return errorResponse("validation_error", "Choose a repository in this chat.");
       return readChatDirectory(chatId, async () => Response.json(await chatManager.getRepositoryContext(chatId, query.data.repository)));
+    },
+  },
+  "/api/chats/:id/github-references": {
+    delegation: workspaceOperation("chat"),
+    auth: "user",
+    sameOrigin: "mutations",
+    description: "Resolve a batch of GitHub pull request or issue references (#number or owner/repo#number) through the chat's execution host with server-side caching.",
+    operations: {
+      POST: {
+        requestSchema: ResolveChatGitHubReferencesRequestSchema,
+        querySchema: undefined,
+        automation: { policy: "read" },
+      },
+    },
+    async POST(req, ctx) {
+      const chatId = ctx.params["id"]!;
+      let rawBody: unknown;
+      try {
+        rawBody = await req.json();
+      } catch {
+        return errorResponse("validation_error", "Request body must be valid JSON.", 400);
+      }
+      const parsed = ResolveChatGitHubReferencesRequestSchema.safeParse(rawBody);
+      if (!parsed.success) {
+        return errorResponse("validation_error", "Provide between 1 and 40 valid GitHub references.", 400);
+      }
+      return readChatDirectory(chatId, async () => Response.json(
+        await chatManager.resolveGitHubReferences(chatId, parsed.data.references),
+      ));
     },
   },
 });
