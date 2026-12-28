@@ -154,8 +154,8 @@ expanded.
 Chat ages and recency ordering use the newer of the last user message and the
 last status change, falling back to chat creation. Marking a chat as Done moves
 it out of the sidebar's main list and hides its pinned shortcut without changing its age
-or recency order. Choose **Explore → Done** or search by name
-to read it. Sending another message returns it to the inbox.
+or recency order. Expand **Done** at the bottom of the sidebar (above **Explore**)
+or search by name to read it. Sending another message returns it to the inbox.
 Streaming text and tool activity do not reset that age.
 
 The pin button beside search opens all your pins. Choose **Edit** to change
