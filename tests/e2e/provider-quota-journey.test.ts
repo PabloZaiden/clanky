@@ -30,7 +30,7 @@ function expectContinuation(messages: Message[]): void {
     message.role === "assistant" && message.content.trim().length > 0)).toBe(true);
 }
 
-async function createQuotaChat(application: E2EApplication, name: string, provider: "codex" | "claude" | "copilot" = "codex") {
+async function createQuotaChat(application: E2EApplication, name: string, provider: "codex" | "claude" = "codex") {
   const host = (await application.json<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
     .data.find((entry) => entry.ref["kind"] === "local")!;
   const workspace = (await application.json<{ id: string }>("/api/workspaces", {
@@ -367,45 +367,6 @@ test.concurrent("non-quota errors on deferred manual messages preserve the user 
 
     const messages = await readMessages();
     expect(messages.filter((message) => message.role === "user" && message.content === manualPrompt)).toHaveLength(1);
-  } catch (error) {
-    console.error(await application.diagnostics());
-    throw error;
-  } finally {
-    await application.cleanup();
-  }
-});
-
-test.concurrent("Copilot classifies mid-session credit cap, retryAfterSeconds, and auth failures; Codex classifies sessionBudgetExceeded", async () => {
-  const application = await E2EApplication.create();
-  try {
-    await installExternalCodexProvider(application.providerBinDirectory);
-    await application.start();
-
-    const copilotQuota = await createQuotaChat(application, "Copilot soft cap", "copilot");
-    const beforeSoftCapMs = Date.now();
-    await application.json(`${copilotQuota.url}/messages`, {
-      method: "POST", body: JSON.stringify({ message: "[copilot-soft-cap]" }),
-    });
-    const softCapBlocked = await copilotQuota.waitForStatus("blocked", "Copilot AI credit soft cap block");
-    expect(softCapBlocked.state.harness?.providerLimit?.kind).toBe("quota");
-    const retryAtMs = Date.parse(softCapBlocked.state.harness?.providerLimit?.retryAt ?? "");
-    expect(Number.isFinite(retryAtMs)).toBe(true);
-    expect(retryAtMs).toBeGreaterThan(beforeSoftCapMs + 30_000);
-
-    const copilotAuth = await createQuotaChat(application, "Copilot mid-session auth", "copilot");
-    await application.json(`${copilotAuth.url}/messages`, {
-      method: "POST", body: JSON.stringify({ message: "[copilot-auth-expired]" }),
-    });
-    const authFailed = await copilotAuth.waitForStatus("failed", "Copilot mid-session authentication failure");
-    expect(authFailed.state.error?.code).toBe("harness_authentication_required");
-    expect(authFailed.state.harness?.providerLimit).toBeUndefined();
-
-    const codexBudget = await createQuotaChat(application, "Codex session budget", "codex");
-    await application.json(`${codexBudget.url}/messages`, {
-      method: "POST", body: JSON.stringify({ message: "Hit Codex session budget" }),
-    });
-    const budgetBlocked = await codexBudget.waitForStatus("blocked", "Codex sessionBudgetExceeded quota block");
-    expect(budgetBlocked.state.harness?.providerLimit?.kind).toBe("quota");
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;

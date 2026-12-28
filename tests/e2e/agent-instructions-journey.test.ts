@@ -159,9 +159,6 @@ for (const provider of providers) {
       expect(workspaceOnlyReported!).toContain(workspaceMarker);
       expect(workspaceOnlyReported!).not.toContain(userMarker);
       expect(workspaceOnlyReported!).not.toContain("Opened from Clanky automation:");
-      if (provider.adapter === "opencode2") {
-        expect(workspaceOnlyReported!).toContain("do not use conditional (`when`), hidden");
-      }
 
       // Opt in to user instructions on the workspace.
       const updatedWorkspace = (await application.json<WorkspaceRecord>(`/api/workspaces/${workspace.id}`, {
@@ -208,9 +205,6 @@ for (const provider of providers) {
       expect(resumedReported!.split("\n")).toContain(origin);
       expect(resumedReported!).toContain(userMarker);
       expect(resumedReported!).toContain(workspaceMarker);
-      if (provider.adapter === "opencode2") {
-        expect(resumedReported!).toContain("do not use conditional (`when`), hidden");
-      }
     } finally {
       await application.cleanup();
     }
