@@ -194,6 +194,7 @@ export function ChatDetails({
   });
   const hasSubagentChats = saved.childChats.length > 0 || saved.items.length > 0;
   const showSheetTabs = nativeActivityAvailable || hasSubagentChats || sheetTab === "activity";
+  const sheetTitle = sheetTab === "activity" ? "Activity" : "Chat info";
   const headerActions = useMemo(() => {
     const activity = harnessActivityActions({
       capabilities: chatCapabilities,
@@ -671,7 +672,7 @@ export function ChatDetails({
     >
       <Modal
         isOpen={sheetOpen}
-        title={sheetTab === "activity" ? "Activity" : "Chat info"}
+        title={sheetTitle}
         titleContent={showSheetTabs ? (
           <Tabs
             className="clanky-chat-sheet-tabs"
@@ -693,6 +694,7 @@ export function ChatDetails({
         <div
           id={showSheetTabs ? `${sheetPanelIdPrefix}-${sheetTab}` : undefined}
           role={showSheetTabs ? "tabpanel" : undefined}
+          aria-label={showSheetTabs ? sheetTitle : undefined}
           className={sheetTab === "activity" ? "h-full min-h-0" : undefined}
         >
           {sheetTab === "activity" ? (
