@@ -103,7 +103,7 @@ export function ChatTranscript({
       )}
       <ConversationTranscript
         id="chat-transcript"
-        readingWindow={{ chatId: chat.config.id, nextCursor: transcript.nextCursor }}
+        chatId={chat.config.id}
         transcript={visibleTranscript}
         onLoadToolDetails={onLoadToolDetails}
         isActive={isActive}

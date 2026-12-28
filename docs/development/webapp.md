@@ -265,11 +265,11 @@ cadence, and refresh the displayed day at local midnight and when returning to
 the foreground. Job lists/progress use compact title/date/status composition;
 console output combines streams without extra stream-name prefixes.
 
-Returning to a conversation preserves its scroll intent: follow the bottom
-when pinned, otherwise restore the last visible reading position. Preserve
-that intent through app switching, resizing, orientation and transcript reflow.
-Intentional scrolling up must let users read older messages without being
-pulled back to the end. Keep the composer draft when navigating away and back.
+Selecting a chat opens it at the bottom, including when returning to a chat.
+Keep the composer draft when navigating away and back. While the chat stays
+open, follow the bottom only until the user scrolls up. Preserve that reading
+position through app switching, resizing, orientation and transcript reflow.
+Scrolling and minimap navigation must not change the extent of loaded history.
 
 Reuse the sidebar row control for dashboard work items (Home, workspace, and
 server overviews): workspace/host name and status, then item name, then relative
