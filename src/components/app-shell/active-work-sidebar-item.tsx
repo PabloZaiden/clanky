@@ -1,7 +1,5 @@
 import { useSyncExternalStore, type ReactNode } from "react";
 import {
-  Badge,
-  formatStatusLabel,
   SidebarItemContent,
   type SidebarNode,
 } from "@pablozaiden/webapp/web";
@@ -121,39 +119,22 @@ export function ActiveWorkSidebarItem({
     ? visibleChat.pullRequests
     : undefined;
   const queuedCount = visibleChat ? getSidebarQueuedMessageCount(visibleChat) : 0;
-  const showHeaderQueuedBadge = queuedCount > 0 && Boolean(node.badge) && node.badgeAppearance === "text";
-  const badgeLabel = node.badge ? formatStatusLabel(node.badge) : "";
   return (
-    <>
-      <SidebarItemContent
-        node={showHeaderQueuedBadge ? { ...node, badge: undefined } : node}
-        titleIcon={pinned && !node.onActivate ? node.pinIcon : undefined}
-        subtitle={workspace && !pinned ? <WorkspaceIdentity workspace={workspace} iconSize="h-3.5 w-3.5"
-          className="mt-0.5 text-xs text-gray-500 dark:text-gray-400" showProviderIcon={false} /> : node.subtitle}
-        metadata={(
-          <ActiveWorkMetadata
-            itemType={itemType}
-            chatId={visibleChat?.config.id}
-            lastInteractionAt={lastInteractionAt}
-            workspace={workspace}
-            prBadge={requests?.length ? <SidebarPullRequestBadge requests={requests} /> : undefined}
-          />
-        )}
-      />
-      {showHeaderQueuedBadge && visibleChat ? (
-        <span className="col-start-2 row-start-1 inline-flex max-w-full min-w-0 items-center gap-1.5 justify-self-end">
-          <SidebarQueuedMessagesBadge chat={visibleChat} />
-          <Badge
-            variant={node.badgeVariant}
-            appearance="text"
-            className="wapp-sidebar-badge wapp-sidebar-badge-text min-w-0 shrink!"
-            title={badgeLabel}
-            aria-label={badgeLabel}
-          >
-            {badgeLabel}
-          </Badge>
-        </span>
-      ) : null}
-    </>
+    <SidebarItemContent
+      node={node}
+      titleIcon={pinned && !node.onActivate ? node.pinIcon : undefined}
+      badgePrefix={queuedCount > 0 && visibleChat ? <SidebarQueuedMessagesBadge chat={visibleChat} /> : undefined}
+      subtitle={workspace && !pinned ? <WorkspaceIdentity workspace={workspace} iconSize="h-3.5 w-3.5"
+        className="mt-0.5 text-xs text-gray-500 dark:text-gray-400" showProviderIcon={false} /> : node.subtitle}
+      metadata={(
+        <ActiveWorkMetadata
+          itemType={itemType}
+          chatId={visibleChat?.config.id}
+          lastInteractionAt={lastInteractionAt}
+          workspace={workspace}
+          prBadge={requests?.length ? <SidebarPullRequestBadge requests={requests} /> : undefined}
+        />
+      )}
+    />
   );
 }
