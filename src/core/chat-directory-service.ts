@@ -179,7 +179,10 @@ export class ChatDirectoryService {
     return pullRequests.length ? { ...chat, pullRequests } : chat;
   }
 
-  async refreshPullRequests(chat: Chat, options: { immediate?: boolean; signal?: AbortSignal }): Promise<boolean> {
+  async refreshPullRequests(
+    chat: Chat,
+    options: { immediate?: boolean; requestedAt?: number; ifUnresolvedSince?: number; signal?: AbortSignal },
+  ): Promise<boolean> {
     const ownerId = requireExecutionOwnerUserId();
     const target = await this.pullRequestTarget(chat, ownerId, true);
     if (!target) return false;

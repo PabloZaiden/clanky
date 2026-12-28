@@ -33,6 +33,14 @@ export interface ChatPullRequestRead {
   probeVersion?: number;
 }
 
+export interface ChatPullRequestRefreshOptions {
+  active?: boolean;
+  immediate?: boolean;
+  requestedAt?: number;
+  ifUnresolvedSince?: number;
+  signal?: AbortSignal;
+}
+
 type Load = (repository: string | null, freshAfter: number) => Promise<ChatPullRequestRead | null>;
 
 interface Observation {
@@ -45,6 +53,9 @@ interface Observation {
   failures: number;
   retryAt: number;
   running?: Promise<void>;
+  runningFreshAfter?: number;
+  lastSuccessFreshAfter?: number;
+  retryOnFailureSince?: number;
   refreshAt?: number;
 }
 
@@ -106,21 +117,45 @@ export class ChatPullRequestCache {
   async refresh(
     target: ChatPullRequestTarget,
     load: Load,
-    options: { active?: boolean; immediate?: boolean; signal?: AbortSignal },
+    options: ChatPullRequestRefreshOptions,
   ): Promise<void> {
     if (!this.backgroundEnabled || this.stopped || options.signal?.aborted) return;
     const key = pullRequestTargetKey(target.ownerId, target.chatId);
     const entry = this.entry(key, target);
+    const now = Date.now();
+    const isConditional = options.ifUnresolvedSince !== undefined;
+    const immediateSince = options.immediate && !isConditional ? (options.requestedAt ?? now) : undefined;
+    if (immediateSince !== undefined) {
+      for (const repository of target.repositories) {
+        const observation = this.observation(entry, repository);
+        const alreadyCovered = (observation.lastSuccessFreshAfter ?? 0) >= immediateSince
+          || (observation.refreshAt ?? 0) >= immediateSince
+          || (observation.running !== undefined && (observation.runningFreshAfter ?? 0) >= immediateSince);
+        if (!alreadyCovered) {
+          observation.refreshAt = Math.max(observation.refreshAt ?? 0, immediateSince);
+          observation.retryOnFailureSince = undefined;
+        }
+      }
+    }
     for (const repository of target.repositories) {
       if (!this.backgroundEnabled || this.stopped || options.signal?.aborted || this.targets.get(key) !== entry) return;
       const observation = this.observation(entry, repository);
-      const now = Date.now();
-      if (options.immediate) {
-        observation.refreshAt = now;
+      const loopNow = Date.now();
+      if (isConditional) {
+        const since = options.ifUnresolvedSince!;
+        if ((observation.lastSuccessFreshAfter ?? 0) >= since) continue;
+        if ((observation.refreshAt ?? 0) >= since
+          || (observation.running !== undefined && (observation.runningFreshAfter ?? 0) >= since)) {
+          observation.retryOnFailureSince = Math.max(observation.retryOnFailureSince ?? 0, since);
+          continue;
+        }
+        observation.refreshAt = loopNow;
+      } else if (immediateSince !== undefined) {
+        if (observation.refreshAt === undefined && !observation.running) continue;
       } else if (observation.running || (observation.failures > 0
-        ? observation.retryAt > now
+        ? observation.retryAt > loopNow
         : observation.result && ((observation.result.pullRequest?.state !== "open" && !options.active)
-          || now - observation.checkedAt < PERIODIC_REFRESH_MS))) {
+          || loopNow - observation.checkedAt < PERIODIC_REFRESH_MS))) {
         continue;
       }
       this.start(target, key, entry, observation, load);
@@ -232,38 +267,67 @@ export class ChatPullRequestCache {
   private start(target: ChatPullRequestTarget, key: string, entry: TargetEntry, observation: Observation, load: Load): void {
     if (this.stopped || observation.running) return;
     const queuedRefreshAt = observation.refreshAt;
+    let runFreshAfter = queuedRefreshAt ?? Date.now() - COALESCE_MS;
+    let retryableFailure = false;
+    observation.runningFreshAfter = runFreshAfter;
     const run = this.runOnHost(target.hostKey, async () => {
       if (this.targets.get(key) !== entry) return null;
       const freshAfter = observation.refreshAt ?? Date.now() - COALESCE_MS;
+      runFreshAfter = freshAfter;
+      observation.runningFreshAfter = freshAfter;
       observation.refreshAt = undefined;
       return load(observation.repository, freshAfter);
     });
     observation.running = run.then((result) => {
-      if (result && !this.stopped && this.targets.get(key) === entry) this.commitRead(entry, observation, result);
+      if (result && !this.stopped && this.targets.get(key) === entry) {
+        retryableFailure = result.context.pullRequestLookup === "unavailable";
+        this.commitRead(entry, observation, result, runFreshAfter);
+      }
     }).catch((error: unknown) => {
       if (this.stopped || this.targets.get(key) !== entry) return;
+      retryableFailure = true;
       if (observation.refreshAt === queuedRefreshAt) observation.refreshAt = undefined;
       log.warn("Chat pull request refresh unavailable", { chatId: target.chatId, errorType: error instanceof Error ? error.name : "unknown" });
       this.commit(entry, observation, { isGitRepo: false, branch: null, pullRequest: null, pullRequestLookup: "unavailable" }, false);
     }).finally(() => {
       observation.running = undefined;
-      if (this.backgroundEnabled && observation.refreshAt !== undefined && this.targets.get(key) === entry) {
-        this.start(target, key, entry, observation, load);
+      observation.runningFreshAfter = undefined;
+      if (this.backgroundEnabled && this.targets.get(key) === entry) {
+        if (observation.refreshAt === undefined && observation.retryOnFailureSince !== undefined) {
+          if (retryableFailure && (observation.lastSuccessFreshAfter ?? 0) < observation.retryOnFailureSince) {
+            observation.refreshAt = Date.now();
+          }
+          observation.retryOnFailureSince = undefined;
+        }
+        if (observation.refreshAt !== undefined) {
+          this.start(target, key, entry, observation, load);
+        }
       }
     });
   }
 
-  private commitRead(entry: TargetEntry, observation: Observation, { context, probeKey, probeVersion }: ChatPullRequestRead): void {
+  private commitRead(
+    entry: TargetEntry,
+    observation: Observation,
+    { context, probeKey, probeVersion }: ChatPullRequestRead,
+    freshAfter?: number,
+  ): void {
     if (probeKey !== undefined && observation.probeKey === probeKey
       && probeVersion !== undefined && probeVersion < (observation.probeVersion ?? 0)) return;
     if (context.pullRequestLookup !== "unavailable" || context.branch !== observation.branch) {
       observation.probeKey = probeKey;
       observation.probeVersion = probeVersion;
     }
-    this.commit(entry, observation, context);
+    this.commit(entry, observation, context, true, freshAfter);
   }
 
-  private commit(target: Pick<TargetEntry, "ownerId" | "chatId">, observation: Observation, result: ChatRepositoryContext, branchKnown = true): void {
+  private commit(
+    target: Pick<TargetEntry, "ownerId" | "chatId">,
+    observation: Observation,
+    result: ChatRepositoryContext,
+    branchKnown = true,
+    freshAfter?: number,
+  ): void {
     const sameBranch = !branchKnown || observation.branch === undefined || result.branch === observation.branch;
     if (branchKnown) observation.branch = result.branch;
     observation.checkedAt = Date.now();
@@ -274,6 +338,12 @@ export class ChatPullRequestCache {
         this.publishResult(target, observation, result);
       }
       return;
+    }
+    if (freshAfter !== undefined) {
+      observation.lastSuccessFreshAfter = Math.max(observation.lastSuccessFreshAfter ?? 0, freshAfter);
+      if (observation.retryOnFailureSince !== undefined && observation.lastSuccessFreshAfter >= observation.retryOnFailureSince) {
+        observation.retryOnFailureSince = undefined;
+      }
     }
     observation.failures = 0;
     observation.retryAt = 0;
