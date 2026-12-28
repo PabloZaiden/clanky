@@ -471,6 +471,31 @@ test("a general-access workspace chat discovers dedicated secret endpoints, pass
       },
     ], "Read MCP server credentials and run a server command.");
 
+    const mcpSnapshot = (await application.json<{
+      transcript: { toolCalls: Array<{ name: string; kind: string; summary: string; outputLabel: string }> };
+    }>(`/api/chats/${chat.config.id}/snapshot?full=1`)).data;
+    expect(mcpSnapshot.transcript.toolCalls).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        kind: "clanky_operation",
+        summary: "List Clanky operations",
+        outputLabel: "Result",
+      }),
+      expect.objectContaining({
+        kind: "clanky_operation",
+        summary: "Describe POST /api/workspaces/:id/mcp-servers",
+        outputLabel: "Result",
+      }),
+      expect.objectContaining({
+        kind: "clanky_operation",
+        summary: "Run GET /api/workspaces/:id/mcp-servers/:serverId/credentials",
+        outputLabel: "Result",
+      }),
+      expect.objectContaining({
+        kind: "bash",
+        summary: "echo server-exec-ok (local)",
+      }),
+    ]));
+
     const describedMcpCreds = mcpCredResults[0] as {
       policy: string;
       responseSchema?: { properties?: Record<string, unknown>; anyOf?: Array<{ properties?: Record<string, unknown> }> };

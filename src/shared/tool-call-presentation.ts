@@ -20,10 +20,67 @@ export const TOOL_CALL_KINDS = [
   "skill",
   "subagent",
   "ask_user",
+  "clanky_chat",
+  "clanky_workspace",
+  "clanky_server",
+  "clanky_notification",
+  "clanky_html",
+  "clanky_operation",
+  "clanky_result",
+  "clanky_ui",
+  "clanky_secret",
+  "automation_result",
   "unknown",
 ] as const;
 
 export type ToolCallKind = typeof TOOL_CALL_KINDS[number];
+
+export const KNOWN_CLANKY_TOOL_NAMES = [
+  "clanky_recent_work",
+  "clanky_waiting_work",
+  "clanky_list_chats",
+  "clanky_read_chat",
+  "clanky_send_chat_message",
+  "clanky_steer_queued_chat_message",
+  "clanky_create_chat",
+  "clanky_interrupt_chat",
+  "clanky_update_chat_lifecycle",
+  "clanky_respond_chat_interaction",
+  "clanky_list_workspaces",
+  "clanky_create_workspace",
+  "clanky_list_servers",
+  "clanky_exec_workspace",
+  "clanky_exec_server",
+  "clanky_send_notification",
+  "clanky_html_render",
+  "clanky_html_preview",
+  "clanky_list_operations",
+  "clanky_find_operations",
+  "clanky_describe_operation",
+  "clanky_execute_operation",
+  "clanky_read_tool_result",
+  "clanky_get_ui_state",
+  "clanky_ui_action",
+  "clanky_get_client_performance_stats",
+  "clanky_request_secret",
+  "clanky_list_secrets",
+  "return_result",
+] as const;
+
+export type KnownClankyToolName = typeof KNOWN_CLANKY_TOOL_NAMES[number];
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function getDisplayIdentifier(value: string | undefined): string | undefined {
+  if (!value) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || UUID_PATTERN.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
+}
 
 export interface ToolCallPresentationContext {
   pathDisplayRoot?: string;
@@ -31,6 +88,8 @@ export interface ToolCallPresentationContext {
   activityKind?: "subagent" | "process" | "external";
   /** Authoritative presence of an image preview extra on a summary or record. */
   hasImagePreview?: boolean;
+  /** Human-readable target name resolved from tool output and persisted for snapshot summaries. */
+  resolvedTargetName?: string;
 }
 
 const RG_STYLE_KEYS = [
@@ -154,7 +213,272 @@ export function isClankyControlToolName(name: string | undefined, toolName: stri
     || normalized.endsWith(`__${target}`)
     || normalized.endsWith(`/${target}`)
     || normalized.endsWith(`.${target}`)
+    || normalized.endsWith(`:${target}`)
+    || normalized.endsWith(`-${target}`)
     || normalized.endsWith(`_${target}`);
+}
+
+function isAutomationResultToolName(name: string | undefined): boolean {
+  const normalized = normalizeToolName(name);
+  if (!normalized) {
+    return false;
+  }
+  return normalized === "return_result"
+    || normalized === "mcp__clanky__return_result"
+    || normalized === "clanky/return_result"
+    || normalized === "clanky.return_result"
+    || normalized === "clanky:return_result"
+    || normalized === "clanky-return_result"
+    || normalized === "clanky_return_result";
+}
+
+function matchKnownClankyToolName(name: string | undefined): KnownClankyToolName | undefined {
+  if (!name) {
+    return undefined;
+  }
+  if (isAutomationResultToolName(name)) {
+    return "return_result";
+  }
+  for (const candidate of KNOWN_CLANKY_TOOL_NAMES) {
+    if (candidate !== "return_result" && isClankyControlToolName(name, candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+export function resolveClankyToolName(
+  name: string | undefined,
+  rawInput?: Record<string, unknown>,
+): KnownClankyToolName | undefined {
+  const direct = matchKnownClankyToolName(name);
+  if (direct) {
+    return direct;
+  }
+  if (rawInput) {
+    const itemType = getStringField(rawInput, "type");
+    if (itemType === "dynamicToolCall" || itemType === "mcpToolCall") {
+      return matchKnownClankyToolName(getStringField(rawInput, "tool"));
+    }
+  }
+  return undefined;
+}
+
+export function getClankyToolKind(
+  toolName: KnownClankyToolName,
+  input?: Record<string, unknown>,
+): ToolCallKind {
+  switch (toolName) {
+    case "clanky_exec_workspace":
+    case "clanky_exec_server":
+      return "bash";
+    case "clanky_create_chat":
+    case "clanky_list_chats":
+      return input && getStringField(input, "parentChat") !== undefined ? "subagent" : "clanky_chat";
+    case "clanky_recent_work":
+    case "clanky_waiting_work":
+    case "clanky_read_chat":
+    case "clanky_send_chat_message":
+    case "clanky_steer_queued_chat_message":
+    case "clanky_interrupt_chat":
+    case "clanky_update_chat_lifecycle":
+    case "clanky_respond_chat_interaction":
+      return "clanky_chat";
+    case "clanky_list_workspaces":
+    case "clanky_create_workspace":
+      return "clanky_workspace";
+    case "clanky_list_servers":
+      return "clanky_server";
+    case "clanky_send_notification":
+      return "clanky_notification";
+    case "clanky_html_render":
+    case "clanky_html_preview":
+      return "clanky_html";
+    case "clanky_list_operations":
+    case "clanky_find_operations":
+    case "clanky_describe_operation":
+    case "clanky_execute_operation":
+      return "clanky_operation";
+    case "clanky_read_tool_result":
+      return "clanky_result";
+    case "clanky_get_ui_state":
+    case "clanky_ui_action":
+    case "clanky_get_client_performance_stats":
+      return "clanky_ui";
+    case "clanky_request_secret":
+    case "clanky_list_secrets":
+      return "clanky_secret";
+    case "return_result":
+      return "automation_result";
+  }
+}
+
+function parseJsonRecord(text: string): Record<string, unknown> | undefined {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{")) {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return isRecord(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function extractBlockTexts(value: unknown): string | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    return undefined;
+  }
+  const texts: string[] = [];
+  for (const entry of value) {
+    if (isRecord(entry) && typeof entry["text"] === "string" && entry["text"].length > 0) {
+      texts.push(entry["text"]);
+    }
+  }
+  return texts.length > 0 ? texts.join("\n") : undefined;
+}
+
+export function parseToolOutputRecord(output: unknown, depth = 0): Record<string, unknown> | undefined {
+  if (output == null || depth > 4) {
+    return undefined;
+  }
+  if (typeof output === "string") {
+    return parseJsonRecord(output);
+  }
+  if (Array.isArray(output)) {
+    const text = extractBlockTexts(output);
+    return text ? parseJsonRecord(text) : undefined;
+  }
+  if (!isRecord(output)) {
+    return undefined;
+  }
+  if (typeof output["content"] === "string" || Array.isArray(output["content"])) {
+    const nested = parseToolOutputRecord(output["content"], depth + 1);
+    if (nested) {
+      return nested;
+    }
+  }
+  if (typeof output["contentItems"] === "string" || Array.isArray(output["contentItems"])) {
+    const nested = parseToolOutputRecord(output["contentItems"], depth + 1);
+    if (nested) {
+      return nested;
+    }
+  }
+  if (
+    isRecord(output["result"])
+    && output["ok"] === undefined
+    && output["target"] === undefined
+    && output["data"] === undefined
+  ) {
+    const nested = parseToolOutputRecord(output["result"], depth + 1);
+    if (nested) {
+      return nested;
+    }
+  }
+  if (typeof output["textResultForLlm"] === "string") {
+    const nested = parseJsonRecord(output["textResultForLlm"]);
+    if (nested) {
+      return nested;
+    }
+  }
+  if (typeof output["detailedContent"] === "string") {
+    const nested = parseJsonRecord(output["detailedContent"]);
+    if (nested) {
+      return nested;
+    }
+  }
+  if (typeof output["output"] === "string") {
+    const nested = parseJsonRecord(output["output"]);
+    if (nested) {
+      return nested;
+    }
+  }
+  return output;
+}
+
+export function formatClankySidebarSection(sectionId: string | undefined): string {
+  switch (sectionId) {
+    case "workspaces":
+      return "Workspaces";
+    case "archived-workspaces":
+      return "Archived workspaces";
+    case "execution-hosts":
+      return "Hosts";
+    case "automations":
+      return "Automations";
+    case "terminals":
+      return "Terminals";
+    case "done":
+      return "Done";
+    case "stats":
+      return "Stats";
+    case "trash":
+      return "Trash";
+    default:
+      return "Active work";
+  }
+}
+
+function getOutputDataRecord(outputRecord: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!outputRecord) {
+    return undefined;
+  }
+  return isRecord(outputRecord["data"]) ? outputRecord["data"] : outputRecord;
+}
+
+export function getResolvedChatNameFromOutput(outputRecord: Record<string, unknown> | undefined): string | undefined {
+  const data = getOutputDataRecord(outputRecord);
+  if (!data) {
+    return undefined;
+  }
+  const target = isRecord(data["target"]) ? data["target"] : undefined;
+  const creation = isRecord(data["creation"]) ? data["creation"] : undefined;
+  return getDisplayIdentifier(
+    getStringField(target ?? {}, "name")
+      ?? getStringField(data, "chatName")
+      ?? getStringField(creation ?? {}, "name")
+      ?? getStringField(data, "name"),
+  );
+}
+
+export function extractToolResolvedTargetName(
+  tool: Pick<ToolCallRecord, "name" | "input" | "output">,
+): string | undefined {
+  if (tool.output === undefined) {
+    return undefined;
+  }
+  const rawInput = isRecord(tool.input) ? tool.input : undefined;
+  const clankyTool = resolveClankyToolName(tool.name, rawInput);
+  if (
+    clankyTool !== "clanky_read_chat"
+    && clankyTool !== "clanky_send_chat_message"
+    && clankyTool !== "clanky_steer_queued_chat_message"
+    && clankyTool !== "clanky_create_chat"
+    && clankyTool !== "clanky_interrupt_chat"
+    && clankyTool !== "clanky_update_chat_lifecycle"
+    && clankyTool !== "clanky_respond_chat_interaction"
+  ) {
+    return undefined;
+  }
+  return getResolvedChatNameFromOutput(parseToolOutputRecord(tool.output));
+}
+
+export function getChatTargetLabel(
+  input: Record<string, unknown> | undefined,
+  outputRecord: Record<string, unknown> | undefined,
+  context: ToolCallPresentationContext = {},
+): { label?: string; isCurrent: boolean } {
+  const resolved = getResolvedChatNameFromOutput(outputRecord) ?? getDisplayIdentifier(context.resolvedTargetName);
+  const rawTarget = input ? getStringField(input, "target") : undefined;
+  const isCurrent = rawTarget?.toLowerCase() === "current";
+  if (resolved) {
+    return { label: resolved, isCurrent };
+  }
+  if (isCurrent) {
+    return { isCurrent: true };
+  }
+  return { label: getDisplayIdentifier(rawTarget), isCurrent: false };
 }
 
 export function unwrapToolInput(input: Record<string, unknown>): Record<string, unknown> {
@@ -373,6 +697,11 @@ export function getToolCallExecutionTypeLabel(
 }
 
 export function getNamedToolKind(name: string | undefined, input?: Record<string, unknown>): ToolCallKind | undefined {
+  const clankyTool = resolveClankyToolName(name);
+  if (clankyTool) {
+    return getClankyToolKind(clankyTool, input);
+  }
+
   const normalized = normalizeToolName(name);
   if (!normalized) {
     return undefined;
@@ -392,8 +721,6 @@ export function getNamedToolKind(name: string | undefined, input?: Record<string
     || normalized === "bash"
     || normalized === "shell"
     || normalized === "terminal"
-    || isClankyControlToolName(normalized, "clanky_exec_workspace")
-    || isClankyControlToolName(normalized, "clanky_exec_server")
   ) {
     return "bash";
   }
@@ -640,6 +967,11 @@ export function inferToolCallKind(
 
   const input = unwrapToolInput(rawInput);
 
+  const clankyTool = resolveClankyToolName(storedName, rawInput);
+  if (clankyTool) {
+    return getClankyToolKind(clankyTool, input);
+  }
+
   if (Array.isArray(input["todos"])) {
     return "todo";
   }
@@ -648,7 +980,6 @@ export function inferToolCallKind(
     getStringField(input, "agent_type") !== undefined
     || getStringField(input, "subagent_type") !== undefined
     || getStringField(rawInput, "type") === "collabAgentToolCall"
-    || (isClankyControlToolName(storedName, "clanky_create_chat") && getStringField(input, "parentChat") !== undefined)
   ) {
     return "subagent";
   }
@@ -857,6 +1188,17 @@ export function getToolCallSummary(
       const description = input ? getStringField(input, "description") : undefined;
       const command = input ? getStringField(input, "command") : undefined;
       const args = getStringArrayField(input, "args");
+      const clankyTool = resolveClankyToolName(getStoredName(tool), rawInput);
+      const execTarget = input
+        ? clankyTool === "clanky_exec_workspace"
+          ? getDisplayIdentifier(getStringField(input, "workspace"))
+          : clankyTool === "clanky_exec_server"
+            ? getDisplayIdentifier(getStringField(input, "host"))
+            : undefined
+        : undefined;
+      const targetSuffix = execTarget && execTarget.toLowerCase() !== "current"
+        ? ` (${truncateSummary(execTarget, 40)})`
+        : "";
       const isBackground = isBackgroundCommandTool(tool, context);
       const formatBackground = (text: string): string => (
         !isBackground || /^background\b/i.test(text)
@@ -864,17 +1206,17 @@ export function getToolCallSummary(
           : `Background: ${text}`
       );
       if (description) {
-        return formatBackground(truncateSummary(description));
+        return formatBackground(`${truncateSummary(description)}${targetSuffix}`);
       }
       if (command) {
         const commandUrl = getCommandUrl(command);
         if (commandUrl) {
-          return formatBackground(`Fetch ${formatUrlForDisplay(commandUrl)}`);
+          return formatBackground(`Fetch ${formatUrlForDisplay(commandUrl)}${targetSuffix}`);
         }
         const fullCommand = args && args.length > 0 ? `${command} ${args.join(" ")}` : command;
-        return formatBackground(truncateSummary(fullCommand));
+        return formatBackground(`${truncateSummary(fullCommand)}${targetSuffix}`);
       }
-      return isBackground ? "Run background command" : "Run command";
+      return isBackground ? `Run background command${targetSuffix}` : `Run command${targetSuffix}`;
     }
     case "read_bash":
       return `Read shell ${input ? getStringField(input, "shellId") ?? "output" : "output"}`;
@@ -949,6 +1291,29 @@ export function getToolCallSummary(
       return `Load skill ${skill ?? "unknown"}`;
     }
     case "subagent": {
+      const clankyTool = resolveClankyToolName(getStoredName(tool), rawInput);
+      if (clankyTool === "clanky_list_chats") {
+        const parentLabel = getDisplayIdentifier(input ? getStringField(input, "parentChat") : undefined);
+        if (parentLabel && parentLabel.toLowerCase() !== "current") {
+          return `List subagent chats for "${truncateSummary(parentLabel, 80)}"`;
+        }
+        return "List subagent chats";
+      }
+      if (clankyTool === "clanky_create_chat") {
+        const outputRecord = parseToolOutputRecord(tool.output);
+        const name = (input ? getStringField(input, "name") : undefined)
+          ?? getResolvedChatNameFromOutput(outputRecord)
+          ?? getDisplayIdentifier(context.resolvedTargetName);
+        const initialMessage = input ? getStringField(input, "initialMessage") : undefined;
+        const label = name ?? initialMessage;
+        if (label) {
+          return /^subagent\b/i.test(label)
+            ? truncateSummary(label)
+            : `Subagent: ${truncateSummary(label, 140)}`;
+        }
+        return "Create subagent chat";
+      }
+
       const normalized = normalizeToolName(getStoredName(tool));
       if (normalized === "read_agent") {
         return input?.["wait"] === true ? "Wait for subagent" : "Read subagent";
@@ -1010,6 +1375,283 @@ export function getToolCallSummary(
       }
       return "Ask user";
     }
+    case "clanky_chat": {
+      const clankyTool = resolveClankyToolName(getStoredName(tool), rawInput);
+      const outputRecord = parseToolOutputRecord(tool.output);
+      const workspace = getDisplayIdentifier(input ? getStringField(input, "workspace") : undefined);
+      const workspaceSuffix = workspace && workspace.toLowerCase() !== "current"
+        ? ` in ${truncateSummary(workspace, 60)}`
+        : "";
+
+      switch (clankyTool) {
+        case "clanky_recent_work": {
+          const status = input ? getStringField(input, "status") : undefined;
+          return status
+            ? `Recent ${status} work${workspaceSuffix}`
+            : `Recent work${workspaceSuffix}`;
+        }
+        case "clanky_waiting_work":
+          return `Waiting work${workspaceSuffix}`;
+        case "clanky_list_chats": {
+          const name = input ? getStringField(input, "name") : undefined;
+          const status = input ? getStringField(input, "status") : undefined;
+          if (name) {
+            return `Find chat "${truncateSummary(name, 80)}"${workspaceSuffix}`;
+          }
+          if (status) {
+            return `List ${status} chats${workspaceSuffix}`;
+          }
+          return `List chats${workspaceSuffix}`;
+        }
+        case "clanky_read_chat": {
+          const { label, isCurrent } = getChatTargetLabel(input, outputRecord, context);
+          if (label) {
+            return `Read chat "${truncateSummary(label, 90)}"`;
+          }
+          return isCurrent ? "Read current chat" : "Read chat";
+        }
+        case "clanky_send_chat_message": {
+          const { label, isCurrent } = getChatTargetLabel(input, outputRecord, context);
+          if (label) {
+            return `Send message to "${truncateSummary(label, 80)}"`;
+          }
+          return isCurrent ? "Send message to current chat" : "Send chat message";
+        }
+        case "clanky_steer_queued_chat_message": {
+          const { label, isCurrent } = getChatTargetLabel(input, outputRecord, context);
+          if (label) {
+            return `Steer queued message in "${truncateSummary(label, 80)}"`;
+          }
+          return isCurrent ? "Steer queued message in current chat" : "Steer queued chat message";
+        }
+        case "clanky_create_chat": {
+          const name = (input ? getStringField(input, "name") : undefined)
+            ?? getResolvedChatNameFromOutput(outputRecord)
+            ?? getDisplayIdentifier(context.resolvedTargetName);
+          if (name) {
+            return `Create chat "${truncateSummary(name, 90)}"`;
+          }
+          const host = getDisplayIdentifier(input ? getStringField(input, "host") : undefined);
+          const container = workspace ?? host;
+          if (container && container.toLowerCase() !== "current") {
+            return `Create chat in ${truncateSummary(container, 70)}`;
+          }
+          return "Create chat";
+        }
+        case "clanky_interrupt_chat": {
+          const { label, isCurrent } = getChatTargetLabel(input, outputRecord, context);
+          if (label) {
+            return `Interrupt chat "${truncateSummary(label, 80)}"`;
+          }
+          return isCurrent ? "Interrupt current chat" : "Interrupt chat";
+        }
+        case "clanky_update_chat_lifecycle": {
+          const action = input ? getStringField(input, "action") : undefined;
+          const { label, isCurrent } = getChatTargetLabel(input, outputRecord, context);
+          if (action === "mark_done") {
+            if (label) {
+              return `Mark "${truncateSummary(label, 80)}" done`;
+            }
+            return isCurrent ? "Mark current chat done" : "Mark chat done";
+          }
+          if (action === "move_to_trash") {
+            if (label) {
+              return `Move "${truncateSummary(label, 80)}" to trash`;
+            }
+            return isCurrent ? "Move current chat to trash" : "Move chat to trash";
+          }
+          return "Update chat lifecycle";
+        }
+        case "clanky_respond_chat_interaction": {
+          const interactionKind = input ? getStringField(input, "kind") : undefined;
+          const decision = input ? getStringField(input, "decision") : undefined;
+          const { label, isCurrent } = getChatTargetLabel(input, outputRecord, context);
+          const inTarget = label
+            ? ` in "${truncateSummary(label, 80)}"`
+            : isCurrent
+              ? " in current chat"
+              : "";
+          if (interactionKind === "permission") {
+            if (decision === "allow") {
+              return inTarget ? `Allow permission${inTarget}` : "Allow chat permission";
+            }
+            if (decision === "deny") {
+              return inTarget ? `Deny permission${inTarget}` : "Deny chat permission";
+            }
+            return inTarget ? `Decide permission${inTarget}` : "Decide chat permission";
+          }
+          if (interactionKind === "question") {
+            return inTarget ? `Answer question${inTarget}` : "Answer chat question";
+          }
+          return "Respond to chat interaction";
+        }
+        default:
+          return "Chat action";
+      }
+    }
+    case "clanky_workspace": {
+      const clankyTool = resolveClankyToolName(getStoredName(tool), rawInput);
+      if (clankyTool === "clanky_list_workspaces") {
+        return "List workspaces";
+      }
+      if (clankyTool === "clanky_create_workspace") {
+        const name = input ? getStringField(input, "name") : undefined;
+        const host = getDisplayIdentifier(input ? getStringField(input, "host") : undefined);
+        const hostSuffix = host && host.toLowerCase() !== "current"
+          ? ` on ${truncateSummary(host, 50)}`
+          : "";
+        return name
+          ? `Create workspace "${truncateSummary(name, 80)}"${hostSuffix}`
+          : "Create workspace";
+      }
+      return "Workspace action";
+    }
+    case "clanky_server":
+      return "List hosts";
+    case "clanky_notification": {
+      const title = input ? getStringField(input, "title") : undefined;
+      return title ? `Notify: ${truncateSummary(title, 120)}` : "Send notification";
+    }
+    case "clanky_html": {
+      const clankyTool = resolveClankyToolName(getStoredName(tool), rawInput);
+      const verb = clankyTool === "clanky_html_preview" ? "Preview visual" : "Render visual";
+      const title = input ? getStringField(input, "title") : undefined;
+      if (title) {
+        return `${verb}: ${truncateSummary(title, 120)}`;
+      }
+      const path = input ? getFileTargetField(input) : undefined;
+      const displayPath = getOptionalPath(path, context);
+      return displayPath ? `${verb} ${displayPath}` : verb;
+    }
+    case "clanky_operation": {
+      const clankyTool = resolveClankyToolName(getStoredName(tool), rawInput);
+      switch (clankyTool) {
+        case "clanky_list_operations":
+          return "List Clanky operations";
+        case "clanky_find_operations": {
+          const text = input ? getStringField(input, "text") : undefined;
+          const domain = input ? getStringField(input, "domain") : undefined;
+          const method = input ? getStringField(input, "method") : undefined;
+          if (text) {
+            return domain
+              ? `Find operations "${truncateSummary(text, 80)}" (${domain})`
+              : `Find operations "${truncateSummary(text, 90)}"`;
+          }
+          if (method && domain) {
+            return `Find ${method} ${domain} operations`;
+          }
+          if (domain) {
+            return `Find ${domain} operations`;
+          }
+          if (method) {
+            return `Find ${method} operations`;
+          }
+          return "Find Clanky operations";
+        }
+        case "clanky_describe_operation": {
+          const operationId = input ? getStringField(input, "operationId") : undefined;
+          const section = input ? getStringField(input, "section") : undefined;
+          if (operationId) {
+            return section
+              ? `Describe ${truncateSummary(operationId, 110)} (${section})`
+              : `Describe ${truncateSummary(operationId, 120)}`;
+          }
+          return "Describe Clanky operation";
+        }
+        case "clanky_execute_operation": {
+          const operationId = input ? getStringField(input, "operationId") : undefined;
+          return operationId
+            ? `Run ${truncateSummary(operationId, 120)}`
+            : "Run Clanky operation";
+        }
+        default:
+          return "Clanky operation";
+      }
+    }
+    case "clanky_result": {
+      const lineStart = input ? getNumberField(input, "lineStart") : undefined;
+      if (lineStart !== undefined) {
+        return `Read stored result (from line ${lineStart})`;
+      }
+      const byteOffset = input ? getNumberField(input, "byteOffset") : undefined;
+      if (byteOffset !== undefined && byteOffset > 0) {
+        return `Read stored result (offset ${byteOffset})`;
+      }
+      return "Read stored tool result";
+    }
+    case "clanky_ui": {
+      const clankyTool = resolveClankyToolName(getStoredName(tool), rawInput);
+      if (clankyTool === "clanky_get_ui_state") {
+        const section = input ? getStringField(input, "section") : undefined;
+        return section ? `Read UI state (${section})` : "Read UI state";
+      }
+      if (clankyTool === "clanky_get_client_performance_stats") {
+        const detail = input ? getStringField(input, "detail") : undefined;
+        return detail === "recent" ? "Read recent performance stats" : "Read performance stats";
+      }
+      if (clankyTool === "clanky_ui_action") {
+        const action = input && isRecord(input["action"]) ? input["action"] : undefined;
+        const actionType = action ? getStringField(action, "type") : undefined;
+        switch (actionType) {
+          case "open_named": {
+            const targetKind = action ? getStringField(action, "kind") : undefined;
+            const target = getDisplayIdentifier(action ? getStringField(action, "target") : undefined);
+            const noun = targetKind ?? "item";
+            return target
+              ? `Open ${noun} "${truncateSummary(target, 80)}"`
+              : `Open ${noun}`;
+          }
+          case "open_workspace":
+            return "Open workspace";
+          case "open_workspace_file": {
+            const filePath = action ? getStringField(action, "filePath") : undefined;
+            const displayPath = getOptionalPath(filePath, context);
+            return displayPath ? `Open file ${displayPath}` : "Open workspace file";
+          }
+          case "open_chat":
+            return "Open chat";
+          case "open_automation":
+            return "Open automation";
+          case "open_terminal":
+            return "Open terminal";
+          case "open_execution_host": {
+            const hostKind = action ? getStringField(action, "kind") : undefined;
+            return hostKind === "local" ? "Open local host" : "Open host";
+          }
+          case "open_home":
+            return "Open Home";
+          case "open_settings":
+            return "Open Settings";
+          case "sidebar": {
+            const command = action ? getStringField(action, "command") : undefined;
+            if (command === "open") {
+              return "Open sidebar";
+            }
+            if (command === "search") {
+              return "Focus sidebar search";
+            }
+            if (command === "show_section") {
+              const sectionId = action ? getStringField(action, "sectionId") : undefined;
+              return `Show sidebar: ${formatClankySidebarSection(sectionId)}`;
+            }
+            return "Control sidebar";
+          }
+          default:
+            return "UI action";
+        }
+      }
+      return "UI action";
+    }
+    case "clanky_secret": {
+      const clankyTool = resolveClankyToolName(getStoredName(tool), rawInput);
+      if (clankyTool === "clanky_list_secrets") {
+        return "List workspace secrets";
+      }
+      const label = input ? getStringField(input, "label") ?? getStringField(input, "identifier") : undefined;
+      return label ? `Request secret "${truncateSummary(label, 90)}"` : "Request secret";
+    }
+    case "automation_result":
+      return "Submit automation result";
     case "unknown": {
       const storedName = getStoredName(tool);
       const inputSummary = input ? getGenericInputSummary(input, context) : undefined;
@@ -1117,6 +1759,18 @@ export function compactToolSummaryInput(
         return undefined;
       }
       const compact: Record<string, unknown> = compactBackgroundInputFlags(input);
+      const clankyTool = resolveClankyToolName(getStoredName(tool), rawInput);
+      if (clankyTool === "clanky_exec_workspace") {
+        const workspace = getDisplayIdentifier(getStringField(input, "workspace"));
+        if (workspace && workspace.toLowerCase() !== "current") {
+          compact["workspace"] = truncateSummary(workspace, 80);
+        }
+      } else if (clankyTool === "clanky_exec_server") {
+        const host = getDisplayIdentifier(getStringField(input, "host"));
+        if (host && host.toLowerCase() !== "current") {
+          compact["host"] = truncateSummary(host, 80);
+        }
+      }
       const description = getStringField(input, "description");
       if (description) {
         compact["description"] = truncateSummary(description, 160);
@@ -1138,6 +1792,10 @@ export function compactToolSummaryInput(
     }
     case "subagent": {
       if (!input) {
+        return undefined;
+      }
+      const clankyTool = resolveClankyToolName(getStoredName(tool), rawInput);
+      if (clankyTool === "clanky_list_chats" || clankyTool === "clanky_create_chat") {
         return undefined;
       }
       const compact: Record<string, unknown> = compactBackgroundInputFlags(input);
@@ -1169,6 +1827,30 @@ export function compactToolSummaryInput(
       }
       return Object.keys(compact).length > 0 ? compact : undefined;
     }
+    case "clanky_html": {
+      if (!input) {
+        return undefined;
+      }
+      const title = getStringField(input, "title");
+      const path = getFileTargetField(input);
+      if (!title && !path) {
+        return undefined;
+      }
+      return {
+        ...(title ? { title: truncateSummary(title, 160) } : {}),
+        ...(path ? { path } : {}),
+      };
+    }
+    case "clanky_ui": {
+      const action = input && isRecord(input["action"]) ? input["action"] : undefined;
+      if (action && getStringField(action, "type") === "open_workspace_file") {
+        const filePath = getStringField(action, "filePath");
+        if (filePath) {
+          return { action: { type: "open_workspace_file", filePath } };
+        }
+      }
+      return undefined;
+    }
     case "read_bash":
     case "write_bash":
     case "background_task":
@@ -1179,6 +1861,14 @@ export function compactToolSummaryInput(
     case "todo":
     case "skill":
     case "ask_user":
+    case "clanky_chat":
+    case "clanky_workspace":
+    case "clanky_server":
+    case "clanky_notification":
+    case "clanky_operation":
+    case "clanky_result":
+    case "clanky_secret":
+    case "automation_result":
       return undefined;
     case "unknown": {
       if (!input) {
@@ -1209,7 +1899,24 @@ export function getToolCallOutputLabel(kind: ToolCallKind, status: ToolCallRecor
   if (kind === "sql") {
     return "Done";
   }
-  if (kind === "view" || kind === "view_image" || kind === "glob" || kind === "rg" || kind === "web_search" || kind === "apply_patch") {
+  if (
+    kind === "view"
+    || kind === "view_image"
+    || kind === "glob"
+    || kind === "rg"
+    || kind === "web_search"
+    || kind === "apply_patch"
+    || kind === "clanky_chat"
+    || kind === "clanky_workspace"
+    || kind === "clanky_server"
+    || kind === "clanky_notification"
+    || kind === "clanky_html"
+    || kind === "clanky_operation"
+    || kind === "clanky_result"
+    || kind === "clanky_ui"
+    || kind === "clanky_secret"
+    || kind === "automation_result"
+  ) {
     return "Result";
   }
   return "Output";

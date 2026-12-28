@@ -132,6 +132,24 @@ test("parent-linked subagent chats stay out of standalone listings, appear in pa
           parentChat: "current",
         },
       },
+      {
+        name: "clanky_list_chats",
+        input: {},
+      },
+      {
+        name: "clanky_read_chat",
+        input: {
+          target: childB.config.id,
+        },
+      },
+      {
+        name: "clanky_list_workspaces",
+        input: {},
+      },
+      {
+        name: "clanky_list_servers",
+        input: {},
+      },
     ];
     await application.json(`/api/chats/${parent.config.id}/messages`, {
       method: "POST",
@@ -140,6 +158,7 @@ test("parent-linked subagent chats stay out of standalone listings, appear in pa
       }),
     });
     type Reply = { id: string; role: string; content: string };
+    type ToolCallSummaryItem = { id: string; name: string; kind: string; summary: string; outputLabel: string };
     const controlTurn = await pollUntil(
       async (signal) => {
         const current = (await application.json<ChatSummary>(`/api/chats/${parent.config.id}`, { signal })).data;
@@ -147,13 +166,14 @@ test("parent-linked subagent chats stay out of standalone listings, appear in pa
           throw new Error(`Parent control turn ${current.state.status}`);
         }
         if (current.state.status !== "idle") return { status: current.state.status };
-        const snap = (await application.json<{ transcript: { messages: Reply[] } }>(
+        const snap = (await application.json<{ transcript: { messages: Reply[]; toolCalls: ToolCallSummaryItem[] } }>(
           `/api/chats/${parent.config.id}/snapshot?full=1`,
           { signal },
         )).data;
         return {
           status: current.state.status,
           reply: snap.transcript.messages.findLast((message) => message.role === "assistant"),
+          toolCalls: snap.transcript.toolCalls,
         };
       },
       (value) => value.reply !== undefined,
@@ -174,6 +194,43 @@ test("parent-linked subagent chats stay out of standalone listings, appear in pa
     expect(typeof childAId).toBe("string");
     const toolListedIds = ((listedChildren?.["items"] as Array<{ id: string }>) ?? []).map((item) => item.id);
     expect(toolListedIds).toEqual(expect.arrayContaining([childB.config.id, directHostChild.config.id, childAId!]));
+
+    // Known Clanky tools receive semantic kinds and human-readable, UUID-free summaries.
+    const toolCallSummaries = controlTurn.toolCalls ?? [];
+    expect(toolCallSummaries).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        kind: "subagent",
+        summary: "Subagent: Local helper in A",
+      }),
+      expect.objectContaining({
+        kind: "subagent",
+        summary: "List subagent chats",
+      }),
+      expect.objectContaining({
+        kind: "clanky_chat",
+        summary: "List chats",
+        outputLabel: "Result",
+      }),
+      expect.objectContaining({
+        kind: "clanky_chat",
+        summary: 'Read chat "Build helper in B"',
+        outputLabel: "Result",
+      }),
+      expect.objectContaining({
+        kind: "clanky_workspace",
+        summary: "List workspaces",
+        outputLabel: "Result",
+      }),
+      expect.objectContaining({
+        kind: "clanky_server",
+        summary: "List hosts",
+        outputLabel: "Result",
+      }),
+    ]));
+    for (const summaryItem of toolCallSummaries) {
+      expect(summaryItem.summary).not.toContain(childB.config.id);
+      expect(summaryItem.summary).not.toContain(workspaceA.id);
+    }
 
     // Default chat listings and compact reads exclude all subagent chats.
     const defaultChats = (await application.json<ChatSummary[]>("/api/chats")).data;

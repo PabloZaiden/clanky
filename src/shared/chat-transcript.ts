@@ -71,6 +71,7 @@ export interface ChatTranscriptStorageEntry {
   toolHasInput?: boolean;
   toolHasOutput?: boolean;
   toolHasImagePreview?: boolean;
+  toolResolvedTargetName?: string;
 }
 
 export interface ChatTranscript {
