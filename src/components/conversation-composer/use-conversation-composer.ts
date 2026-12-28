@@ -27,6 +27,7 @@ import { useAvailableModels } from "../../hooks/useAvailableModels";
 import { useDraftFlush } from "../../hooks/useDraftFlush";
 import {
   createRestoredComposerAttachments,
+  hydrateComposerAttachments,
   loadChatAttachmentBlobPreview,
   MAX_RESTORED_PREVIEW_CONCURRENCY,
   MAX_RESTORED_PREVIEW_IMAGE_BYTES,
@@ -69,6 +70,9 @@ export function useConversationComposer({
   active,
   externallyBusy = false,
   disabled = false,
+  pendingSubmission = null,
+  completedSubmissionId = 0,
+  onDraftChange,
   voice,
   onSubmit,
   onInterrupt,
@@ -77,18 +81,32 @@ export function useConversationComposer({
     () => createConversationComposerDraftPersistence(draftId),
     [draftId],
   );
-  const [initialDraft] = useState(() => getStoredConversationComposerDraft(draftId));
-  const [message, setMessageState] = useState(
-    () => initialDraft?.message ?? "",
-  );
+  const [initialState] = useState(() => {
+    if (pendingSubmission) {
+      return {
+        message: pendingSubmission.message,
+        attachments: hydrateComposerAttachments(pendingSubmission.attachments),
+        submissionError: pendingSubmission.status === "failed" ? pendingSubmission.error : null,
+      };
+    }
+    const stored = getStoredConversationComposerDraft(draftId);
+    return {
+      message: stored?.message ?? "",
+      attachments: createRestoredComposerAttachments(stored?.attachments ?? []),
+      submissionError: null,
+    };
+  });
+  const [message, setMessageState] = useState(initialState.message);
   const [selectedTemplate, setSelectedTemplate] = useState("");
   const [selectedModel, setSelectedModel] = useState("");
   const [attachments, setAttachmentsState] = useState<ComposerAttachment[]>(
-    () => createRestoredComposerAttachments(initialDraft?.attachments ?? []),
+    initialState.attachments,
   );
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
-  const [submissionError, setSubmissionError] = useState<string | null>(null);
+  const [submissionError, setSubmissionError] = useState<string | null>(initialState.submissionError);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const mountedRef = useRef(true);
+  const lastCompletedSubmissionIdRef = useRef(completedSubmissionId);
   const attachmentControlRef = useRef<ImageAttachmentControlHandle>(null);
   const composerFormRef = useRef<HTMLFormElement>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -108,19 +126,52 @@ export function useConversationComposer({
     request: loadModels,
   });
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (pendingSubmission?.status === "failed" && pendingSubmission.error) {
+      setSubmissionError(pendingSubmission.error);
+    }
+  }, [pendingSubmission?.status, pendingSubmission?.error]);
+
+  useEffect(() => {
+    if (completedSubmissionId === lastCompletedSubmissionIdRef.current) {
+      return;
+    }
+    lastCompletedSubmissionIdRef.current = completedSubmissionId;
+    draftPersistence.clear();
+    messageRef.current = "";
+    attachmentsRef.current = [];
+    setMessageState("");
+    setSelectedTemplate("");
+    if (!active) {
+      setSelectedModel("");
+    }
+    setAttachmentsState([]);
+    setAttachmentError(null);
+    setSubmissionError(null);
+  }, [active, completedSubmissionId, draftPersistence]);
+
   const setMessage = useCallback((nextMessage: string): void => {
     messageRef.current = nextMessage;
     setMessageState(nextMessage);
     setSubmissionError(null);
+    onDraftChange?.();
     draftPersistence.schedule({
       message: nextMessage,
       attachments: extractPersistableAttachments(attachmentsRef.current),
     });
-  }, [draftPersistence]);
+  }, [draftPersistence, onDraftChange]);
 
   const setAttachments = useCallback((
     update: ComposerAttachment[] | ((current: ComposerAttachment[]) => ComposerAttachment[]),
   ): void => {
+    onDraftChange?.();
     setAttachmentsState((current) => {
       const next = typeof update === "function" ? update(current) : update;
       attachmentsRef.current = next;
@@ -130,7 +181,7 @@ export function useConversationComposer({
       });
       return next;
     });
-  }, [draftPersistence]);
+  }, [draftPersistence, onDraftChange]);
 
   messageRef.current = message;
   attachmentsRef.current = attachments;
@@ -144,6 +195,7 @@ export function useConversationComposer({
   const isBusy = useCallback((): boolean => isBusyRef.current, []);
 
   const restoreDraft = useCallback((draft: ConversationComposerDraft): void => {
+    onDraftChange?.();
     messageRef.current = draft.message;
     attachmentsRef.current = draft.attachments;
     setMessageState(draft.message);
@@ -165,7 +217,7 @@ export function useConversationComposer({
       const end = textarea.value.length;
       textarea.setSelectionRange(end, end);
     });
-  }, [draftPersistence]);
+  }, [draftPersistence, onDraftChange]);
 
   const updateAttachmentPreview = useCallback((attachmentId: string, previewUrl: string): boolean => {
     if (!attachmentsRef.current.some((attachment) => attachment.id === attachmentId)) {
@@ -335,13 +387,14 @@ export function useConversationComposer({
 
     setIsSubmitting(true);
     setSubmissionError(null);
+    onDraftChange?.();
     try {
       const succeeded = await onSubmit({
         message: trimmedMessage.length > 0 ? trimmedMessage : null,
         model: shouldApplyModel ? parsedModel : null,
         attachments: currentAttachments,
       });
-      if (succeeded === false) {
+      if (!mountedRef.current || succeeded === false) {
         return;
       }
       draftPersistence.clear();
@@ -355,11 +408,13 @@ export function useConversationComposer({
       setAttachmentsState([]);
       setAttachmentError(null);
     } catch (error) {
-      if (!isAbortError(error)) {
+      if (mountedRef.current && !isAbortError(error)) {
         setSubmissionError(error instanceof Error ? error.message : String(error));
       }
     } finally {
-      setIsSubmitting(false);
+      if (mountedRef.current) {
+        setIsSubmitting(false);
+      }
     }
   }
 

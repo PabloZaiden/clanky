@@ -17,6 +17,7 @@ import { isStandaloneChat } from "@/shared";
 import { CLANKY_REALTIME_RESOURCES } from "@/shared/realtime";
 import { mergeChatSummarySnapshot, toChatSummarySnapshot } from "../utils/chat-snapshot";
 import { SNAPSHOT_REQUEST_TIMEOUT_MS } from "../lib/request-lifecycle";
+import { discardChatMessageSubmission } from "../lib/chat-message-submissions";
 import { useChatActivityState } from "./chat-state-context";
 
 const log = createLogger("useChats");
@@ -203,6 +204,7 @@ export function useChats(includePrivatePullRequests: boolean): UseChatsResult {
   ): Promise<boolean> => {
     try {
       setError(null);
+      discardChatMessageSubmission(id);
       await mutate(async (signal) => {
         await apiRequest<unknown>(`/api/chats/${id}`, {
           signal,
