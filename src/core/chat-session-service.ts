@@ -9,6 +9,7 @@ import type {
 import type { Chat } from "@/shared";
 import {
   getChatWorkspaceId,
+  hasActiveChatBackgroundWork,
   isExecutionHostChat,
   hasRemoteChatContinuity,
 } from "@/shared/chat";
@@ -58,6 +59,15 @@ const log = createLogger("chat-session-service");
 
 const PREWARM_IDLE_TTL_MS = 3 * 60_000;
 const MAX_CONCURRENT_PREWARMS = 2;
+const IDLE_HARNESS_TTL_MS = 5 * 60_000;
+const IDLE_HARNESS_SWEEP_INTERVAL_MS = 60_000;
+const RELEASABLE_IDLE_STATUSES = new Set<Chat["state"]["status"]>([
+  "idle",
+  "done",
+  "stopped",
+  "failed",
+  "blocked",
+]);
 
 interface InflightConnection {
   promise: Promise<Backend>;
@@ -73,6 +83,11 @@ interface PrewarmedChatEntry {
   owner: CurrentUser;
 }
 
+interface TrackedConnectedChat {
+  owner: CurrentUser;
+  lastBusyAt: number;
+}
+
 export interface ChatSessionServiceDependencies {
   state: ChatStatePort;
   worktree: ChatWorktreePort;
@@ -81,6 +96,7 @@ export interface ChatSessionServiceDependencies {
     "getBackendAsync" | "getChatBackend" | "getInitializedContextBackend" | "disconnectConversation" | "createBackendForExecutionHost" | "getConnectedExecutionHostBackend" | "getWorkspaceSettings"
   >;
   hasActiveStream?: (chatId: string) => boolean;
+  hasPendingStartup?: (chatId: string) => boolean;
   isLiveObservedSession?: (chatId: string, backend: Backend, binding: HarnessConversationBinding) => boolean;
   onNativeSession?: (chat: Chat, backend: Backend, binding: HarnessConversationBinding, recover: boolean | "live", signal?: AbortSignal) => Promise<void>;
   onNativeDisconnect?: (chatId: string) => Promise<void>;
@@ -94,6 +110,7 @@ export class ChatSessionService implements ChatSessionPort {
     "getBackendAsync" | "getChatBackend" | "getInitializedContextBackend" | "disconnectConversation" | "createBackendForExecutionHost" | "getConnectedExecutionHostBackend" | "getWorkspaceSettings"
   >;
   private readonly hasActiveStream: (chatId: string) => boolean;
+  private readonly hasPendingStartup: (chatId: string) => boolean;
   private readonly isLiveObservedSession?: (chatId: string, backend: Backend, binding: HarnessConversationBinding) => boolean;
   private readonly directChatBackends = new Map<string, Backend>();
   private readonly connectedControlStates = new WeakMap<Backend, boolean>();
@@ -101,6 +118,10 @@ export class ChatSessionService implements ChatSessionPort {
   private readonly sessionCustomInstructions = new WeakMap<Backend, Map<string, string | undefined>>();
   private readonly inflightConnections = new Map<string, InflightConnection>();
   private readonly prewarmedChats = new Map<string, PrewarmedChatEntry>();
+  private readonly connectedChats = new Map<string, TrackedConnectedChat>();
+  private readonly idleReleases = new Map<string, Promise<boolean>>();
+  private idleSweepTimer?: ReturnType<typeof setInterval>;
+  private idleSweepRunning = false;
   private activeBackgroundPrewarms = 0;
   private shuttingDown = false;
   private readonly localMcpProxies = new Map<string, { workspaceId: string; proxy: WorkerMcpProxy }>();
@@ -112,6 +133,7 @@ export class ChatSessionService implements ChatSessionPort {
     this.worktree = dependencies.worktree;
     this.backendManager = dependencies.backendManager ?? backendManager;
     this.hasActiveStream = dependencies.hasActiveStream ?? (() => false);
+    this.hasPendingStartup = dependencies.hasPendingStartup ?? (() => false);
     this.isLiveObservedSession = dependencies.isLiveObservedSession;
     this.onNativeSession = dependencies.onNativeSession;
     this.onNativeDisconnect = dependencies.onNativeDisconnect;
@@ -334,6 +356,11 @@ export class ChatSessionService implements ChatSessionPort {
 
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
+    if (this.idleSweepTimer) {
+      clearInterval(this.idleSweepTimer);
+      this.idleSweepTimer = undefined;
+    }
+    this.connectedChats.clear();
     const prewarmedEntries = [...this.prewarmedChats.entries()];
     for (const [chatId, entry] of prewarmedEntries) {
       clearTimeout(entry.timer);
@@ -346,7 +373,10 @@ export class ChatSessionService implements ChatSessionPort {
         backgroundInflights.push({ chatId, inflight });
       }
     }
-    await Promise.allSettled(backgroundInflights.map(({ inflight }) => inflight.promise));
+    await Promise.allSettled([
+      ...backgroundInflights.map(({ inflight }) => inflight.promise),
+      ...this.idleReleases.values(),
+    ]);
     await Promise.allSettled(
       prewarmedEntries.map(([chatId, entry]) =>
         runWithExecutionOwner(entry.owner, async () => {
@@ -358,6 +388,130 @@ export class ChatSessionService implements ChatSessionPort {
     );
   }
 
+  async releaseIdleChat(chatId: string): Promise<boolean> {
+    const existing = this.idleReleases.get(chatId);
+    if (existing) {
+      return await existing;
+    }
+    const backend = this.getInitializedChatBackend(chatId);
+    if (!backend?.isConnected()) {
+      this.untrackConnectedChat(chatId);
+      return false;
+    }
+    const task = (async (): Promise<boolean> => {
+      const chat = await this.state.getChatSummary(chatId);
+      if (!chat) {
+        this.untrackConnectedChat(chatId);
+        return false;
+      }
+      if (!await this.canSafelyReleaseConnectedBackend(chat, backend)) {
+        this.touchConnectedChat(chatId);
+        return false;
+      }
+      if (this.getInitializedChatBackend(chatId) !== backend || !backend.isConnected()) {
+        this.untrackConnectedChat(chatId);
+        return false;
+      }
+      await this.disconnectChat(chatId);
+      return true;
+    })();
+    this.idleReleases.set(chatId, task);
+    try {
+      return await task;
+    } finally {
+      if (this.idleReleases.get(chatId) === task) {
+        this.idleReleases.delete(chatId);
+      }
+    }
+  }
+
+  private trackConnectedChat(chatId: string): void {
+    if (this.shuttingDown) return;
+    let owner: CurrentUser;
+    try {
+      owner = requireExecutionOwnerUser();
+    } catch {
+      return;
+    }
+    this.connectedChats.set(chatId, { owner, lastBusyAt: Date.now() });
+    this.ensureIdleSweepTimer();
+  }
+
+  private touchConnectedChat(chatId: string): void {
+    const existing = this.connectedChats.get(chatId);
+    if (existing) {
+      existing.lastBusyAt = Date.now();
+    }
+  }
+
+  private untrackConnectedChat(chatId: string): void {
+    this.connectedChats.delete(chatId);
+    if (this.connectedChats.size === 0 && this.idleSweepTimer) {
+      clearInterval(this.idleSweepTimer);
+      this.idleSweepTimer = undefined;
+    }
+  }
+
+  private ensureIdleSweepTimer(): void {
+    if (this.shuttingDown || this.idleSweepTimer || this.connectedChats.size === 0) return;
+    this.idleSweepTimer = setInterval(() => {
+      void this.sweepIdleChats();
+    }, IDLE_HARNESS_SWEEP_INTERVAL_MS);
+    this.idleSweepTimer.unref?.();
+  }
+
+  private async sweepIdleChats(): Promise<void> {
+    if (this.shuttingDown || this.idleSweepRunning) return;
+    this.idleSweepRunning = true;
+    try {
+      const entries = [...this.connectedChats.entries()];
+      const now = Date.now();
+      for (const [chatId, record] of entries) {
+        if (this.shuttingDown) break;
+        if (this.idleReleases.has(chatId)) continue;
+        const backend = this.getInitializedChatBackend(chatId);
+        if (!backend?.isConnected()) {
+          this.untrackConnectedChat(chatId);
+          continue;
+        }
+        if (this.hasActiveStream(chatId) || this.hasPendingStartup(chatId) || this.inflightConnections.has(chatId)) {
+          record.lastBusyAt = now;
+          continue;
+        }
+        await runWithExecutionOwner(record.owner, async () => {
+          try {
+            const chat = await this.state.getChatSummary(chatId);
+            if (!chat || chat.config.scope === "automation") {
+              this.untrackConnectedChat(chatId);
+              return;
+            }
+            if (!this.isChatStateReleasable(chat) || hasActiveChatBackgroundWork(chat.state)) {
+              record.lastBusyAt = now;
+              return;
+            }
+            const lastActivityMs = Math.max(
+              record.lastBusyAt,
+              Date.parse(chat.state.lastActivityAt ?? "") || 0,
+            );
+            const isDue = chat.state.status === "done"
+              || (now - lastActivityMs) >= IDLE_HARNESS_TTL_MS;
+            if (!isDue) {
+              return;
+            }
+            const released = await this.releaseIdleChat(chatId);
+            if (released) {
+              log.info("Released idle chat harness", { chatId, status: chat.state.status });
+            }
+          } catch (error) {
+            log.debug("Idle chat harness release skipped", { chatId, error: String(error) });
+          }
+        });
+      }
+    } finally {
+      this.idleSweepRunning = false;
+    }
+  }
+
   async ensureBackendConnected(
     chat: Chat,
     options: ReconnectChatOptions & { releaseOnly?: boolean; background?: boolean } = {},
@@ -367,13 +521,22 @@ export class ChatSessionService implements ChatSessionPort {
     if (!options.background) {
       this.clearPrewarmTimer(chatId);
     }
+    if (!options.releaseOnly) {
+      const pendingRelease = this.idleReleases.get(chatId);
+      if (pendingRelease) {
+        await raceWithAbort(pendingRelease, options.signal);
+      }
+    }
+    const shouldTrack = !options.background && !options.releaseOnly && chat.config.scope !== "automation";
     const source = chat.config.source;
     if (source?.kind === "execution_host") {
       const directory = source.directory || chat.config.directory;
       const existingInflight = this.inflightConnections.get(chatId);
       if (existingInflight) {
         if (existingInflight.directory === directory) {
-          return await this.joinInflightConnection(existingInflight, options);
+          const joined = await this.joinInflightConnection(existingInflight, options);
+          if (shouldTrack) this.trackConnectedChat(chatId);
+          return joined;
         }
         if (!options.background && existingInflight.background) {
           existingInflight.controller.abort();
@@ -385,12 +548,14 @@ export class ChatSessionService implements ChatSessionPort {
           expectedStatus: chat.state.status,
         });
       }
-      return await this.runTrackedConnection(
+      const connected = await this.runTrackedConnection(
         chatId,
         { directory, controlTools: false, mcpSignature: "", background: Boolean(options.background) },
         options.signal,
         (signal) => this.ensureExecutionHostBackendConnected(chat, { ...options, signal }),
       );
+      if (shouldTrack) this.trackConnectedChat(chatId);
+      return connected;
     }
     const workspaceId = getChatWorkspaceId(chat);
     const workspace = await this.state.getWorkspace(workspaceId);
@@ -430,7 +595,9 @@ export class ChatSessionService implements ChatSessionPort {
         && existingInflight.controlTools === controlTools
         && existingInflight.mcpSignature === mcpSignature
       ) {
-        return await this.joinInflightConnection(existingInflight, options);
+        const joined = await this.joinInflightConnection(existingInflight, options);
+        if (shouldTrack) this.trackConnectedChat(chatId);
+        return joined;
       }
       if (!options.background && existingInflight.background) {
         existingInflight.controller.abort();
@@ -541,11 +708,13 @@ export class ChatSessionService implements ChatSessionPort {
           }
           this.connectedControlStates.set(backend, controlTools);
           this.connectedMcpSignatures.set(backend, mcpSignature);
+          if (shouldTrack) this.trackConnectedChat(chatId);
           return backend;
         },
       );
     }
 
+    if (shouldTrack) this.trackConnectedChat(chatId);
     return backend;
   }
 
@@ -675,7 +844,7 @@ export class ChatSessionService implements ChatSessionPort {
       const configStale = this.resumedConfigStale(chat, backend, existing, customInstructions);
       if (existing.binding) chat = await this.state.updateState(chat, {
         ...chat.state, session: { id: existing.id, binding: existing.binding },
-        ...(existing.continuity === "cold" ? {
+        ...(existing.continuity === "cold" && chat.state.connectionStatus !== "disconnected" ? {
           harness: { ...chat.state.harness, remoteExecutionLost: true as const },
         } : {}),
       });
@@ -1003,6 +1172,7 @@ export class ChatSessionService implements ChatSessionPort {
   }
 
   async disconnectChat(chatId: string, options: { preserveRemote?: boolean; signal?: AbortSignal } = {}): Promise<boolean> {
+    this.untrackConnectedChat(chatId);
     await this.cancelPrewarm(chatId, { disconnectIfUnused: false });
     const chat = await this.state.getChat(chatId);
     let backend = this.getInitializedChatBackend(chatId);
@@ -1148,6 +1318,7 @@ export class ChatSessionService implements ChatSessionPort {
         ...current.state, connectionStatus: "connected",
       }));
     }
+    this.touchConnectedChat(chatId);
   }
 
   async configureSessionModel(
@@ -1210,6 +1381,45 @@ export class ChatSessionService implements ChatSessionPort {
       adapter: chat.state.session?.binding?.adapter, operation: "resume", chatId: chat.config.id, details,
     });
     return this.state.markChatError(chat, message, errorCode, { ...details, diagnostic });
+  }
+
+  private isChatStateReleasable(chat: Chat): boolean {
+    if (chat.config.scope === "automation") return false;
+    if (!RELEASABLE_IDLE_STATUSES.has(chat.state.status)) return false;
+    if (chat.state.interruptRequested) return false;
+    if (chat.state.queuedMessages?.length) return false;
+    if (chat.state.pendingPermissionRequests?.some((request) => request.status === "pending")) return false;
+    if (chat.state.harness?.questions?.some(isQuestionOpen)) return false;
+    if (chat.state.harness?.providerLimit?.continuation?.status === "attempting") return false;
+    return true;
+  }
+
+  private async canSafelyReleaseConnectedBackend(chat: Chat, backend: Backend): Promise<boolean> {
+    const chatId = chat.config.id;
+    if (this.hasActiveStream(chatId) || this.hasPendingStartup(chatId) || this.inflightConnections.has(chatId)) {
+      return false;
+    }
+    const latest = await this.state.getChat(chatId) ?? chat;
+    if (!this.isChatStateReleasable(latest)) return false;
+    const sessionId = latest.state.session?.id;
+    if (!sessionId) return true;
+    if (backend.isObservationRecovering?.(sessionId)) return false;
+    if (backend.harness.capabilities.activity === "unavailable") return true;
+    try {
+      const activity = await backend.harness.getActivity(sessionId);
+      if (activity.observation !== "available"
+        || activity.principalProcessing
+        || activity.activities.some((entry) => !["stopped", "completed", "failed", "idle"].includes(entry.status))) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+    if (this.hasActiveStream(chatId) || this.hasPendingStartup(chatId) || this.inflightConnections.has(chatId)) {
+      return false;
+    }
+    const afterProbe = await this.state.getChatSummary(chatId);
+    return afterProbe !== null && this.isChatStateReleasable(afterProbe);
   }
 
   private async canSafelyReloadConnectedBackend(chat: Chat, backend: Backend): Promise<boolean> {

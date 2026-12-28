@@ -34,6 +34,7 @@ interface Chat {
   config: { id: string; name?: string };
   state: {
     status: "idle" | "blocked" | "starting" | "streaming" | "waiting" | "interrupting" | "reconnecting" | "stopped" | "failed" | "done";
+    session?: { id: string };
     worktree?: { workingBranch: string };
     error?: { message: string };
     connectionStatus?: string;
@@ -317,7 +318,20 @@ test.concurrent("users enroll a worker, iterate on a plan and implement it in on
     expect(snapshot.body.transcript.messages.some(
       (entry) => entry.role === "assistant" && entry.content.trim().length > 0,
     )).toBe(true);
+    // Marking a chat done immediately releases its remote harness; sending a follow-up
+    // message resumes the same session cleanly without flagging remoteExecutionLost.
+    const sessionIdBeforeDone = snapshot.body.state.session?.id;
+    expect(sessionIdBeforeDone).toBeTruthy();
+    const markedDone = await meshJsonRequest<Chat>(controller, `${chatPath}/done`, { method: "POST" });
+    expect(markedDone.status, markedDone.request).toBe(200);
+    expect(markedDone.body.state.status).toBe("done");
+    expect(markedDone.body.state.connectionStatus).toBe("disconnected");
     await send("[revise-plan] Include documentation.");
+    const resumedAfterDone = await meshJsonRequest<ChatSnapshot>(controller, `${chatPath}/snapshot`);
+    expect(resumedAfterDone.status).toBe(200);
+    expect(resumedAfterDone.body.state.connectionStatus).toBe("connected");
+    expect(resumedAfterDone.body.state.session?.id).toBe(sessionIdBeforeDone);
+    expect(resumedAfterDone.body.state.harness?.remoteExecutionLost).toBeUndefined();
     expect((await document("plan")).content).toContain("Include documentation");
     const implementation = await meshJsonRequest(controller, `${chatPath}/messages`, {
       method: "POST", body: { message: "[confirm-implementation] [provider-write] Implement the revised plan now." },

@@ -529,7 +529,8 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     }
     await this.session.cancelPrewarm(chatId, { disconnectIfUnused: true });
     if (chat.state.status === "done") {
-      return chat;
+      await this.releaseDoneChatHarness(chatId);
+      return await this.state.getChat(chatId) ?? chat;
     }
 
     const now = createTimestamp();
@@ -570,9 +571,22 @@ export class ChatLifecycleService implements ChatLifecyclePort {
           });
         }
       }
+      await this.releaseDoneChatHarness(descendant.config.id);
     }
 
-    return updated;
+    await this.releaseDoneChatHarness(chatId);
+    return await this.state.getChat(chatId) ?? updated;
+  }
+
+  private async releaseDoneChatHarness(chatId: string): Promise<void> {
+    try {
+      await this.session.releaseIdleChat(chatId);
+    } catch (error) {
+      log.warn("Failed to release harness after marking chat done", {
+        chatId,
+        error: String(error),
+      });
+    }
   }
 
   async updateChat(chatId: string, updates: ChatConfigUpdates): Promise<Chat | null> {
