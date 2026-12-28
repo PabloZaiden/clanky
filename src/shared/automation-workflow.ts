@@ -43,12 +43,30 @@ export function permitsTool(policy: AutomationToolPolicy, id: string): boolean {
   return included && !policy.deny?.includes(id);
 }
 
+export interface AutomationChatOverlay {
+  prompt?: string;
+  promptFile?: string;
+  contextFiles?: string[];
+  contextModule?: string;
+  skills?: string[];
+  tools?: AutomationToolPolicy;
+  model?: ModelConfig;
+  inheritInstructions?: boolean;
+  inheritSkills?: boolean;
+}
+
 export interface AutomationStep {
   id: string;
   name: string;
   kind: "code" | "agent";
   module?: string;
+  agent?: string;
   prompt?: string;
+  contextFiles?: string[];
+  contextModule?: string;
+  skills?: string[];
+  inheritInstructions?: boolean;
+  inheritSkills?: boolean;
   tools?: AutomationToolPolicy;
   model?: ModelConfig;
   dependsOn: string[];
@@ -62,7 +80,15 @@ export interface AutomationStep {
 export interface AutomationDefinition {
   id: string;
   name: string;
+  description?: string;
   repositories?: string[];
+  agent?: string;
+  contextFiles?: string[];
+  contextModule?: string;
+  skills?: string[];
+  inheritInstructions?: boolean;
+  inheritSkills?: boolean;
+  chat?: AutomationChatOverlay;
   customTools?: Record<string, AutomationTool>;
   model?: ModelConfig;
   input?: AutomationObject;

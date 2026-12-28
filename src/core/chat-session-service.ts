@@ -44,8 +44,10 @@ import { saveHarnessUsage } from "../persistence/harness-usage";
 import { closeOpenQuestions, isQuestionOpen } from "@/shared/harness-questions";
 import { isAutomationCodeEnabled } from "@/shared/automation";
 import { loadAutomationRunSummaryByChatId } from "../persistence/automations";
-import { isClankyControlChat } from "@/shared/clanky-control";
+import { isClankyControlChat, hasScopedAgentControl } from "@/shared/clanky-control";
 import { composeCustomAgentInstructions } from "@/shared/agent-instructions";
+import { loadChatAgentBundle } from "@/persistence/chat-agent-bundles";
+import { createDirectHostAgentControlConnection } from "./automation-agent-tools";
 import { preferencesManager } from "./preferences-manager";
 import type {
   ChatSessionPort,
@@ -1329,12 +1331,21 @@ export class ChatSessionService implements ChatSessionPort {
   }
 
   private async resolveCustomInstructions(chat: Chat): Promise<string | undefined> {
+    const agentBundle = chat.config.agentProfile
+      ? await loadChatAgentBundle(chat.config.id)
+      : null;
     if (isExecutionHostChat(chat)) {
-      return undefined;
+      if (!agentBundle) return undefined;
+      return composeCustomAgentInstructions({
+        agentProfile: chat.config.agentProfile,
+        agentBundle,
+      });
     }
     const workspace = await this.state.getWorkspace(getChatWorkspaceId(chat));
     if (!workspace) {
-      return undefined;
+      return agentBundle
+        ? composeCustomAgentInstructions({ agentProfile: chat.config.agentProfile, agentBundle })
+        : undefined;
     }
     const userInstructions = workspace.includeUserInstructions
       ? await preferencesManager.getAgentInstructions(requireExecutionOwnerUserId())
@@ -1343,11 +1354,14 @@ export class ChatSessionService implements ChatSessionPort {
       userInstructions,
       workspaceInstructions: workspace.agentInstructions,
       automationContext: chat.config.automationContext,
+      agentProfile: chat.config.agentProfile,
+      agentBundle,
     });
   }
 
   private async sessionContext(chat: Chat, backend: Backend): Promise<Omit<HarnessConversationBinding, "adapter" | "nativeId">> {
-    const controlTools = isClankyControlChat(chat, backend.harness.capabilities.adapter);
+    const adapter = backend.harness.capabilities.adapter;
+    const controlTools = isClankyControlChat(chat, adapter) || hasScopedAgentControl(chat, adapter);
     const connectedControl = this.connectedControlStates.get(backend);
     if (connectedControl !== undefined && connectedControl !== controlTools) {
       throw new HarnessError("harness_transport_closed", "The Clanky control mode changed while the chat was connected. Reconnect before continuing.");
@@ -1433,13 +1447,22 @@ export class ChatSessionService implements ChatSessionPort {
       source.executionHost,
       provider,
     );
+    const agentBundle = !options.releaseOnly && chat.config.agentProfile
+      ? await loadChatAgentBundle(chat.config.id)
+      : null;
+    const scopedControl = agentBundle
+      ? createDirectHostAgentControlConnection(chat, agentBundle)
+      : undefined;
+    const controlTools = Boolean(scopedControl);
     this.directChatBackends.set(chat.config.id, backend);
     await runHarnessOperation({ adapter: backend.harness.capabilities.adapter, operation: "connect", chatId: chat.config.id }, async () => backend.connect({
       ...buildConnectionConfig(settings, directory,
         await sshKeyAccessService.environment(requireExecutionOwnerUserId(), { kind: "host", host: source.executionHost.host }),
       ),
+      ...(scopedControl ? { control: scopedControl, controlTools: true } : {}),
       continuity: await this.continuityConfig(chat, options.releaseOnly),
     }, options.signal));
+    this.connectedControlStates.set(backend, controlTools);
     return backend;
   }
 

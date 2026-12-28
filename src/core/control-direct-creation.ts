@@ -181,6 +181,7 @@ export async function directCreateChat(context: ControlToolContext, input: Direc
       ...(parentChatId ? { parentChatId } : {}),
       ...(baseBranch ? { baseBranch } : {}), ...(input.directory ? { directory: input.directory } : {}),
       ...(hasRepositoryBases ? { repositoryBases: input.repositoryBases } : {}),
+      ...(input.agentConfig ? { agentConfig: input.agentConfig } : {}),
     });
   } else {
     if (!input.directory) throw new DomainError("voice_directory_required", "Choose the directory on the selected execution host.");
@@ -225,6 +226,7 @@ export async function directCreateChat(context: ControlToolContext, input: Direc
       adapter, directory: input.directory, model,
       startWithPlan: input.startWithPlan, ...(input.name ? { name: input.name } : {}),
       ...(parentChatId ? { parentChatId } : {}),
+      ...(input.agentConfig ? { agentConfig: input.agentConfig } : {}),
     });
     operationId = "POST /api/execution-hosts/:kind/:id/chats";
   }

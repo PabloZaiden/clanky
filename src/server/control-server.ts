@@ -169,7 +169,12 @@ export class ControlServer {
           return await runWithAuthenticatedUser(current.user, async () => {
             if (request.operation === "list") {
               const providerTools = current.automationAgent?.providerTools;
-              return { tools: await this.sessions.tools(bound, request.chatId), ...(providerTools ? { providerTools } : {}) };
+              const skills = current.automationAgent?.skills;
+              return {
+                tools: await this.sessions.tools(bound, request.chatId),
+                ...(providerTools ? { providerTools } : {}),
+                ...(skills ? { skills } : {}),
+              };
             }
             if (request.operation === "call") {
               return await this.sessions.call(bound, {

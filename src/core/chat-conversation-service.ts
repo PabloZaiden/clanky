@@ -489,7 +489,9 @@ export class ChatConversationService implements ChatConversationPort {
         expectedStatus: current.state.status,
       });
       const controlBinding = current.state.session?.binding;
-      const controlContext = controlBinding?.controlTools && controlBinding.controlChatId === current.config.id
+      const controlContext = controlBinding?.controlTools
+        && controlBinding.controlChatId === current.config.id
+        && isWorkspaceChat(current)
         ? {
             chatId: current.config.id,
             ...(input.clientId ? { clientId: input.clientId } : {}),

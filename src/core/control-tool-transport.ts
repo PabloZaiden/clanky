@@ -19,6 +19,7 @@ export interface ExecutionControlConnection extends ControlToolConnection {
 }
 export interface ExecutionControlIdentity extends ManagedContextIdentity {
   readonly automationChatId?: string;
+  readonly allowPendingChat?: boolean;
 }
 export const AUTOMATION_RESULT_TOOL = "return_result";
 
@@ -32,11 +33,13 @@ export function configureExecutionControl(value: ExecutionControlFactory): void 
 export async function createExecutionControlConnection(
   identity: ManagedContextIdentity,
   chatId?: string,
+  options?: { allowPendingChat?: boolean },
 ): Promise<ExecutionControlConnection> {
   if (!executionControlFactory) throw new DomainError("control_unavailable", "Execution-owned application control is unavailable.");
   return await executionControlFactory(Object.freeze({
     ...identity,
     ...(identity.contextType === "automation_run" && chatId ? { automationChatId: chatId } : {}),
+    ...(options?.allowPendingChat && identity.contextType === "chat" ? { allowPendingChat: true } : {}),
   }));
 }
 

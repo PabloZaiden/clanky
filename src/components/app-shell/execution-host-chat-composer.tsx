@@ -45,6 +45,7 @@ export function ExecutionHostChatComposer({
 }) {
   const [name, setName] = useState("");
   const [startWithPlan, setStartWithPlan] = useState(false);
+  const [agentConfigPath, setAgentConfigPath] = useState("");
   const [directory, setDirectory] = useState(host.repositoriesBasePath ?? "");
   const directoryRequest = useRef<AbortController | null>(null);
   const [directoryLoading, setDirectoryLoading] = useState(
@@ -105,11 +106,13 @@ export function ExecutionHostChatComposer({
     setSubmitting(true);
     setError(null);
     try {
+      const trimmedAgentPath = agentConfigPath.trim();
       const request: CreateExecutionHostChatRequest = {
         name: name.trim() || `${host.name} chat`,
         adapter: getHarnessAdapterForProvider(discovery.provider),
         directory: directory.trim(),
         ...(startWithPlan ? { startWithPlan: true } : {}),
+        ...(trimmedAgentPath ? { agentConfig: { path: trimmedAgentPath } } : {}),
         model,
       };
       const chat = await onCreateChat(host.ref, request);
@@ -120,6 +123,7 @@ export function ExecutionHostChatComposer({
       setSubmitting(false);
     }
   }, [
+    agentConfigPath,
     directory,
     discovery.models,
     discovery.provider,
@@ -259,6 +263,22 @@ export function ExecutionHostChatComposer({
         </div>
         <ChatOption label="Start with a plan" icon={<DestinationIcon name="document" />}
           checked={startWithPlan} onChange={setStartWithPlan} />
+        <details className="group">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2.5 text-[17px] font-semibold [&::-webkit-details-marker]:hidden">
+            <DestinationIcon name="next" className="group-open:rotate-90" />Advanced
+          </summary>
+          <div className="space-y-4 rounded-xl bg-(--wapp-surface) p-3 sm:px-5 sm:py-4">
+            <TextField
+              id="execution-host-agent-config-path"
+              label="Agent config path"
+              fieldWidth="full"
+              value={agentConfigPath}
+              onChange={(event) => setAgentConfigPath(event.target.value)}
+              placeholder=".clanky/agents/my-agent/agent.json"
+              className="font-mono"
+            />
+          </div>
+        </details>
       </form>
       <ImportCliSessionModal
         isOpen={importModalOpen}

@@ -22,10 +22,29 @@ export const AutomationSourceSchema = z.strictObject({
   dependencies: z.array(z.strictObject({ repository: RepositoryNameSchema, ref: text, commit: text })).optional(),
 }) satisfies z.ZodType<AutomationSource>;
 
+const AutomationChatOverlayStorageSchema = z.strictObject({
+  prompt: text.optional(),
+  contextFiles: z.array(text).optional(),
+  contextModule: text.optional(),
+  skills: z.array(text).optional(),
+  tools: AutomationToolPolicySchema.optional(),
+  model: ModelConfigSchema.optional(),
+  inheritInstructions: z.boolean().optional(),
+  inheritSkills: z.boolean().optional(),
+});
+
 export const AutomationDefinitionSchema = z.strictObject({
   id: text,
   name: text,
+  description: z.string().optional(),
   repositories: z.array(RepositoryNameSchema).optional(),
+  agent: text.optional(),
+  contextFiles: z.array(text).optional(),
+  contextModule: text.optional(),
+  skills: z.array(text).optional(),
+  inheritInstructions: z.boolean().optional(),
+  inheritSkills: z.boolean().optional(),
+  chat: AutomationChatOverlayStorageSchema.optional(),
   customTools: z.record(text, z.strictObject({
     module: text, description: text, input: object, output: object,
   })).optional(),
@@ -37,7 +56,13 @@ export const AutomationDefinitionSchema = z.strictObject({
     name: text,
     kind: z.enum(["code", "agent"]),
     module: text.optional(),
+    agent: text.optional(),
     prompt: text.optional(),
+    contextFiles: z.array(text).optional(),
+    contextModule: text.optional(),
+    skills: z.array(text).optional(),
+    inheritInstructions: z.boolean().optional(),
+    inheritSkills: z.boolean().optional(),
     tools: AutomationToolPolicySchema.optional(),
     model: ModelConfigSchema.optional(),
     dependsOn: z.array(text),

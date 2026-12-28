@@ -8,7 +8,9 @@ import { captureWorkspaceExecutionContext, runWithWorkspaceExecutionContext } fr
 import { DomainError } from "../domain/domain-error";
 import { getSqlConnection } from "../persistence/database";
 import { activeCatalogRunId, loadAutomation, loadAutomationRunFiles, saveAutomation } from "../persistence/automations";
+import { saveChatAgentBundle } from "../persistence/chat-agent-bundles";
 import { getWorkspace } from "../persistence/workspaces";
+import { resolveAutomationStepAgent } from "./agent-profile-loader";
 import { attachmentUploadService } from "./attachment-upload-service";
 import { executeGraph, UnconfirmedExecution } from "./automation-graph";
 import { needsProviderFilters, registerAutomationAgent } from "./automation-agent-tools";
@@ -142,8 +144,27 @@ class Execution {
   private async agent(step: AutomationStep, row: AutomationStepRun, input: AutomationObject) {
     const { run, controller: { signal } } = this;
     const { workspaceId, name } = run.configSnapshot;
-    const model = step.model ?? run.configSnapshot.model;
-    const policy = step.tools;
+    const recovering = !!row.chatId;
+    const chatId = row.chatId ??= crypto.randomUUID();
+    run.chatId ??= chatId;
+
+    const executor = await backendManager.getCommandExecutorAsync(workspaceId, this.directory);
+    const stepAgent = await resolveAutomationStepAgent({
+      executor,
+      directory: this.directory,
+      run,
+      step,
+      stepKey: row.key,
+      chatId,
+      automationFiles: this.files,
+      stepInput: input,
+      signal,
+    });
+
+    const model = step.model ?? stepAgent?.model ?? run.configSnapshot.model;
+    const policy = stepAgent ? stepAgent.policy : step.tools;
+    const customTools = stepAgent ? stepAgent.customTools : run.configSnapshot.definition.customTools;
+    const stepFiles = stepAgent ? stepAgent.files : this.files;
     let providerTools: AutomationProviderTools | undefined;
     if (policy && needsProviderFilters(policy)) {
       const servers = referencedTools(policy).some(id => id.startsWith("mcp:"))
@@ -152,16 +173,14 @@ class Execution {
         serverId: server.id, tools: server.tools.map(tool => tool.name),
       })) };
     }
-    const recovering = !!row.chatId;
-    const chatId = row.chatId ??= crypto.randomUUID();
-    run.chatId ??= chatId;
     const lifetime = new AbortController();
     const context = captureWorkspaceExecutionContext(workspaceId);
     const dispose = registerAutomationAgent({
       chatId, runId: run.id, schema: step.output, policy, providerTools,
-      customTools: run.configSnapshot.definition.customTools,
+      skills: stepAgent?.skillsInventory,
+      customTools,
       execute: (tool, args, request) => runWithWorkspaceExecutionContext(context, () => executeDeterministicAutomation({
-        run, stepKey: row.key, files: this.files, module: tool.module, input: args,
+        run, stepKey: row.key, files: stepFiles, module: tool.module, input: args,
         directory: this.directory, workspaceId, chatId, signal: AbortSignal.any([signal, lifetime.signal, request]), output: this.output,
       })),
       submit: async value => {
@@ -226,6 +245,9 @@ class Execution {
           modelProviderID: model.providerID, modelID: model.modelID, modelVariant: model.variant,
           useWorktree: false, prepareWorktreeOnCreate: false, syncBaseBranch: false,
         });
+        if (stepAgent) {
+          await saveChatAgentBundle(chatId, stepAgent.bundle, workspaceId);
+        }
         if (run.attachments?.length) {
           await attachmentUploadService.shareAttachments({
             fromOwnerKind: "automation_run", fromOwnerId: run.id, toOwnerKind: "chat", toOwnerId: chatId,

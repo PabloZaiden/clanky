@@ -6,6 +6,7 @@ import { ModelConfigSchema } from "@/contracts/schemas/model";
 import { CommandExecRequestSchema, CommandExecResultSchema } from "@/contracts/schemas/command-execution";
 import { AgentSettingsSchema, WorkspaceTypeSchema } from "@/contracts/schemas/workspace";
 import { ChatRepositoryBasesSchema } from "@/contracts/schemas/repository-group";
+import { ChatAgentConfigInputSchema } from "@/contracts/schemas/agent-profile";
 import { ControlConfirmationDescriptionSchema } from "@/shared/control-interactions";
 import { ExecuteOperationSchema, OmittedReceiptSchema, type ControlToolDefinition } from "@/contracts/schemas/control";
 import { CompactChatSchema, CompactItemSchema, ConversationMessageSchema, ResourcePageSchema } from "@/contracts/schemas/resource-read";
@@ -100,6 +101,7 @@ export const controlDirectSchemas = {
     directory: z.string().trim().min(1).max(16_384).nullable().default(null),
     model, useWorktree: z.boolean().nullable().default(null), baseBranch: optionalText,
     repositoryBases: ChatRepositoryBasesSchema.nullable().default(null),
+    agentConfig: ChatAgentConfigInputSchema.nullable().default(null).describe("Optional reusable agent config (path to an agent.json/automation.json or directory, or automationRunId + optional automationStep) to run this chat with scoped tools, skills, prompt, and preloaded context."),
     startWithPlan: z.boolean().default(false),
     initialMessage: message.nullable().default(null), open: z.boolean().default(false),
     confirmationDescription: confirmation,

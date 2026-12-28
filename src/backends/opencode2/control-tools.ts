@@ -6,7 +6,7 @@ import type { OpenCodeClient } from "@opencode/client";
 import { createLogger, resolveAppDataDir } from "@pablozaiden/webapp/server";
 import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { harnessSkills } from "../../core/harness-skills";
+import { prepareChatSkills, type PreparedChatSkills } from "../../core/harness-skills";
 import { z } from "zod";
 import type { ClankyControlContext } from "@/shared/clanky-control";
 import type { HarnessConversationBinding } from "@/shared/harness-control";
@@ -172,6 +172,8 @@ export class OpenCodeControlTools {
   private server?: Bun.Server<undefined>;
   private toolService?: ClankyControlToolService;
   private pluginDirectory?: string;
+  private stagedSkills?: PreparedChatSkills;
+  private inheritBaseSkills = true;
   private closing?: Promise<void>;
   private definitions: readonly ClankyControlToolDefinition[] = [];
   private isSessionActive?: (id: string) => Promise<boolean>;
@@ -184,10 +186,10 @@ export class OpenCodeControlTools {
   ) {}
 
   async open(environment: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<NodeJS.ProcessEnv> {
-    const [definitions, skills] = await Promise.all([
-      this.control ? this.getToolService().inventory({ signal }).then((result) => result.tools) : [],
-      this.control ? harnessSkills() : undefined,
-    ]);
+    const inventory = this.control ? await this.getToolService().inventory({ signal }) : undefined;
+    const definitions = inventory?.tools ?? [];
+    this.inheritBaseSkills = inventory?.skills?.inheritBase !== false;
+    this.stagedSkills = this.control ? await prepareChatSkills(inventory?.skills) : undefined;
     this.definitions = [
       ...definitions,
       secretToolDefinition,
@@ -255,11 +257,17 @@ export class OpenCodeControlTools {
           ];
         }),
       );
+      const stagedDirs = this.stagedSkills?.directories ?? [];
+      const skillsConfig = this.control
+        ? (this.inheritBaseSkills
+          ? (stagedDirs.length > 0 ? { skills: [...(config.skills ?? []), ...stagedDirs] } : {})
+          : { skills: stagedDirs })
+        : {};
       return {
         ...environment,
         OPENCODE_CONFIG_CONTENT: JSON.stringify({
           ...config,
-          ...(skills ? { skills: [...(config.skills ?? []), skills.directory] } : {}),
+          ...skillsConfig,
           plugins: [...(config.plugins ?? []), this.pluginDirectory],
           ...(this.mcpServers.length > 0 ? { mcp: { ...existingMcp, ...workspaceMcpEntries } } : {}),
         }),
@@ -385,6 +393,10 @@ export class OpenCodeControlTools {
     return this.conversations.get(id)?.definitions.some((tool) => tool.name === "clanky_list_operations") === true;
   }
 
+  inheritsBaseSkills(): boolean {
+    return this.inheritBaseSkills;
+  }
+
   prepareSteering(id: string, clientId: string | undefined): void {
     const active = this.conversations.get(id)?.active;
     if (active?.context?.clientId && active.context.clientId !== clientId) {
@@ -424,6 +436,10 @@ export class OpenCodeControlTools {
       this.definitions = [];
       if (this.pluginDirectory) {
         try { await rm(this.pluginDirectory, { recursive: true, force: true }); } catch (error) { errors.push(error); }
+      }
+      if (this.stagedSkills) {
+        try { await this.stagedSkills.cleanup(); } catch (error) { errors.push(error); }
+        this.stagedSkills = undefined;
       }
       this.server = undefined;
       if (errors.length) throw new AggregateError(errors, "OpenCode Control bridge cleanup failed.");

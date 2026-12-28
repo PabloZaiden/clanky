@@ -152,6 +152,7 @@ export function AutomationRunDetail({ automation, runId, history, historyOnly, i
           {!readOnly && active && <Button disabled={pendingStop} onClick={() => void stop()} icon={<StopCircleIcon />}>Stop run</Button>}
           {canStart && <Button icon={<PlayIcon />} onClick={() => setRestart("")}>Start over</Button>}
           {!readOnly && <Button icon={<ChatIcon />} onClick={() => onNavigate(automationChatRoute(automation, runId))}>Open in chat</Button>}
+          {!readOnly && <Button icon={<ChatIcon />} onClick={() => onNavigate({ ...automationChatRoute(automation, runId), agentRun: "1" })}>Chat with context</Button>}
           {origin && <Button onClick={() => onNavigate({ view: "chat", chatId: origin, automationId: config.id, runId,
             ...(selected ? { step: selected } : {}) })}>Originating chat</Button>}
           {previousRunId && <Button onClick={() => inspect(previousRunId)}>Previous run</Button>}
@@ -203,6 +204,7 @@ export function AutomationRunDetail({ automation, runId, history, historyOnly, i
               <div ref={focus} className="flex scroll-mb-24 flex-wrap gap-2">
                 {canStart && <Button size="sm" onClick={() => setRestart(step.key)}>Run from here</Button>}
                 {!readOnly && <Button size="sm" onClick={() => onNavigate(automationChatRoute(automation, runId, step.key))}>Open in chat</Button>}
+                {!readOnly && <Button size="sm" onClick={() => onNavigate({ ...automationChatRoute(automation, runId, step.key), agentRun: "1" })}>Chat with context</Button>}
                 {step.reusedFrom && <Button size="sm" onClick={() => inspect(step.reusedFrom!, step.key)}>View original result</Button>}
               </div>
               {!full && !detail.error && detail.loading && <LoadingState title="Loading step data" />}

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Chat, ExecutionHostDescriptor, Workspace } from "@/shared";
+import type { ChatAgentConfigInput, DiscoveredAgentConfig } from "@/shared/agent-profile";
 import { getWorkspaceDisplayName } from "../../lib/workspace-label";
+import { listWorkspaceAgents } from "../../lib/workspace-agents-api";
 import {
   executionHostRefsEqual,
   MANAGED_WORKTREES_SELECTED_BRANCH_VERSION,
@@ -30,6 +32,7 @@ import {
 
 export function ComposeChatView({
   automationLink,
+  initialAgentRun,
   composeWorkspace,
   returnToHome = false,
   chats,
@@ -44,6 +47,7 @@ export function ComposeChatView({
   importCliSession,
 }: {
   automationLink?: { context: NonNullable<CreateChatRequest["automationContext"]>; back: WebAppRoute };
+  initialAgentRun?: { runId: string; step?: string; back?: WebAppRoute };
   composeWorkspace: Workspace | null;
   returnToHome?: boolean;
   chats: readonly Chat[];
@@ -81,6 +85,12 @@ export function ComposeChatView({
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(Boolean(initialAgentRun));
+  const [agentSelection, setAgentSelection] = useState(initialAgentRun ? "__run__" : "");
+  const [customAgentPath, setCustomAgentPath] = useState("");
+  const [discoveredAgents, setDiscoveredAgents] = useState<DiscoveredAgentConfig[]>([]);
+  const [agentsLoading, setAgentsLoading] = useState(false);
+  const [agentsError, setAgentsError] = useState<string | null>(null);
   const [groupBases, setGroupBases] = useState<{ workspaceId: string; value: ChatRepositoryBaseSelection[] }>();
   const [customizeBases, setCustomizeBases] = useState(false);
   const loadedWorkspaceRef = useRef<string | null>(null);
@@ -239,6 +249,42 @@ export function ComposeChatView({
     setBaseBranch,
   ]);
 
+  useEffect(() => {
+    if (!advancedOpen || !selectedWorkspace) {
+      return;
+    }
+    const controller = new AbortController();
+    setAgentsLoading(true);
+    setAgentsError(null);
+    void listWorkspaceAgents(selectedWorkspace.id, controller.signal)
+      .then((response) => {
+        if (!controller.signal.aborted) {
+          setDiscoveredAgents(response.agents);
+        }
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) {
+          setAgentsError(error instanceof Error ? error.message : String(error));
+          setDiscoveredAgents([]);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setAgentsLoading(false);
+        }
+      });
+    return () => controller.abort();
+  }, [advancedOpen, selectedWorkspace?.id]);
+
+  useEffect(() => {
+    if (!initialAgentRun) {
+      setAgentSelection("");
+      setCustomAgentPath("");
+    }
+    setDiscoveredAgents([]);
+    setAgentsError(null);
+  }, [selectedWorkspace?.id]);
+
   async function handleSubmit(workspace: Workspace): Promise<void> {
     const parsedModel = parseModelKey(effectiveSelectedModel);
     if (!parsedModel) {
@@ -246,11 +292,29 @@ export function ComposeChatView({
       return;
     }
 
+    let agentConfig: ChatAgentConfigInput | undefined;
+    if (agentSelection === "__run__" && initialAgentRun) {
+      agentConfig = {
+        automationRunId: initialAgentRun.runId,
+        ...(initialAgentRun.step ? { automationStep: initialAgentRun.step } : {}),
+      };
+    } else if (agentSelection === "__custom__") {
+      const trimmedPath = customAgentPath.trim();
+      if (!trimmedPath) {
+        showError("Enter an agent configuration path");
+        return;
+      }
+      agentConfig = { path: trimmedPath };
+    } else if (agentSelection) {
+      agentConfig = { path: agentSelection };
+    }
+
     setIsSubmitting(true);
     try {
       const chat = await createChat({
         name: name.trim(),
         automationContext: automationLink?.context,
+        ...(agentConfig ? { agentConfig } : {}),
         workspaceId: workspace.id,
         model: parsedModel,
         useWorktree: multiGit || (worktreesAllowed && useWorktree),
@@ -268,7 +332,7 @@ export function ComposeChatView({
         ...(startWithPlan ? { startWithPlan: true } : {}),
       });
       setLastModel(parsedModel);
-      navigateWithinShell({ ...automationLink?.back, view: "chat", chatId: chat.config.id });
+      navigateWithinShell({ ...(automationLink?.back ?? initialAgentRun?.back), view: "chat", chatId: chat.config.id });
     } catch (error) {
       showError(error instanceof Error ? error.message : "Failed to create chat");
     } finally {
@@ -282,6 +346,7 @@ export function ComposeChatView({
     && (selectedWorkspace.workspaceType !== "git" || branchDataReady)
     && (!useSelectedBranchForWorktree || Boolean(selectedWorkspaceBaseBranch))
     && (!(useSelectedBranchForWorktree || usesDirectRepositoryBranch) || selectedBranchSupported)
+    && (agentSelection !== "__custom__" || Boolean(customAgentPath.trim()))
     && !modelOptionsLoading
     && Boolean(effectiveSelectedModel);
   const formId = useId();
@@ -289,7 +354,7 @@ export function ComposeChatView({
     id: "cancel-create-chat",
     label: "Cancel",
     systemImage: "xmark",
-    onAction: () => navigateWithinShell(automationLink?.back ?? (
+    onAction: () => navigateWithinShell(automationLink?.back ?? initialAgentRun?.back ?? (
       !returnToHome && composeWorkspace
         ? { view: "workspace", workspaceId: composeWorkspace.id }
         : { view: "home" }),
@@ -303,7 +368,7 @@ export function ComposeChatView({
     form: formId,
     disabled: !canSubmit,
     loading: isSubmitting,
-  }], [automationLink, canSubmit, composeWorkspace, formId, isSubmitting, navigateWithinShell, returnToHome]);
+  }], [automationLink, canSubmit, composeWorkspace, formId, initialAgentRun, isSubmitting, navigateWithinShell, returnToHome]);
   const headerOverflowActions = useMemo<ActionMenuItem[]>(() => [{
     id: "import-cli-session",
     label: "Import CLI Session",
@@ -486,6 +551,54 @@ export function ComposeChatView({
           <p className="text-sm text-(--wapp-muted)">
             This chat runs directly at the selected path without branches or worktrees.
           </p>
+        )}
+
+        {selectedWorkspace && (
+          <details
+            className="group"
+            open={advancedOpen}
+            onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
+          >
+            <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2.5 text-[17px] font-semibold [&::-webkit-details-marker]:hidden">
+              <DestinationIcon name="next" className="group-open:rotate-90" />Advanced
+            </summary>
+            <div className="space-y-4 rounded-xl bg-(--wapp-surface) p-3 sm:px-5 sm:py-4">
+              <SelectField
+                id="chat-agent-config"
+                label="Agent configuration"
+                fieldWidth="full"
+                value={agentSelection}
+                onChange={(event) => setAgentSelection(event.target.value)}
+                disabled={agentsLoading && !initialAgentRun}
+              >
+                <option value="">None</option>
+                {initialAgentRun && (
+                  <option value="__run__">
+                    {initialAgentRun.step ? `Automation run (${initialAgentRun.step})` : "Automation run"}
+                  </option>
+                )}
+                {discoveredAgents.map((agent) => (
+                  <option key={agent.path} value={agent.path} disabled={Boolean(agent.issue)}>
+                    {agent.kind === "automation" ? `${agent.name} (Automation)` : agent.name}
+                    {agent.issue ? " — Invalid" : ""}
+                  </option>
+                ))}
+                <option value="__custom__">Custom path…</option>
+              </SelectField>
+              {agentsError && <ErrorState title="Unable to load agent configurations" description={agentsError} />}
+              {agentSelection === "__custom__" && (
+                <TextField
+                  id="chat-agent-config-path"
+                  label="Config path"
+                  fieldWidth="full"
+                  value={customAgentPath}
+                  onChange={(event) => setCustomAgentPath(event.target.value)}
+                  placeholder=".clanky/agents/my-agent/agent.json"
+                  className="font-mono"
+                />
+              )}
+            </div>
+          </details>
         )}
 
       </form>

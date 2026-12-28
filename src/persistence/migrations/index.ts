@@ -14,6 +14,7 @@ import { createLogger } from "@pablozaiden/webapp/server";
 import { isIntrospectableTableName } from "../schema-inventory";
 import { chatRetentionSchema } from "../chat-retention-schema";
 import { automationWorkflowSchema } from "../automations/schema";
+import { chatAgentProfileSchema } from "../chat-agent-bundles";
 import { repairConsolidatedSchema } from "./consolidated-schema-repair";
 import { getMessageAttachmentKind } from "@/shared/message-attachments";
 import { isPersistedMessage } from "../transcripts/codec";
@@ -1222,6 +1223,15 @@ export const migrations: Migration[] = [
     name: "file_backed_automations",
     up(db) {
       for (const statement of automationWorkflowSchema("sqlite", (table) => getTableColumns(db, table))) {
+        db.run(statement);
+      }
+    },
+  },
+  {
+    version: 126,
+    name: "add_chat_agent_profiles",
+    up(db) {
+      for (const statement of chatAgentProfileSchema("sqlite", (table) => getTableColumns(db, table))) {
         db.run(statement);
       }
     },

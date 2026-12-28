@@ -11,6 +11,7 @@ import { EntityNameSchema, MessageAttachmentsSchema } from "./conversation";
 import { AgentProviderSchema } from "./workspace";
 import { ChatRepositoryBasesSchema, RepositoryNameSchema } from "./repository-group";
 import { CollaborationResourceIdSchema } from "./collaboration";
+import { ChatAgentConfigInputSchema } from "./agent-profile";
 
 export const ChatAutomationContextSchema = z.union([
   z.strictObject({ runId: CollaborationResourceIdSchema, step: z.string().min(1).optional() }),
@@ -25,6 +26,7 @@ export const ChatDiffFileQuerySchema = z.object({
 
 export const CreateChatRequestSchema = z.object({
   automationContext: ChatAutomationContextSchema.optional(),
+  agentConfig: ChatAgentConfigInputSchema.optional(),
   name: z.string().trim().max(100, "name cannot exceed 100 characters").optional(),
   workspaceId: z.string().min(1, "workspaceId is required"),
   parentChatId: z.string().trim().min(1, "parentChatId must be non-empty when provided").max(500).optional(),
@@ -73,6 +75,7 @@ export function validateSelectedWorktreeBranch(value: {
 }
 
 export const CreateExecutionHostChatRequestSchema = z.object({
+  agentConfig: ChatAgentConfigInputSchema.optional(),
   name: z.string().trim().max(100, "name cannot exceed 100 characters").optional(),
   parentChatId: z.string().trim().min(1, "parentChatId must be non-empty when provided").max(500).optional(),
   directory: z.string().trim().min(1, "directory is required"),

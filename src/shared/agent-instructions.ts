@@ -1,4 +1,5 @@
 import { AGENT_NOTIFICATION_INSTRUCTIONS } from "./agent-notifications";
+import type { ChatAgentBundle, ChatAgentProfile } from "./agent-profile";
 import type { ChatConfig } from "./chat";
 
 export const AGENT_INSTRUCTIONS_MAX_LENGTH = 50_000;
@@ -11,15 +12,35 @@ export function composeCustomAgentInstructions(options: {
   userInstructions?: string | null;
   workspaceInstructions?: string | null;
   automationContext?: ChatConfig["automationContext"];
+  agentProfile?: Pick<ChatAgentProfile, "name" | "description">;
+  agentBundle?: Pick<ChatAgentBundle, "prompt" | "contextSections" | "inheritInstructions"> | null;
 }): string | undefined {
   const sections: string[] = [];
-  const user = options.userInstructions?.trim();
-  if (user) {
-    sections.push(`## User instructions\n\n${user}`);
+  const inherit = options.agentBundle?.inheritInstructions !== false;
+  if (inherit) {
+    const user = options.userInstructions?.trim();
+    if (user) {
+      sections.push(`## User instructions\n\n${user}`);
+    }
+    const workspace = options.workspaceInstructions?.trim();
+    if (workspace) {
+      sections.push(`## Workspace instructions\n\n${workspace}`);
+    }
   }
-  const workspace = options.workspaceInstructions?.trim();
-  if (workspace) {
-    sections.push(`## Workspace instructions\n\n${workspace}`);
+  if (options.agentBundle) {
+    const header = options.agentProfile?.name
+      ? `## Agent instructions (${options.agentProfile.name})`
+      : "## Agent instructions";
+    const promptText = options.agentBundle.prompt?.trim();
+    if (promptText) {
+      sections.push(`${header}\n\n${promptText}`);
+    }
+    if (options.agentBundle.contextSections && options.agentBundle.contextSections.length > 0) {
+      const rendered = options.agentBundle.contextSections
+        .map((section) => `### ${section.label}\n\n${section.content}`)
+        .join("\n\n");
+      sections.push(`## Preloaded context\n\n${rendered}`);
+    }
   }
   const custom = sections.join("\n\n");
   if (!options.automationContext) return custom || undefined;
@@ -37,6 +58,7 @@ export function buildAgentInstructions(options: {
   controlTools?: boolean;
   operationTools?: boolean;
   htmlArtifacts?: boolean;
+  baseSkills?: boolean;
   chatId?: string;
   customInstructions?: string;
 }): string | undefined {
@@ -46,7 +68,9 @@ export function buildAgentInstructions(options: {
       "## Clanky tools",
       ...(options.operationTools ? [
         ...(options.chatId ? [`Current Clanky chat ID: \`${options.chatId}\`.`] : []),
-        "Load the worker's `clanky` skill for Clanky actions and `clanky-automations` for automations. Names may have a `clanky:` prefix.",
+        ...(options.baseSkills !== false ? [
+          "Load the worker's `clanky` skill for Clanky actions and `clanky-automations` for automations. Names may have a `clanky:` prefix.",
+        ] : []),
         "Use only authorized tools. For actions without a direct tool use `clanky_list_operations` and `clanky_describe_operation` before `clanky_execute_operation`. Never guess contracts or infer them from source. Delegate with `parentChat: \"current\"` unless the user requests a standalone chat.",
       ] : []),
       AGENT_NOTIFICATION_INSTRUCTIONS,

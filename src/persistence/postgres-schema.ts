@@ -1,8 +1,9 @@
 import type { SqlExecutor } from "./sql-connection";
 import { chatRetentionSchema } from "./chat-retention-schema";
 import { automationWorkflowSchema } from "./automations/schema";
+import { chatAgentProfileSchema } from "./chat-agent-bundles";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 124;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 125;
 
 const attachmentSchemaV115 = (guard: "" | " IF NOT EXISTS") => ({
   blobs: `CREATE TABLE${guard} attachment_blobs (
@@ -961,6 +962,7 @@ const schema = [
 
   ...chatRetentionSchema("postgres"),
   ...automationWorkflowSchema("postgres"),
+  ...chatAgentProfileSchema("postgres"),
   `CREATE TABLE harness_usage (
     user_id TEXT COLLATE "C" NOT NULL REFERENCES webapp_users(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
     source_key TEXT COLLATE "C" NOT NULL,
@@ -1506,5 +1508,11 @@ export async function upgradeControllerPostgresFrom122(transaction: SqlExecutor)
 export async function upgradeControllerPostgresFrom123(transaction: SqlExecutor): Promise<void> {
   if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
   for (const statement of automationWorkflowSchema("postgres")) await transaction.run(statement);
+  await recordPostgresUpgrade(transaction, 124);
+}
+
+export async function upgradeControllerPostgresFrom124(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  for (const statement of chatAgentProfileSchema("postgres")) await transaction.run(statement);
   await recordPostgresUpgrade(transaction, CONTROLLER_POSTGRES_SCHEMA_VERSION);
 }

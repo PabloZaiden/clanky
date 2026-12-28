@@ -58,6 +58,7 @@ export const chatMetadataColumns = (db: SqlExecutor) => [
   "start_with_plan",
   "planning_kickoff_message_id",
   "automation_context_json",
+  "agent_profile_json",
   "auto_approve_permissions",
   "skip_base_branch_sync",
   "base_branch",

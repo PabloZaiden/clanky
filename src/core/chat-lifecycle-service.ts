@@ -57,6 +57,8 @@ import type { KeyedOperationQueue } from "../utils/keyed-operation-queue";
 import type { ChatHistoryExportService } from "./chat-history-export-service";
 import { conversationAttachmentService } from "./conversation-attachment-service";
 import { resourcePrivacyEventEmitter } from "./event-emitter";
+import { resolveChatAgentProfile, type ResolvedChatAgentProfile } from "./agent-profile-loader";
+import { saveChatAgentBundle } from "@/persistence/chat-agent-bundles";
 
 const log = createLogger("chat-lifecycle-service");
 
@@ -270,6 +272,31 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         closeCommandExecutor(executor);
       }
     }
+    let resolvedAgent: ResolvedChatAgentProfile | undefined;
+    if (options.agentConfig) {
+      const baseDirectory = options.directory ?? workspace.directory;
+      const executor = await executionHostService.getCommandExecutor(workspace.executionHostBinding, {
+        directory: baseDirectory,
+        operationId: `chat-agent-init:${id}`,
+        sshKeyTarget: { kind: "workspace", id: workspace.id },
+        provider: workspace.serverSettings.agent.provider,
+        localUserId: requireExecutionOwnerUser().id,
+      });
+      try {
+        resolvedAgent = await timer.measure("agent_profile_resolution", () =>
+          resolveChatAgentProfile({
+            executor,
+            baseDirectory,
+            input: options.agentConfig!,
+            chatId: id,
+            workspaceId: workspace.id,
+          }),
+        );
+      } finally {
+        closeCommandExecutor(executor);
+      }
+    }
+
     const now = createTimestamp();
     const explicitName = options.name?.trim() ?? "";
     const chatNameStats = explicitName
@@ -280,7 +307,9 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     const nextGeneratedSuffix = chatNameStats
       ? Math.max(chatNameStats.standaloneChatCount + 1, chatNameStats.maxGeneratedSuffix + 1)
       : 1;
-    const name = explicitName || buildGeneratedChatName(workspace.name, nextGeneratedSuffix);
+    const name = explicitName || (resolvedAgent?.profile.name
+      ? `${resolvedAgent.profile.name} (${nextGeneratedSuffix})`
+      : buildGeneratedChatName(workspace.name, nextGeneratedSuffix));
     const chat: Chat = {
       config: {
         id,
@@ -294,6 +323,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         scope,
         ...sharedChatConfig(options, parentChat, now),
         automationContext: options.automationContext,
+        ...(resolvedAgent ? { agentProfile: resolvedAgent.profile } : {}),
         directory: options.directory ?? workspace.directory,
         useWorktree,
         useSelectedBranchForWorktree:
@@ -335,7 +365,12 @@ export class ChatLifecycleService implements ChatLifecyclePort {
 
     const persistAndEmit = async () => {
       try {
-        await timer.measure("chat_persistence", () => this.state.saveNewChat(preparedChat));
+        await timer.measure("chat_persistence", async () => {
+          await this.state.saveNewChat(preparedChat);
+          if (resolvedAgent) {
+            await saveChatAgentBundle(preparedChat.config.id, resolvedAgent.bundle);
+          }
+        });
       } catch (error) {
         if (prepareBeforeSave && preparedChat.state.worktree) {
           try {
@@ -473,6 +508,25 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     );
     const id = options.chatId ?? crypto.randomUUID();
     const parentChat = await this.resolveParentChat(options.parentChatId, id);
+    let resolvedAgent: ResolvedChatAgentProfile | undefined;
+    if (options.agentConfig) {
+      const executor = await executionHostService.getCommandExecutor(options.executionHost, {
+        directory: options.directory,
+        operationId: `chat-agent-init:${id}`,
+        sshKeyTarget: { kind: "host", host: options.executionHost.host },
+        localUserId: requireExecutionOwnerUser().id,
+      });
+      try {
+        resolvedAgent = await resolveChatAgentProfile({
+          executor,
+          baseDirectory: options.directory,
+          input: options.agentConfig,
+          chatId: id,
+        });
+      } finally {
+        closeCommandExecutor(executor);
+      }
+    }
     const state = {
       ...createChatState(id, options),
       connectionStatus: "disconnected" as const,
@@ -481,7 +535,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     const chat: Chat = {
       config: {
         id,
-        name: options.name?.trim() || `${options.executionHost.targetKey} chat`,
+        name: options.name?.trim() || resolvedAgent?.profile.name || `${options.executionHost.targetKey} chat`,
         source: {
           kind: "execution_host",
           adapter: options.adapter,
@@ -491,6 +545,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         executionHostBinding: options.executionHost,
         scope: parentChat ? "subagent" : "workspace",
         ...sharedChatConfig(options, parentChat, now),
+        ...(resolvedAgent ? { agentProfile: resolvedAgent.profile } : {}),
         directory: options.directory,
         useWorktree: false,
       },
@@ -498,6 +553,9 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     };
     const persistAndEmit = async () => {
       await this.state.saveNewChat(chat);
+      if (resolvedAgent) {
+        await saveChatAgentBundle(chat.config.id, resolvedAgent.bundle);
+      }
       this.state.emitChatCreated(chat, now);
     };
     if (parentChat) {

@@ -1,4 +1,5 @@
 export * from "./agent-instructions";
+export * from "./agent-profile";
 export * from "./automation";
 export * from "./harness-events";
 export * from "./harness-input";

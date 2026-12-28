@@ -17,7 +17,7 @@ import { getWorkspace } from "../persistence/workspaces";
 import { getWorkerRegistration } from "../persistence/mesh";
 import { managedContextIdentityResolver } from "./managed-context-identity";
 import type { ExecutionControlIdentity } from "./control-tool-transport";
-import { automationAgentCatalog } from "./automation-agent-tools";
+import { resolveChatAgentCatalog, type AgentCatalog } from "./automation-agent-tools";
 import { collaborationService } from "./collaboration-service";
 import { requireBoundWorkspaceResource } from "./workspace-operation-authority";
 import { executionAutomationFor, type OperationAuthority, type OperationRequest, type OperationResult, type PreparedOperation } from "./clanky-operation-service";
@@ -34,7 +34,7 @@ export interface ControlGrant {
   readonly general: boolean;
   readonly workspaceId?: string;
   readonly managedContext?: ExecutionControlIdentity;
-  readonly automationAgent?: ReturnType<typeof automationAgentCatalog>;
+  readonly automationAgent?: AgentCatalog;
   readonly executionHostBinding?: ExecutionHostBinding;
   readonly htmlArtifacts?: 1;
 }
@@ -92,8 +92,9 @@ export async function resolveExecutionControlGrant(
   identity: ExecutionControlIdentity, admitted?: ControlGrant,
 ): Promise<ControlGrant> {
   const user = requireCurrentUser();
+  const pendingChatAllowed = identity.allowPendingChat === true && identity.contextType === "chat";
   if (identity.userId !== user.id || identity.contextType === "terminal_session"
-    || !await managedContextIdentityResolver.isActive(identity, identity.automationChatId)) {
+    || (!pendingChatAllowed && !await managedContextIdentityResolver.isActive(identity, identity.automationChatId))) {
     throw new DomainError("control_context_unavailable", "The originating control execution is no longer available.");
   }
   const workspace = await getWorkspace(identity.workspaceId);
@@ -106,9 +107,9 @@ export async function resolveExecutionControlGrant(
   const host = workspace.executionHostBinding.host;
   const htmlArtifacts = host.kind === "local"
     || ((await getExecutionHostByRef(user.id, host))?.runtime.capabilities["htmlArtifacts"] ?? 0) >= 1;
-  const automationAgent = automationAgentCatalog(identity);
-  if (admitted && admitted.automationAgent !== automationAgent) {
-    throw new DomainError("control_context_unavailable", "The automation agent binding has changed.");
+  const automationAgent = await resolveChatAgentCatalog(identity);
+  if (admitted && admitted.automationAgent?.id !== automationAgent?.id) {
+    throw new DomainError("control_context_unavailable", "The agent binding has changed.");
   }
   // A transport reconnect must not replace domain ownership or broaden its ceiling.
   const id = admitted?.id ?? `execution:${JSON.stringify([

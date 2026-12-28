@@ -43,6 +43,7 @@ import type { LiveTranscriptState } from "./transcript-stream-projection";
 import type { ReplyToChatQuestionRequest } from "@/contracts/api";
 import type { HarnessAdapter } from "@/shared/harness-events";
 import type { ChatRepositoryBaseSelection } from "@/shared/repository-group";
+import type { ChatAgentConfigInput } from "@/shared/agent-profile";
 
 export type ChatPullRequestRefreshTrigger =
   | boolean
@@ -50,6 +51,7 @@ export type ChatPullRequestRefreshTrigger =
 
 export interface CreateChatOptions {
   automationContext?: ChatConfig["automationContext"];
+  agentConfig?: ChatAgentConfigInput;
   chatId?: string;
   name?: string;
   workspaceId: string;
@@ -85,6 +87,7 @@ export interface CreateExecutionHostChatOptions extends Pick<
   CreateChatOptions,
   "initialStatus" | "initialStartupStage" | "initialMessages" | "initialToolCalls"
 > {
+  agentConfig?: ChatAgentConfigInput;
   chatId?: string;
   name?: string;
   parentChatId?: string;

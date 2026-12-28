@@ -149,6 +149,7 @@ export class OpenCodeSessionService {
       controlTools: binding.controlTools,
       operationTools: this.dependencies.controlTools.hasOperationTools(sessionID),
       htmlArtifacts: this.dependencies.controlTools.hasHtmlTools(sessionID),
+      baseSkills: this.dependencies.controlTools.inheritsBaseSkills(),
       chatId: binding.controlChatId,
       customInstructions,
     });

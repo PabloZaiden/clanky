@@ -64,6 +64,26 @@ export function ChatInfo({ chat, workspace, hostName }: {
         <ChatInfoValue label="Model" value={getBaseModelDisplayName(models, makeModelKey(providerID, modelID, variant))} />
         {showEffort && <ChatInfoValue label="Effort" value={formatEffortLabel(variant)} />}
       </div>
+      {chat.config.agentProfile && (
+        <>
+          <h3 className="clanky-chat-heading">Agent</h3>
+          <div className="space-y-2">
+            <ChatInfoValue label="Configuration" value={chat.config.agentProfile.name} />
+            {chat.config.agentProfile.sourcePath && (
+              <ChatInfoValue label="Source" value={chat.config.agentProfile.sourcePath} />
+            )}
+            {chat.config.agentProfile.automationStep && (
+              <ChatInfoValue label="Step" value={chat.config.agentProfile.automationStep} />
+            )}
+            {chat.config.agentProfile.skillNames && chat.config.agentProfile.skillNames.length > 0 && (
+              <ChatInfoValue label="Skills" value={chat.config.agentProfile.skillNames.join(", ")} />
+            )}
+            {chat.config.agentProfile.customToolNames && chat.config.agentProfile.customToolNames.length > 0 && (
+              <ChatInfoValue label="Custom tools" value={chat.config.agentProfile.customToolNames.join(", ")} />
+            )}
+          </div>
+        </>
+      )}
       <h3 className="clanky-chat-heading">Repository</h3>
       <ChatRepositoryInfo chat={chat} />
       <h3 className="clanky-chat-heading">Usage</h3>

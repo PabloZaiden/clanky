@@ -190,6 +190,7 @@ const API_DOMAIN_ERROR_CODES = {
   invalid_path: true,
   root_not_mutable: true,
   invalid_file_name: true,
+  invalid_agent_config: true,
   upload_session_not_found: true,
   upload_session_target_mismatch: true,
   upload_size_exceeded: true,
@@ -585,6 +586,10 @@ const CHAT_EXECUTION_HOST_MAPPINGS = {
     message: "Parent chat not found.",
   },
   parent_chat_invalid: {
+    status: 400,
+    messageFromDetails: (error) => error.message,
+  },
+  invalid_agent_config: {
     status: 400,
     messageFromDetails: (error) => error.message,
   },

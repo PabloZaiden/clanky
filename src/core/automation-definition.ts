@@ -13,13 +13,30 @@ const jsonObject = z.record(z.string(), z.json());
 const schemaRef = z.union([name, jsonObject]);
 const executable = {
   module: name.optional(),
+  agent: name.optional(),
   prompt: name.optional(),
   promptFile: name.optional(),
+  contextFiles: z.array(name).optional(),
+  contextModule: name.optional(),
+  skills: z.array(name).optional(),
+  inheritInstructions: z.boolean().optional(),
+  inheritSkills: z.boolean().optional(),
   tools: AutomationToolPolicySchema.optional(),
   model: ModelConfigSchema.optional(),
   input: schemaRef.optional(),
   output: schemaRef.optional(),
 };
+const chatOverlaySchema = z.strictObject({
+  prompt: name.optional(),
+  promptFile: name.optional(),
+  contextFiles: z.array(name).optional(),
+  contextModule: name.optional(),
+  skills: z.array(name).optional(),
+  tools: AutomationToolPolicySchema.optional(),
+  model: ModelConfigSchema.optional(),
+  inheritInstructions: z.boolean().optional(),
+  inheritSkills: z.boolean().optional(),
+});
 const stepSchema = z.strictObject({
   ...executable,
   id: identifier,
@@ -32,7 +49,9 @@ export const automationManifestSchema = z.strictObject({
   ...executable,
   id: identifier,
   name,
+  description: name.max(2_000).optional(),
   repositories: z.array(RepositoryNameSchema).optional(),
+  chat: chatOverlaySchema.optional(),
   customTools: z.record(identifier.max(57), z.strictObject({
     module: name, description: name.max(30_000), input: schemaRef, output: schemaRef,
   })).optional(),
@@ -63,7 +82,7 @@ const keywords = new Map<string, string[]>([
   ["boolean", ["enum"]], ["null", []],
 ]);
 
-function normalizeSchema(value: AutomationValue, boundary: "input" | "output", path: string = boundary): AutomationObject {
+export function normalizeSchema(value: AutomationValue, boundary: "input" | "output", path: string = boundary): AutomationObject {
   if (!objectValue(value)) throw new Error(`${path}: expected a JSON Schema object`);
   const type = value["type"];
   const fields = typeof type === "string" && keywords.get(type);
@@ -197,20 +216,33 @@ export function compileAutomation(files: Record<string, string>): AutomationDefi
     throw new Error("Step IDs must be unique; input and item are reserved");
   }
   const steps = entries.map((entry): AutomationStep => {
-    if ([entry.module, entry.promptFile, entry.prompt].filter(Boolean).length !== 1) {
-      throw new Error(`${entry.id}: expected one module, prompt or promptFile`);
+    const agent = entry.agent ?? (!entry.module ? spec.agent : undefined);
+    const hasPromptSource = Boolean(entry.promptFile || entry.prompt || agent);
+    if (entry.module && (entry.promptFile || entry.prompt || entry.agent)) {
+      throw new Error(`${entry.id}: expected either a module or a prompt/agent`);
+    }
+    if (entry.promptFile && entry.prompt) {
+      throw new Error(`${entry.id}: use either prompt or promptFile`);
+    }
+    if (!entry.module && !hasPromptSource) {
+      throw new Error(`${entry.id}: expected one module, prompt, promptFile, or agent`);
     }
     const module = entry.module?.replace(/^\.\//, "");
     if (entry.tools) {
       if (module) throw new Error(`${entry.id}: only prompt steps accept tools`);
       for (const id of referencedTools(entry.tools)) {
-        if (id.startsWith("custom:") && !Object.hasOwn(customTools ?? {}, id.slice(7))) {
+        if (id.startsWith("custom:") && !Object.hasOwn(customTools ?? {}, id.slice(7)) && !agent) {
           throw new Error(`${entry.id}: unknown tool ${id}`);
         }
       }
     }
     if (module && (!module.endsWith(".ts") || !read(module).trim())) throw new Error(`${entry.id}: expected a TypeScript module`);
     const prompt = entry.promptFile ? name.parse(read(entry.promptFile)) : entry.prompt;
+    const contextModule = entry.contextModule ?? (!module ? spec.contextModule : undefined);
+    const contextFiles = entry.contextFiles ?? (!module ? spec.contextFiles : undefined);
+    const skills = entry.skills ?? (!module ? spec.skills : undefined);
+    const inheritInstructions = entry.inheritInstructions ?? (!module ? spec.inheritInstructions : undefined);
+    const inheritSkills = entry.inheritSkills ?? (!module ? spec.inheritSkills : undefined);
     const dependsOn = new Set(entry.dependsOn);
     for (const binding of [...Object.values(entry.in ?? {}), ...(entry.each ? [entry.each.from] : [])]) {
       if (!/^\$[a-zA-Z][\w-]*(?:\.[\w-]+)*$/.test(binding)) throw new Error(`Invalid reference: ${binding}`);
@@ -219,11 +251,12 @@ export function compileAutomation(files: Record<string, string>): AutomationDefi
       if (root !== "input" && root !== "item") dependsOn.add(root);
     }
     const output = boundary(entry.output, "output");
-    if (prompt && output && output["type"] !== "object") throw new Error(`${entry.id}: return_result requires an object`);
+    if (!module && output && output["type"] !== "object") throw new Error(`${entry.id}: return_result requires an object`);
     const stepInput = boundary(entry.input, "input");
     if (stepInput && stepInput["type"] !== "object") throw new Error(`${entry.id}: expected an object input`);
     const step = {
-      id: entry.id, name: entry.name ?? entry.id, module, prompt,
+      id: entry.id, name: entry.name ?? entry.id, module, agent, prompt,
+      contextFiles, contextModule, skills, inheritInstructions, inheritSkills,
       model: entry.model ?? spec.model, dependsOn: [...dependsOn], in: entry.in, each: entry.each,
       input: stepInput, output, tools: entry.tools,
     };
@@ -245,5 +278,26 @@ export function compileAutomation(files: Record<string, string>): AutomationDefi
       remaining.delete(step.id);
     }
   }
-  return { id: spec.id, name: spec.name, repositories: spec.repositories, input, model: spec.model, schedule: spec.schedule, steps: ordered, customTools };
+  const chat = spec.chat ? {
+    ...spec.chat,
+    prompt: spec.chat.promptFile ? name.parse(read(spec.chat.promptFile)) : spec.chat.prompt,
+  } : undefined;
+  return {
+    id: spec.id,
+    name: spec.name,
+    description: spec.description,
+    repositories: spec.repositories,
+    agent: spec.agent,
+    contextFiles: spec.contextFiles,
+    contextModule: spec.contextModule,
+    skills: spec.skills,
+    inheritInstructions: spec.inheritInstructions,
+    inheritSkills: spec.inheritSkills,
+    chat,
+    input,
+    model: spec.model,
+    schedule: spec.schedule,
+    steps: ordered,
+    customTools,
+  };
 }

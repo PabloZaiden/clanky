@@ -32,6 +32,15 @@ export function isClankyControlChat(
     && adapter !== undefined && HARNESS_ADAPTER_IDS.includes(adapter);
 }
 
+export function hasScopedAgentControl(
+  chat: Pick<Chat, "config">,
+  adapter: HarnessCapabilities["adapter"] | undefined,
+): boolean {
+  return chat.config.source?.kind === "execution_host"
+    && Boolean(chat.config.agentProfile)
+    && adapter !== undefined && HARNESS_ADAPTER_IDS.includes(adapter);
+}
+
 export const ControlNavigationActionSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("open_workspace"),

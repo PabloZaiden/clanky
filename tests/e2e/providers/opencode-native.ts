@@ -297,14 +297,15 @@ async function execute(session: Session): Promise<void> {
         value = output.result ?? output.code ?? "none";
       }
       const returnTool = event.tools["return_result"] ? tools.get("return_result") : undefined;
-      if (!returnTool) throw new Error("return_result tool unavailable.");
-      const returnId = crypto.randomUUID();
-      emit(session, "session.tool.input.started", { id: returnId, name: "return_result" });
-      emit(session, "session.tool.called", { id: returnId, input: { names, value } });
-      const returned = await returnTool.execute({ names, value }, { sessionID: session.id, messageID, signal: execution.abort.signal });
-      emit(session, "session.tool.success", {
-        id: returnId, content: typeof returned.content === "string" ? [{ type: "text", text: returned.content }] : returned.content,
-      });
+      if (returnTool) {
+        const returnId = crypto.randomUUID();
+        emit(session, "session.tool.input.started", { id: returnId, name: "return_result" });
+        emit(session, "session.tool.called", { id: returnId, input: { names, value } });
+        const returned = await returnTool.execute({ names, value }, { sessionID: session.id, messageID, signal: execution.abort.signal });
+        emit(session, "session.tool.success", {
+          id: returnId, content: typeof returned.content === "string" ? [{ type: "text", text: returned.content }] : returned.content,
+        });
+      }
       finishTurn(session, messageID, JSON.stringify({ names, value }));
       const childReportPath = /\[child-after-root:([^\]\r\n]+)\]/.exec(execution.prompt)?.[1];
       if (childReportPath) {

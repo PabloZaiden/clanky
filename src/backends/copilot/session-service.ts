@@ -24,7 +24,7 @@ import { COPILOT_WORK_RPC_TIMEOUT_MS, settleCopilotWork, withCopilotWorkTimeout 
 import { listSecretsToolDefinition, SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
 import type { WorkspaceSecretResolver } from "@/shared/harness-secrets";
 import { buildAgentInstructions } from "@/shared/agent-instructions";
-import { harnessSkills } from "../../core/harness-skills";
+import { prepareChatSkills, type PreparedChatSkills } from "../../core/harness-skills";
 import { controlResultContent, readControlImageResult } from "@/shared/control-tool-result";
 import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 import { permitsSecretTool, selectWorkspaceMcpServers, validateWorkspaceMcpReferences } from "../provider-tool-policy";
@@ -103,11 +103,17 @@ export class CopilotSessionService {
     };
   }
 
-  private async toolFilters(scoped: AutomationProviderTools, definitions: Tool[], model?: string) {
+  private async toolFilters(
+    scoped: AutomationProviderTools,
+    definitions: Tool[],
+    questionPolicy: NonNullable<CreateSessionOptions["ownership"]>["questionPolicy"],
+    model?: string,
+  ) {
     const { policy } = scoped;
     validateWorkspaceMcpReferences(scoped, this.mcpServers);
     const allowed = policy.allow && new ToolSet();
-    const excluded = new ToolSet().addBuiltIn("ask_user");
+    const excluded = new ToolSet();
+    if (questionPolicy !== "interactive") excluded.addBuiltIn("ask_user");
     for (const tool of definitions) allowed?.addCustom(tool.name);
     const ids = referencedTools(policy);
     const native = ids.some(id => id.startsWith("native:"))
@@ -117,7 +123,7 @@ export class CopilotSessionService {
       const [source, name] = id.split(":");
       const include = permitsTool(policy, id);
       if (source === "native") {
-        if (!native.some(entry => entry.name === name) || name === "ask_user" && include) {
+        if (!native.some(entry => entry.name === name) || (name === "ask_user" && include && questionPolicy !== "interactive")) {
           throw new HarnessError("harness_unsupported_feature", `Unavailable Copilot tool: ${id}`);
         }
         (include ? allowed : excluded)?.addBuiltIn(name!);
@@ -132,7 +138,11 @@ export class CopilotSessionService {
   }
 
   private async verifyToolFilters(
-    session: CopilotSession, scoped: AutomationProviderTools, definitions: Tool[], permitted: Set<string>,
+    session: CopilotSession,
+    scoped: AutomationProviderTools,
+    definitions: Tool[],
+    permitted: Set<string>,
+    questionPolicy: NonNullable<CreateSessionOptions["ownership"]>["questionPolicy"],
   ) {
     const { policy } = scoped;
     await session.rpc.tools.initializeAndValidate();
@@ -146,8 +156,8 @@ export class CopilotSessionService {
         continue;
       }
       const id = tool.mcpServerName ? `mcp:${tool.mcpServerName}:${tool.mcpToolName}` : `native:${tool.name}`;
-      if (!permitsTool(policy, id) || id === "native:ask_user") {
-        throw new HarnessError("harness_unsupported_feature", `Copilot still offers ${id} despite the automation tool policy.`);
+      if (!permitsTool(policy, id) || (id === "native:ask_user" && questionPolicy !== "interactive")) {
+        throw new HarnessError("harness_unsupported_feature", `Copilot still offers ${id} despite the tool policy.`);
       }
       offered.add(id);
     }
@@ -162,28 +172,44 @@ export class CopilotSessionService {
     for (const tool of tools) permitted.add(tool.name);
   }
 
+  private readonly stagedSkillsCleanups = new Map<string, PreparedChatSkills>();
+
+  private async replaceStagedSkills(key: string, staged: PreparedChatSkills | undefined): Promise<void> {
+    const prev = this.stagedSkillsCleanups.get(key);
+    if (prev && prev !== staged) {
+      this.stagedSkillsCleanups.delete(key);
+      await prev.cleanup();
+    }
+    if (staged) this.stagedSkillsCleanups.set(key, staged);
+  }
+
   private async sessionOptions(
     directory: string, ownership: NonNullable<CreateSessionOptions["ownership"]>, customInstructions?: string, model?: string,
   ) {
-    const [inventory, skills] = await Promise.all([
-      ownership.controlTools ? this.getControlToolService().inventory({ chatId: ownership.controlChatId }) : undefined,
-      ownership.controlTools ? harnessSkills() : undefined,
-    ]);
+    const inventory = ownership.controlTools
+      ? await this.getControlToolService().inventory({ chatId: ownership.controlChatId })
+      : undefined;
+    const stagedSkills = ownership.controlTools
+      ? await prepareChatSkills(inventory?.skills)
+      : undefined;
+    await this.replaceStagedSkills(ownership.contextId, stagedSkills);
     const scoped = inventory?.providerTools;
     const tools = this.nativeTools(ownership, inventory?.tools ?? [], scoped);
-    const filters = scoped ? await this.toolFilters(scoped, tools, model) : undefined;
+    const filters = scoped ? await this.toolFilters(scoped, tools, ownership.questionPolicy, model) : undefined;
     const permitted = new Set<string>();
     const mcp = this.buildMcpOptions(scoped);
+    const inheritBaseSkills = inventory?.skills?.inheritBase !== false;
     const sessionOptions = {
       workingDirectory: directory,
-      enableConfigDiscovery: !scoped?.policy.allow,
-      ...(skills ? { skills: { directories: [skills.directory] } } : {}),
+      enableConfigDiscovery: !scoped?.policy.allow && inheritBaseSkills,
+      ...(stagedSkills && stagedSkills.directories.length > 0 ? { skills: { directories: stagedSkills.directories } } : {}),
       systemMessage: {
         mode: "append",
         content: buildAgentInstructions({
           controlTools: ownership.controlTools,
           operationTools: tools.some((tool) => tool.name === "clanky_list_operations"),
           htmlArtifacts: tools.some((tool) => tool.name === "clanky_html_render"),
+          baseSkills: inheritBaseSkills,
           chatId: ownership.controlChatId,
           customInstructions,
         }),
@@ -194,7 +220,7 @@ export class CopilotSessionService {
       ...(filters ? { hooks: { handlers: {
         onPreToolUse: ({ toolName }) => {
           if (!permitted.has(toolName)) {
-            return { permissionDecision: "deny", permissionDecisionReason: "Tool outside this automation step's policy." };
+            return { permissionDecision: "deny", permissionDecisionReason: "Tool outside this agent's tool policy." };
           }
         },
       } } } : {}),
@@ -209,7 +235,7 @@ export class CopilotSessionService {
       },
     } satisfies SessionOptionsBase;
     return { sessionOptions, verify: async (session: CopilotSession) => {
-      if (scoped) await this.verifyToolFilters(session, scoped, tools, permitted);
+      if (scoped) await this.verifyToolFilters(session, scoped, tools, permitted, ownership.questionPolicy);
     } };
   }
 
@@ -407,6 +433,10 @@ export class CopilotSessionService {
       } catch (error) {
         errors.push(error);
       }
+    }
+    for (const [key, staged] of this.stagedSkillsCleanups) {
+      this.stagedSkillsCleanups.delete(key);
+      await staged.cleanup();
     }
     if (errors.length) throw new AggregateError(errors, "Native conversation cleanup failed.");
   }

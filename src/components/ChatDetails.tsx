@@ -690,6 +690,13 @@ export function ChatDetails({
           label="Back to chat"
           onBack={isEmbedded ? () => showEmbeddedInspection() : onCloseInspection}
         />
+      ) : chat.config.agentProfile ? (
+        <div className="flex items-center gap-2 border-b border-(--wapp-border) px-4 py-1.5 text-xs text-(--wapp-muted)">
+          <span className="truncate font-medium text-(--wapp-fg)">{chat.config.agentProfile.name}</span>
+          {chat.config.agentProfile.automationStep ? (
+            <span className="truncate">· {chat.config.agentProfile.automationStep}</span>
+          ) : null}
+        </div>
       ) : null}
       {!readOnly && <ChatHistoryRecoveryAction
         chat={chat}

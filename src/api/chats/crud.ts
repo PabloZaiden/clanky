@@ -146,6 +146,7 @@ export const chatsCrudRoutes = defineRoutes({
           baseBranch: body.baseBranch,
           repositoryBases: body.repositoryBases,
           directory: body.directory,
+          agentConfig: body.agentConfig,
           syncBaseBranch: !body.quick,
           prepareWorktreeOnCreate: false,
         });
