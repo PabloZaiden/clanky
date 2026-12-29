@@ -78,6 +78,8 @@ export function SubagentTranscript({
           onLoadMoreTranscript={resource.loadMoreTranscript}
           onLoadFullTranscript={resource.loadFullTranscript}
           loadingTranscript={resource.loadingTranscript}
+          isResyncing={resource.isResyncing}
+          resyncVersion={resource.resyncVersion}
           onReadAloud={speechAvailable ? (messageId) => void playback.play({
             kind, parentId: entityId, subagentId: subagent.id,
           }, messageId) : undefined}

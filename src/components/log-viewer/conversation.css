@@ -5,6 +5,85 @@
   overscroll-behavior: contain;
 }
 
+.clanky-resync-hairline {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 12;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 180ms ease;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--wapp-primary) 85%, transparent) 50%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+}
+
+.clanky-resync-hairline[data-visible="true"] {
+  opacity: 0.9;
+  animation: clanky-resync-shimmer 1.35s ease-in-out infinite;
+}
+
+@keyframes clanky-resync-shimmer {
+  0% {
+    background-position: 180% 0;
+  }
+
+  100% {
+    background-position: -180% 0;
+  }
+}
+
+.clanky-jump-latest {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--wapp-border) 88%, transparent);
+  background: color-mix(in srgb, var(--wapp-surface) 90%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--wapp-text);
+  box-shadow: var(--wapp-shadow);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 8px);
+  transition: opacity 180ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 140ms ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.clanky-jump-latest[data-visible="true"] {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, 0);
+}
+
+:where(:root:not([data-wapp-touch])) .clanky-jump-latest:hover {
+  border-color: color-mix(in srgb, var(--wapp-primary) 55%, var(--wapp-border));
+}
+
+.clanky-jump-latest:focus-visible {
+  outline: none;
+  box-shadow: var(--wapp-shadow), 0 0 0 2px color-mix(in srgb, var(--wapp-primary) 70%, transparent);
+}
+
+:root[data-wapp-touch] .clanky-jump-latest {
+  width: 40px;
+  height: 40px;
+}
+
 .clanky-thread-history {
   --thread-gutter: 20px;
   --thread-gutter-end: var(--thread-gutter);
@@ -456,6 +535,16 @@ button.clanky-work-row:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .clanky-resync-hairline {
+    transition: none;
+  }
+
+  .clanky-resync-hairline[data-visible="true"] {
+    animation: none;
+    background: color-mix(in srgb, var(--wapp-primary) 45%, transparent);
+  }
+
+  .clanky-jump-latest,
   .clanky-minimap-track,
   .clanky-minimap-bar {
     transition: none;
