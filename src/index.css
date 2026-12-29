@@ -497,6 +497,7 @@
   border-color: var(--wapp-border-soft);
   background: var(--wapp-surface);
   color: var(--wapp-text);
+  container-type: inline-size;
 }
 
 .clanky-live-voice-bar .wapp-action-menu-trigger {
@@ -505,6 +506,27 @@
 
 .clanky-live-dock .wapp-action-menu-trigger {
   width: 2.25rem;
+}
+
+@container (max-width: 24.5rem) {
+  .clanky-live-voice-bar-actions {
+    gap: 0.125rem;
+  }
+
+  .clanky-live-voice-bar .clanky-live-voice-bar-actions .wapp-action-menu-trigger,
+  :root[data-wapp-mobile] .clanky-live-voice-bar .wapp-action-menu-trigger {
+    width: 2.25rem;
+    min-width: 2.25rem;
+  }
+
+  .clanky-live-voice-bar-secondary {
+    display: none;
+  }
+}
+
+:root[data-wapp-mobile] .clanky-live-voice-panel-header .wapp-action-menu-trigger {
+  width: 2.25rem;
+  min-width: 2.25rem;
 }
 
 .clanky-live-voice-bar .wapp-action-menu-trigger[aria-pressed="true"] {

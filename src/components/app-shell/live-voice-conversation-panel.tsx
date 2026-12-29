@@ -122,19 +122,20 @@ export function LiveVoiceConversationPanel({
     <section
       role="dialog"
       aria-label="Live Voice conversation"
-      className={`absolute inset-x-2 ${bottomPosition} z-40 flex h-[min(72dvh,calc(100dvh-6rem))] flex-col overflow-hidden rounded-xl border bg-[var(--wapp-surface)] text-[var(--wapp-text)] shadow-xl sm:left-auto sm:right-[max(var(--wapp-safe-area-right,0px),0.75rem)] sm:h-[min(38rem,calc(100dvh-7rem))] sm:w-[min(32rem,calc(100vw-2rem))]`}
+      className={`absolute left-[max(var(--wapp-main-safe-area-left,0px),0.5rem)] right-[max(var(--wapp-safe-area-right,0px),0.5rem)] ${bottomPosition} z-40 flex h-[min(72dvh,calc(100%-max(var(--wapp-safe-area-top,0px),0.75rem)-max(var(--wapp-safe-area-bottom,0px),0.375rem)-4.75rem))] flex-col overflow-hidden rounded-xl border bg-[var(--wapp-surface)] text-[var(--wapp-text)] shadow-xl sm:left-auto sm:right-[max(var(--wapp-safe-area-right,0px),0.75rem)] sm:h-[min(38rem,calc(100%-max(var(--wapp-safe-area-top,0px),0.75rem)-max(var(--wapp-safe-area-bottom,0px),0.375rem)-5rem))] sm:w-[min(32rem,calc(100%-max(var(--wapp-main-safe-area-left,0px),0.75rem)-max(var(--wapp-safe-area-right,0px),0.75rem)))]`}
       style={{ borderColor: "var(--wapp-border-soft)" }}
     >
       <header
-        className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2"
+        className="clanky-live-voice-panel-header flex shrink-0 items-center justify-between gap-1.5 border-b px-2.5 py-2 sm:gap-2 sm:px-3"
         style={{ borderColor: "var(--wapp-border-soft)" }}
       >
         <h2 className="m-0 min-w-0 truncate text-sm font-semibold text-[var(--wapp-text)]">Live Voice</h2>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
           <Button
             type="button"
             size="sm"
             variant="ghost"
+            className="px-2 sm:px-2.5"
             disabled={promoteDisabled}
             onClick={onPromoteToQuickChat}
           >

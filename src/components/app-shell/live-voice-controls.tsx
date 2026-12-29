@@ -499,12 +499,12 @@ export function LiveVoiceControls({
         ? "min-h-14 border-t pt-1.5 pb-[max(var(--wapp-safe-area-bottom),0.375rem)] pl-[max(var(--wapp-main-safe-area-left),0.75rem)] pr-[max(var(--wapp-safe-area-right),0.75rem)]"
         : "clanky-live-dock rounded-xl p-1.5"}`}>
       <span className="inline-flex size-5 shrink-0 items-center justify-center text-[var(--wapp-primary)]"><VoiceIndicator voice={voice} /></span>
-      <div className="min-w-16 flex-1" role="status">
+      <div className="min-w-12 flex-1" role="status">
         <span title={title} className="block truncate text-sm font-semibold">{title}</span>
         <span title={status} className={`block truncate text-[13px] ${voice.status === "active" && !voice.muted && !voice.paused && !voice.restarting ? "text-emerald-700 dark:text-emerald-300" : "text-[var(--wapp-muted)]"}`}>{status}</span>
       </div>
       {!expanded && resumeButton}
-      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
+      <div className="clanky-live-voice-bar-actions ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
         {expanded && resumeButton}
         {voice.mode === "global" && voice.chatId && voice.status !== "connecting" && onToggleConversationPanel ? <button type="button"
           className={`${CONTROL_BUTTON_CLASS_NAME} ${conversationPanelOpen ? "clanky-live-camera-active" : ""}`}
@@ -512,7 +512,8 @@ export function LiveVoiceControls({
           disabled={voice.restarting} onClick={onToggleConversationPanel}>
           <span aria-hidden="true" className="inline-flex"><ConversationPanelIcon /></span>
         </button> : null}
-        {expanded && voice.mode === "global" && voice.status !== "connecting" ? <button type="button" className={CONTROL_BUTTON_CLASS_NAME}
+        {expanded && voice.mode === "global" && voice.status !== "connecting" ? <button type="button"
+          className={`${CONTROL_BUTTON_CLASS_NAME}${voice.chatId && onToggleConversationPanel ? " clanky-live-voice-bar-secondary" : ""}`}
           title="New Live conversation" aria-label="New Live conversation"
           disabled={voice.status !== "active" || voice.restarting} onClick={() => void voice.startNewConversation()}>
           <span aria-hidden="true"><RefreshIcon /></span>
