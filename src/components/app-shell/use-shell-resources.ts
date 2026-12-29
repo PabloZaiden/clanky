@@ -37,8 +37,6 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
   const {
     chats,
     loading: chatsLoading,
-    resyncing: chatsResyncing,
-    realtimeStatus: chatsRealtimeStatus,
     error: chatsError,
     refresh: refreshChats,
     createChat,
@@ -53,7 +51,6 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
   const {
     sessions: terminalSessions,
     loading: terminalSessionsLoading,
-    resyncing: terminalSessionsResyncing,
     error: terminalSessionsError,
     refresh: refreshTerminalSessions,
     createSession: createTerminalSession,
@@ -64,7 +61,6 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
   const {
     workspaces: rawWorkspaces,
     loading: workspacesLoading,
-    resyncing: workspacesResyncing,
     saving: workspacesSaving,
     error: workspaceError,
     initialLoadError: workspacesInitialLoadError,
@@ -142,14 +138,6 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
     || executionHosts.loading
     || workspacesLoading
     || automations.loading;
-  const shellResyncing = !shellLoading && (
-    chatsRealtimeStatus === "connecting"
-    || chatsResyncing
-    || workspacesResyncing
-    || terminalSessionsResyncing
-    || executionHosts.resyncing
-    || automations.resyncing
-  );
 
   useRefreshOnForeground(() => {
     if (shellLoading) return;
@@ -265,7 +253,6 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
     quickChatWorkspace,
     quickChatUnavailableReason,
     shellLoading,
-    shellResyncing,
     shellErrors,
     shellRouteResources,
     ...routeSelection,

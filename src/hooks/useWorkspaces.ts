@@ -13,7 +13,6 @@ import { isTransientGatewayError } from "../lib/api-error";
 export interface UseWorkspacesResult {
   workspaces: PublicWorkspace[];
   loading: boolean;
-  resyncing: boolean;
   error: string | null;
   /** Non-transient error when initial workspace list load failed before any data loaded */
   initialLoadError: string | null;
@@ -148,7 +147,6 @@ export function useWorkspaces(): UseWorkspacesResult {
   return {
     workspaces: query.data ?? [],
     loading: query.data === undefined && query.loading,
-    resyncing: query.data !== undefined && query.loading,
     error: error ?? (query.error ? String(query.error) : null),
     initialLoadError: query.data === undefined && query.error && !isTransientGatewayError(query.error)
       ? String(query.error)
