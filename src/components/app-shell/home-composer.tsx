@@ -95,7 +95,7 @@ export function HomeComposer({
   const { composer: voice } = useConversationVoice();
   const showVoicePanel = voice.status !== "idle";
   const audioOwner = useVoiceAudioOwner();
-  const { measureRef } = useComposerLayout(textareaRef, message, !showVoicePanel);
+  const { surfaceRef, measureRef } = useComposerLayout(textareaRef, message, !showVoicePanel);
 
   useEffect(() => {
     const unregister = voice.registerDraft((transcript) => {
@@ -206,7 +206,7 @@ export function HomeComposer({
       : "Choose workspace";
 
   return (
-    <div className="w-full">
+    <div ref={surfaceRef} className="w-full">
       <ImageAttachmentControl
         ref={attachmentControlRef}
         attachments={attachments}

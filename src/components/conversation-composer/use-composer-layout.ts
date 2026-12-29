@@ -23,11 +23,16 @@ export function useComposerLayout(
     if (!field || !surface || !mirror || !field.clientWidth) return;
 
     // The two flex siblings share the room left after pending cards, permissions
-    // and any other footer content. Never collapse the live field to measure it.
+    // and any other footer content. Standalone composers (like Home) have no
+    // reading area sibling and cap against the visible viewport instead.
+    // Never collapse the live field to measure it.
     const readingArea = surface.parentElement?.querySelector(":scope > [data-chat-reading-area]");
-    const available = (readingArea?.clientHeight ?? 0) + surface.offsetHeight;
+    const available = readingArea
+      ? readingArea.clientHeight + surface.offsetHeight
+      : (window.visualViewport?.height ?? window.innerHeight);
     const reserved = surface.scrollHeight - field.offsetHeight;
     const line = Number.parseFloat(getComputedStyle(field).lineHeight);
+    if (!Number.isFinite(line) || line <= 0) return;
     // The attachment tray may take the editor past half the pane. Prefer two
     // visible lines to scrolling after the first wrap when both still fit.
     const minimum = available - reserved >= 2 * line ? 2 : 1;
@@ -59,11 +64,14 @@ export function useComposerLayout(
     });
     observer.observe(surface, { box: "border-box" });
     if (readingArea) observer.observe(readingArea);
+    const viewport = window.visualViewport;
     window.addEventListener("resize", fit);
+    viewport?.addEventListener("resize", fit);
     return () => {
       observer.disconnect();
       cancelAnimationFrame(frame);
       window.removeEventListener("resize", fit);
+      viewport?.removeEventListener("resize", fit);
     };
   }, [editing, fit]);
 
