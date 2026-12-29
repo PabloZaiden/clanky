@@ -9,7 +9,6 @@ import {
   SelectField,
   SettingsFieldRow,
   TextField,
-  useToast,
 } from "@pablozaiden/webapp/web";
 import type {
   CreateWorkspaceMcpServerRequest,
@@ -138,7 +137,6 @@ export function WorkspaceMcpServerEditorModal({
   onClose,
   onSaved,
 }: WorkspaceMcpServerEditorModalProps) {
-  const toast = useToast();
   const isEditing = server !== null;
 
   const [transport, setTransport] = useState<WorkspaceMcpTransport>("http");
@@ -300,7 +298,6 @@ export function WorkspaceMcpServerEditorModal({
       ) {
         setShowAdvancedOAuth(true);
       }
-      toast.success("MCP server metadata discovered.");
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
@@ -442,7 +439,6 @@ export function WorkspaceMcpServerEditorModal({
             ...(credentials ? { credentials } : {}),
           };
           saved = await updateWorkspaceMcpServer(workspaceId, server.id, updatePayload);
-          toast.success("MCP server updated.");
         } else {
           const createPayload: CreateWorkspaceMcpServerRequest = {
             name: trimmedName,
@@ -457,7 +453,6 @@ export function WorkspaceMcpServerEditorModal({
             ...(credentials?.env ? { credentials: { env: credentials.env } } : {}),
           };
           saved = await createWorkspaceMcpServer(workspaceId, createPayload);
-          toast.success("MCP server added.");
         }
         onSaved(saved, { startSignIn: false });
       } catch (failure) {
@@ -505,7 +500,6 @@ export function WorkspaceMcpServerEditorModal({
           ...(credentials ? { credentials } : {}),
         };
         saved = await updateWorkspaceMcpServer(workspaceId, server.id, updatePayload);
-        toast.success("MCP server updated.");
       } else {
         const oauth = buildCreateOAuthPayload();
         const createPayload: CreateWorkspaceMcpServerRequest = {
@@ -518,7 +512,6 @@ export function WorkspaceMcpServerEditorModal({
           ...(credentials ? { credentials } : {}),
         };
         saved = await createWorkspaceMcpServer(workspaceId, createPayload);
-        toast.success("MCP server added.");
       }
       onSaved(saved, { startSignIn });
     } catch (failure) {

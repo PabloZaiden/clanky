@@ -10,7 +10,6 @@ import {
   Modal,
   TextAreaField,
   TextField,
-  useToast,
 } from "@pablozaiden/webapp/web";
 import type {
   CreateWorkspaceSecretRequest,
@@ -47,7 +46,6 @@ export function WorkspaceSecretEditorModal({
   onClose,
   onSaved,
 }: WorkspaceSecretEditorModalProps) {
-  const toast = useToast();
   const isEditing = secret !== null;
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
@@ -172,7 +170,7 @@ export function WorkspaceSecretEditorModal({
       if (nameChanged) payload.name = trimmedName;
       if (valueChanged) payload.value = value;
 
-      await save(() => updateWorkspaceSecret(workspaceId, secret.id, payload), "Secret updated.");
+      await save(() => updateWorkspaceSecret(workspaceId, secret.id, payload));
       return;
     }
 
@@ -180,15 +178,14 @@ export function WorkspaceSecretEditorModal({
       name: trimmedName,
       value,
     };
-    await save(() => createWorkspaceSecret(workspaceId, payload), "Secret added.");
+    await save(() => createWorkspaceSecret(workspaceId, payload));
   }
 
-  async function save(mutate: () => Promise<WorkspaceSecretMetadata>, message: string): Promise<void> {
+  async function save(mutate: () => Promise<WorkspaceSecretMetadata>): Promise<void> {
     setSaving(true);
     setError(null);
     try {
       const saved = await mutate();
-      toast.success(message);
       onSaved(saved);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));

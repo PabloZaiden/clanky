@@ -113,7 +113,6 @@ function ApiWorkspaceCollaborationContent({ workspaces }: { workspaces: Workspac
         setDialog(null);
         setInvitationFile(null);
         setName("");
-        toast.success("Controller connected.");
       }
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));

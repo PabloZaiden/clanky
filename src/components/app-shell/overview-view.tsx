@@ -186,13 +186,7 @@ export function OverviewView({
             result.dismissedJobIds.length === 1 ? "" : "s"
           }, but ${result.failedJobIds.length} could not be dismissed.`,
         );
-        return;
       }
-      toast.success(
-        `Dismissed ${result.dismissedJobIds.length} provisioning job${
-          result.dismissedJobIds.length === 1 ? "" : "s"
-        }.`,
-      );
     } catch (error) {
       toast.error(String(error));
     }

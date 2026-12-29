@@ -30,7 +30,6 @@ export function useChatTrashActions(
       });
       await refreshChats();
       navigate({ view: "chat", chatId: chat.id });
-      toast.success("Chat restored");
     } catch (error) {
       toast.error(String(error));
     } finally {
@@ -59,8 +58,6 @@ export function useChatTrashActions(
       navigate({ view: "trash" });
       if (all && result.failedCount > 0) {
         toast.error(`Deleted ${result.deletedCount} chats. Some chats could not be cleaned up and remain in Trash.`);
-      } else {
-        toast.success(all ? "Trash emptied" : "Chat permanently deleted");
       }
     } catch (error) {
       toast.error(String(error));

@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import { ConfirmModal, Modal, getWebAppClientMode, useToast, type ActionMenuItem, type WebAppRoute } from "@pablozaiden/webapp/web";
+import { ConfirmModal, Modal, getWebAppClientMode, type ActionMenuItem, type WebAppRoute } from "@pablozaiden/webapp/web";
 import { Button, FolderTreeIcon, TrashIcon } from "../common";
 import { RenameModal } from "../RenameModal";
 import { appResourceUrl, appSaveResource } from "../../lib/public-path";
@@ -43,7 +43,6 @@ export function useChatActions({
   onChatDeleted,
   onActionError,
 }: UseChatActionsOptions) {
-  const toast = useToast();
   const browserOnly = getWebAppClientMode() === "external";
   const [renameTarget, setRenameTarget] = useState<Chat | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Chat | null>(null);
@@ -72,7 +71,6 @@ export function useChatActions({
         popup.location.replace(resource.url);
       } else {
         await appSaveResource(path, { suggestedName: `transcript.${format === "view" ? "html" : "md"}` });
-        if (browserOnly) toast.success("Transcript is ready to export in Settings > Downloads.");
       }
       setTranscriptTarget(null);
     } catch (error) {

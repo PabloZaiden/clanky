@@ -136,7 +136,6 @@ export function MeshSettingsContent({ mesh }: MeshSettingsContentProps) {
           if (!revokeWorkerNodeId) return;
           const result = await mesh.revokeWorker(revokeWorkerNodeId);
           if (result) {
-            toast.success("Worker revoked and removed.");
             setRevokeWorkerNodeId(null);
           }
         }}

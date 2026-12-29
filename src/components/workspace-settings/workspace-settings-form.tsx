@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type InvalidEvent } from "react";
 import {
   CodeValue, ErrorState, FormSection, SettingsFieldRow, SettingsLayout,
-  useHeaderActions, useToast, type SettingsCategory, type SettingsSearchItem,
+  useHeaderActions, type SettingsCategory, type SettingsSearchItem,
 } from "@pablozaiden/webapp/web";
 import { ServerSettingsForm } from "../server-settings-form";
 import { WorkspaceMcpSection } from "../workspace-mcp";
@@ -36,7 +36,6 @@ export function WorkspaceSettingsForm({
   saving = false, testing = false, remoteOnly = false,
   formId = "workspace-settings-form", onDeleted,
 }: WorkspaceSettingsFormProps) {
-  const toast = useToast();
   const model = useWorkspaceSettingsDraft(workspace);
   const [category, setCategory] = useState("general");
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -142,7 +141,6 @@ export function WorkspaceSettingsForm({
           return;
         }
       }
-      toast.success("Workspace saved.");
     } finally {
       setSubmitting(false);
     }

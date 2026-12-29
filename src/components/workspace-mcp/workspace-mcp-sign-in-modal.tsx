@@ -171,7 +171,6 @@ export function WorkspaceMcpSignInModal({
         if (next.state === "completed") {
           completedRef.current = true;
           activeTxRef.current = null;
-          toast.success(`${server.name} connected.`);
           onConnected(next.server);
           onClose();
         } else if (next.state === "failed" || next.state === "expired") {
@@ -190,7 +189,7 @@ export function WorkspaceMcpSignInModal({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [workspaceId, server, session, status, onConnected, onClose, toast]);
+  }, [workspaceId, server, session, status, onConnected, onClose]);
 
   async function handleCopy(value: string, label: string): Promise<void> {
     try {
@@ -216,7 +215,6 @@ export function WorkspaceMcpSignInModal({
       });
       completedRef.current = true;
       activeTxRef.current = null;
-      toast.success(`${server.name} connected.`);
       onConnected(updated);
       onClose();
     } catch (failure) {

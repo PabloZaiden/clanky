@@ -5,7 +5,6 @@ import {
   LoadingState,
   SettingsFieldRow,
   TextAreaField,
-  useToast,
   useUnsavedChanges,
 } from "@pablozaiden/webapp/web";
 import {
@@ -16,7 +15,6 @@ import { useAgentInstructions } from "../../hooks";
 import { SettingsError } from "./settings-row-controls";
 
 export function AgentInstructionsSettingsContent() {
-  const toast = useToast();
   const query = useAgentInstructions();
   const saved = query.data?.instructions ?? "";
   const [draft, setDraft] = useState<string | null>(null);
@@ -46,7 +44,6 @@ export function AgentInstructionsSettingsContent() {
     try {
       await query.save(value);
       setDraft(null);
-      toast.success("Agent instructions saved.");
     } catch (error) {
       setSaveError(error instanceof Error && error.message ? error.message : "Failed to save agent instructions.");
     }

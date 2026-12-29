@@ -31,13 +31,11 @@ export const WorkerUpdateJobsSection = memo(function WorkerUpdateJobsSection({
     try {
       const result = await onDismissAll();
       setDismissConfirmOpen(false);
-      const message = `Dismissed ${result.dismissedJobIds.length} worker update job${
-        result.dismissedJobIds.length === 1 ? "" : "s"
-      }`;
       if (result.failedJobIds.length > 0) {
+        const message = `Dismissed ${result.dismissedJobIds.length} worker update job${
+          result.dismissedJobIds.length === 1 ? "" : "s"
+        }`;
         toast.error(`${message}, but ${result.failedJobIds.length} could not be dismissed.`);
-      } else {
-        toast.success(`${message}.`);
       }
     } catch (error) {
       toast.error(String(error));

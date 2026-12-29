@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getWebAppClientMode, LoadingState, useHeaderActions, useToast } from "@pablozaiden/webapp/web";
+import { LoadingState, useHeaderActions, useToast } from "@pablozaiden/webapp/web";
 import { readApiResponse, requestApiResponse } from "../lib/api-client";
 import { appSaveResource } from "../lib/public-path";
 
@@ -39,7 +39,6 @@ export function StandaloneChatTranscriptViewer({
         setDownloading(true);
         try {
           await appSaveResource(`${transcriptUrl}?download=1`, { suggestedName: "transcript.md" });
-          if (getWebAppClientMode() === "external") toast.success("Transcript is ready to export in Settings > Downloads.");
         } catch (error) {
           toast.error(error instanceof Error ? error.message : String(error));
         } finally {

@@ -472,7 +472,6 @@ export function FileExplorerView({
       if (!renamedFile) {
         return;
       }
-      toast.success(`Renamed to ${renamedFile.name}`);
       closeRenameModal();
     } finally {
       setRenamingNode(false);
@@ -500,12 +499,11 @@ export function FileExplorerView({
       if (!deleted) {
         return;
       }
-      toast.success(`Deleted ${deleteTarget.name}`);
       setDeleteTarget(null);
     } finally {
       setDeletingNode(false);
     }
-  }, [blockDirtyNodeMutation, deleteTarget, explorer, toast]);
+  }, [blockDirtyNodeMutation, deleteTarget, explorer]);
 
   const handleUploadFile = useCallback(() => {
     setUploadDropError(null);
@@ -519,14 +517,10 @@ export function FileExplorerView({
     }
     try {
       setUploadingFile(true);
-      const uploadedFile = await explorer.uploadFileToSelectedDirectory(
+      await explorer.uploadFileToSelectedDirectory(
         file,
         targetDirectory === undefined ? undefined : { targetDirectory },
       );
-      if (!uploadedFile) {
-        return;
-      }
-      toast.success(`Uploaded ${uploadedFile.name}`);
     } finally {
       setUploadingFile(false);
     }

@@ -134,7 +134,6 @@ export function WorkspaceMcpSection({ workspaceId }: { workspaceId: string }) {
     setBusyServerId(server.id);
     try {
       await disconnectWorkspaceMcpOAuth(workspaceId, server.id);
-      toast.success(`${server.name} disconnected.`);
       await query.refresh();
     } catch (failure) {
       toast.error(failure instanceof Error ? failure.message : String(failure));
@@ -148,7 +147,6 @@ export function WorkspaceMcpSection({ workspaceId }: { workspaceId: string }) {
     setDeleting(true);
     try {
       await deleteWorkspaceMcpServer(workspaceId, deleteTarget.id);
-      toast.success(`${deleteTarget.name} deleted.`);
       setDeleteTarget(null);
       await query.refresh();
     } catch (failure) {
