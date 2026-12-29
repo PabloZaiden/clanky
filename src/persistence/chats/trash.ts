@@ -49,6 +49,14 @@ export async function hasRepositoryGroupDependents(
   return rows.some((row) => !excludeIds?.has(row.id));
 }
 
+export interface TrashedChatDetails {
+  chat: Chat;
+  origin: string;
+  isPrivate: boolean;
+  deletedAt: string;
+  expiresAt: string;
+}
+
 export async function loadTrashedChat(
   chatId: string,
   options: { allowSubagent?: boolean } = {},
@@ -59,6 +67,31 @@ export async function loadTrashedChat(
     await requireResourcePersistenceUserId("chat", chatId),
     options,
   );
+}
+
+export async function loadTrashedChatDetails(chatId: string): Promise<TrashedChatDetails | null> {
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId("chat", chatId);
+  const chat = await selectTrashedChat(db, chatId, userId);
+  if (!chat?.config.deletedAt) return null;
+  const privateExpression = "(CASE WHEN chat.is_private <> 0 OR COALESCE(workspace.is_private, 0) <> 0 THEN 1 ELSE 0 END)";
+  const meta = await db.get<{ origin: string; isPrivate: number }>(`
+    SELECT COALESCE(workspace.name, host.source_id, chat.directory) AS origin,
+      ${privateExpression} AS "isPrivate"
+    FROM chats chat
+    LEFT JOIN workspaces workspace ON workspace.id = chat.workspace_id AND workspace.user_id = chat.user_id
+    LEFT JOIN execution_hosts host ON host.id = chat.execution_host_id AND host.user_id = chat.user_id
+    WHERE chat.id = $1 AND chat.user_id = $2 AND chat.deleted_at IS NOT NULL AND ${STANDALONE}
+  `, [chatId, userId]);
+  if (!meta) return null;
+  const deletedAt = chat.config.deletedAt;
+  return {
+    chat,
+    origin: meta.origin,
+    isPrivate: Boolean(meta.isPrivate),
+    deletedAt,
+    expiresAt: new Date(Date.parse(deletedAt) + CHAT_TRASH_RETENTION_MS).toISOString(),
+  };
 }
 
 async function selectTrashedChat(

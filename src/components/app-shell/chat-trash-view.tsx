@@ -7,9 +7,11 @@ import type { ChatTrashActions } from "./use-chat-trash-actions";
 export function ChatTrashView({
   showPrivateItems,
   actions,
+  onOpenChat,
 }: {
   showPrivateItems: boolean;
   actions: ChatTrashActions;
+  onOpenChat: (chatId: string) => void;
 }) {
   const [cursor, setCursor] = useState<string | undefined>();
   const trash = useChatTrash(showPrivateItems, cursor);
@@ -31,6 +33,7 @@ export function ChatTrashView({
               descriptionClassName="!mt-0"
               meta={`Deleted ${new Date(chat.deletedAt).toLocaleDateString()} · Expires ${new Date(chat.expiresAt).toLocaleDateString()}`}
               metaPlacement="footer"
+              onClick={() => onOpenChat(chat.id)}
               actions={actions.canModify(chat) ? (
                 <div className="flex shrink-0 items-center gap-2">
                   <Button size="sm" variant="ghost" disabled={actions.pending} onClick={() => void actions.restore(chat)}>Restore</Button>

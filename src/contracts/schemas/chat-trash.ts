@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ChatSnapshot } from "@/shared/chat-transcript";
 import { DomainError } from "../../domain/domain-error";
 import { decodeUtf8Base64Url, encodeJsonBase64Url } from "@/shared/encoding";
 
@@ -59,3 +60,10 @@ export const EmptyChatTrashResponseSchema = ChatTrashResultSchema.extend({
 export type TrashedChat = z.infer<typeof TrashedChatSchema>;
 export type ChatTrashPage = z.infer<typeof ChatTrashPageSchema>;
 export type ChatTrashResult = z.infer<typeof ChatTrashResultSchema>;
+
+export interface TrashedChatSnapshot extends ChatSnapshot {
+  origin: string;
+  isPrivate: boolean;
+  deletedAt: string;
+  expiresAt: string;
+}

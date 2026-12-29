@@ -8,13 +8,15 @@ import { automationRunner } from "./automation-runner";
 import { getSavedSubagentMessage } from "./subagent-service";
 
 type TranscriptAttachmentContext =
-  | { kind: "chat" | "automation-run"; id: string }
+  | { kind: "chat" | "trashed-chat" | "automation-run"; id: string }
   | { kind: "subagent"; id: string; parent: SubagentContext };
 
 async function getAttachmentMessage(context: TranscriptAttachmentContext, messageId: string): Promise<PersistedMessage | null> {
   switch (context.kind) {
     case "chat":
       return chatManager.getMessage(context.id, messageId);
+    case "trashed-chat":
+      return chatManager.getTrashedChatMessage(context.id, messageId);
     case "automation-run":
       if (!await loadAutomationRunSummary(context.id)) return null;
       return automationRunner.getLiveTranscript(context.id)?.messages.find((message) => message.id === messageId)
