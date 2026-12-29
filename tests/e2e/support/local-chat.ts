@@ -7,8 +7,9 @@ interface Model {
 
 export async function createLocalWorkspace(
   application: E2EApplication,
-  { name, adapter, provider, allowClankyContext }: {
+  { name, description, adapter, provider, allowClankyContext }: {
     name: string;
+    description?: string;
     adapter: string;
     provider: string;
     allowClankyContext: boolean;
@@ -17,10 +18,12 @@ export async function createLocalWorkspace(
   const host = (await application.json<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
     .data.find((entry) => entry.ref["kind"] === "local");
   if (!host) throw new Error("Local execution host unavailable");
-  const workspace = (await application.json<{ id: string }>("/api/workspaces", {
+  const workspace = (await application.json<{ id: string; description?: string }>("/api/workspaces", {
     method: "POST",
     body: JSON.stringify({
-      name, directory: application.runDirectory, executionHost: host.ref,
+      name,
+      ...(description !== undefined ? { description } : {}),
+      directory: application.runDirectory, executionHost: host.ref,
       workspaceType: "directory", allowWorktrees: false, allowClankyContext,
       serverSettings: { agent: { adapter, provider } },
     }),

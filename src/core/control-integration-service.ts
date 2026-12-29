@@ -21,7 +21,11 @@ export class ControlIntegrationService {
 
   async consentOptions() {
     return {
-      workspaces: (await listWorkspaces()).map(({ id, name }) => ({ id, name })),
+      workspaces: (await listWorkspaces()).map(({ id, name, description }) => ({
+        id,
+        name,
+        ...(description !== undefined ? { description } : {}),
+      })),
       generalAllowed: true,
     };
   }

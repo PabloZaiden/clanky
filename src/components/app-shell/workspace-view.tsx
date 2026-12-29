@@ -377,6 +377,11 @@ export function WorkspaceView({
 
   return (
     <div className="@container mx-auto min-w-0 max-w-[960px] space-y-5">
+      {workspace.description && !scratchpadPrivateHidden ? (
+        <p className="whitespace-pre-wrap break-words text-sm text-(--wapp-muted)">
+          {workspace.description}
+        </p>
+      ) : null}
       {workspace.workspaceType === "git" && !scratchpadPrivateHidden ? (
         <div className="flex min-w-0 flex-nowrap items-center justify-end gap-x-1 @min-[520px]:gap-x-2">
           {branch.data?.workspaceId === workspace.id && branch.data.name ? (

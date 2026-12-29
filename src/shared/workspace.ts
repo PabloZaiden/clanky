@@ -3,6 +3,16 @@ import type { ExecutionHostBinding } from "./execution-host";
 import type { WorkspaceAccessCapability } from "./collaboration";
 import type { RepositoryBaseSelection } from "./repository-group";
 
+export const WORKSPACE_DESCRIPTION_MAX_LENGTH = 1_000;
+export const WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE =
+  "Description must be 1,000 characters or fewer.";
+
+export function normalizeWorkspaceDescription(value: string | null | undefined): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 export const WORKSPACE_SCRATCHPAD_MAX_LENGTH = 100_000;
 export const WORKSPACE_SCRATCHPAD_TOO_LONG_MESSAGE =
   "Scratchpad must be 100,000 characters or fewer.";
@@ -28,6 +38,8 @@ export interface Workspace {
   id: string;
   /** Human-readable workspace name */
   name: string;
+  /** Optional short description of the workspace's purpose and scope */
+  description?: string;
   /** Absolute path to the workspace directory */
   directory: string;
   /** Workspace-scoped Markdown notes */

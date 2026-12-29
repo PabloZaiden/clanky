@@ -31,7 +31,12 @@ export async function resolveCliWorkspace(input: CliApiContext, auth: CliApiAuth
   const response = await fetchCliApi(input, auth, "/api/workspaces", { signal, redirect: "error" });
   const body = await readCliResponseBody(response);
   if (!response.ok) throw new Error(responseErrorMessage(body, `Unable to list workspaces (HTTP ${String(response.status)})`));
-  const parsed = z.array(z.object({ id: z.string(), name: z.string(), directory: z.string() })).safeParse(body);
+  const parsed = z.array(z.object({
+    id: z.string(),
+    name: z.string(),
+    description: z.string().optional(),
+    directory: z.string(),
+  })).safeParse(body);
   if (!parsed.success) throw new Error("The workspace list response is invalid");
   const byId = parsed.data.find((entry) => entry.id === reference);
   if (byId) return byId;

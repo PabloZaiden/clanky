@@ -1,4 +1,4 @@
-import type { Workspace } from "@/shared/workspace";
+import { normalizeWorkspaceDescription, type Workspace } from "@/shared/workspace";
 import { getSqlConnection } from "../database";
 import type { SqlExecutor, SqlParameter } from "../sql-connection";
 import { createLogger } from "@pablozaiden/webapp/server";
@@ -48,11 +48,12 @@ export async function updateWorkspace(
   updates: Partial<Pick<
     Workspace,
     "name" | "directory" | "scratchpad" | "agentInstructions" | "includeUserInstructions" | "serverSettings" | "executionTargetRevision" | "executionHostBinding" | "provisioningHostBinding" | "devcontainerSubpath" | "isPrivate" | "archived" | "allowClankyContext" | "allowWorktrees" | "repositoryBases"
-  >>
+  >> & { description?: string | null }
 ): Promise<Workspace | null> {
   log.debug("Updating workspace", {
     id,
     hasNameUpdate: updates.name !== undefined,
+    hasDescriptionUpdate: updates.description !== undefined,
     hasDirectoryUpdate: updates.directory !== undefined,
     hasScratchpadUpdate: updates.scratchpad !== undefined,
     hasAgentInstructionsUpdate: updates.agentInstructions !== undefined,
@@ -73,7 +74,7 @@ export async function updateWorkspace(
 
 async function updateWorkspaceFields(
   id: string, userId: string,
-  updates: Partial<Workspace>, db: SqlExecutor,
+  updates: Partial<Omit<Workspace, "description">> & { description?: string | null }, db: SqlExecutor,
 ): Promise<Workspace | null> {
   const setClauses: string[] = [];
   const values: SqlParameter[] = [];
@@ -83,6 +84,10 @@ async function updateWorkspaceFields(
 
   if (updates.name !== undefined) {
     set("name", updates.name);
+  }
+
+  if (updates.description !== undefined) {
+    set("description", normalizeWorkspaceDescription(updates.description) ?? null);
   }
 
   if (updates.directory !== undefined) {

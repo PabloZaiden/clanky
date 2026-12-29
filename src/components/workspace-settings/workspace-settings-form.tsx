@@ -18,6 +18,10 @@ import {
   AGENT_INSTRUCTIONS_MAX_LENGTH,
   AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE,
 } from "@/shared/agent-instructions";
+import {
+  WORKSPACE_DESCRIPTION_MAX_LENGTH,
+  WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE,
+} from "@/shared/workspace";
 import { DeleteWorkspaceSection } from "./delete-workspace-section";
 import { GeneralSettingsSection } from "./general-settings-section";
 import { InstructionsSettingsSection } from "./instructions-settings-section";
@@ -97,6 +101,11 @@ export function WorkspaceSettingsForm({
       setValidationError("Enter a workspace name.");
       return;
     }
+    if (model.draft.description.trim().length > WORKSPACE_DESCRIPTION_MAX_LENGTH) {
+      setCategory("general");
+      setValidationError(WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE);
+      return;
+    }
     if (model.draft.agentInstructions.length > AGENT_INSTRUCTIONS_MAX_LENGTH) {
       setCategory("instructions");
       setValidationError(AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE);
@@ -115,8 +124,10 @@ export function WorkspaceSettingsForm({
     setSubmitting(true);
     try {
       if (model.settingsDirty) {
+        const descriptionChanged = submitted.description.trim() !== model.seed.description.trim();
         const success = await onSave({
           name: submitted.name.trim(),
+          ...(descriptionChanged ? { description: submitted.description.trim() } : {}),
           archived: submitted.archived,
           allowClankyContext: submitted.allowClankyContext,
           allowWorktrees: submitted.allowWorktrees,
@@ -154,6 +165,7 @@ export function WorkspaceSettingsForm({
 
   const searchItems = useMemo<SettingsSearchItem[]>(() => [
     { id: "ws-name", categoryId: "general", title: "Name", subtitle: "General", keywords: ["title", "rename"], targetId: "ws-name" },
+    { id: "ws-description", categoryId: "general", title: "Description", subtitle: "General", keywords: ["summary", "about", "notes", "routing"], targetId: "ws-description" },
     ...(onWorkspaceIconChanged ? [{
       id: "ws-icon",
       categoryId: "general",

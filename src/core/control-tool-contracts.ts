@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { ModelConfigSchema } from "@/contracts/schemas/model";
 import { CommandExecRequestSchema, CommandExecResultSchema } from "@/contracts/schemas/command-execution";
-import { AgentSettingsSchema, WorkspaceTypeSchema } from "@/contracts/schemas/workspace";
+import { AgentSettingsSchema, WorkspaceDescriptionSchema, WorkspaceTypeSchema } from "@/contracts/schemas/workspace";
 import { ChatRepositoryBasesSchema } from "@/contracts/schemas/repository-group";
 import { ChatAgentConfigInputSchema } from "@/contracts/schemas/agent-profile";
 import { ControlConfirmationDescriptionSchema } from "@/shared/control-interactions";
@@ -125,6 +125,7 @@ export const controlDirectSchemas = {
   clanky_list_servers: withResult(z.object({ ...page }).strict(), compactPage),
   clanky_create_workspace: operation(z.object({
     name: z.string().trim().min(1).max(100),
+    description: WorkspaceDescriptionSchema.nullable().default(null).describe("Optional short description of the workspace's purpose and scope."),
     host: target, directory: z.string().trim().min(1).max(16_384),
     agent: AgentSettingsSchema, workspaceType: WorkspaceTypeSchema.default("git"),
     allowWorktrees: z.boolean().nullable().default(null),
@@ -155,7 +156,7 @@ export const controlDirectDescriptions: Record<DirectToolName, string> = {
   clanky_interrupt_chat: "Interrupt an active named/ID/current chat. Stopping voice is different. Direct, no discovery.",
   clanky_update_chat_lifecycle: "Change a standalone chat's lifecycle only: mark_done uses the supported done action (does not interrupt the parent's own busy work, but stops active dependent subagent chats); move_to_trash stops work and moves the chat and its dependent subagent chats to Trash recoverable for 30 days. Trash confirmation follows the user's approval setting. Never set runtime statuses or permanently purge. Automation and subagent chats are not supported directly. Direct, no discovery.",
   clanky_respond_chat_interaction: "Answer a pending chat question (answers) or decide permission (decision). requestId=null selects only an unambiguous pending interaction. Permission decisions follow the user's approval setting. Direct, no discovery.",
-  clanky_list_workspaces: "List owned workspace metadata and execution context. Direct, no discovery.",
+  clanky_list_workspaces: "List owned workspace metadata, descriptions, and execution context. Direct, no discovery.",
   clanky_list_servers: "List available local and Mesh execution hosts, known capabilities and availability without probing. Direct, no discovery.",
   clanky_create_workspace: "Create a workspace at an explicit directory on an exact host ID/name. Explicit adapter/provider and supported repository type. Uses the selected host, never server-local path guesses. Confirmation follows the user's approval setting. Direct, no discovery.",
   clanky_exec_workspace: "Execute one bounded, non-interactive command on the host selected by a workspace (by workspace ID, exact name, or 'current'). Invokes the executable with separate args without a shell wrapper. Confirmation follows the user's approval setting. Direct, no discovery.",

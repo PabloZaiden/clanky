@@ -77,7 +77,9 @@ export function demoConfig(): WebAppConfigResponse {
 
 export function demoWorkspace(now: string): Workspace {
   return {
-    id: "demo-workspace", name: "Demo Observatory", directory: DEMO_DIRECTORY,
+    id: "demo-workspace", name: "Demo Observatory",
+    description: "Fictional star-catalog web app for exploring Clanky's workspace, files, and chat diff.",
+    directory: DEMO_DIRECTORY,
     scratchpad: "# Demo Observatory\n\nA fictional project for exploring Clanky. Nothing runs on a real server.",
     agentInstructions: "",
     includeUserInstructions: false,

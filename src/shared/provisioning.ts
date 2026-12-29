@@ -93,6 +93,7 @@ export interface ProvisioningCommandExecution {
 export interface ProvisioningJobConfig {
   id: string;
   name: string;
+  description?: string;
   executionHostBinding: ExecutionHostBinding;
   workspaceWorkerEnrollmentId?: string;
   workerEnrollmentId?: string;
