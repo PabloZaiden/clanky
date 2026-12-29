@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentProviderSchema, AgentSettingsSchema } from "./workspace";
+import { AgentProviderSchema, AgentSettingsSchema, WorkspaceDescriptionSchema } from "./workspace";
 import { ExecutionHostRefSchema } from "./execution-host";
 import {
   isIncompleteGitHubRepositoryUrl,
@@ -19,6 +19,7 @@ export const ProvisioningWorkerEnrollmentRouteSchema = z.enum(
 
 export const CreateProvisioningJobRequestSchema = z.object({
   name: RequiredTrimmedStringSchema,
+  description: WorkspaceDescriptionSchema.nullable().optional(),
   executionHost: ExecutionHostRefSchema.optional(),
   workspaceWorkerEnrollmentId: RequiredTrimmedStringSchema.optional(),
   workerEnrollmentRoute: ProvisioningWorkerEnrollmentRouteSchema.optional(),

@@ -12,11 +12,16 @@ import {
   serializeExecutionHostRef,
   type ExecutionHostRef,
 } from "@/shared";
+import {
+  WORKSPACE_DESCRIPTION_MAX_LENGTH,
+  WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE,
+} from "@/shared/workspace";
 import { Button } from "../common";
 import {
   ErrorState,
   FormGroup,
   SelectField,
+  TextAreaField,
   TextField,
   useHeaderActions,
 } from "@pablozaiden/webapp/web";
@@ -54,6 +59,8 @@ export function ComposeWorkspaceView(props: ComposeWorkspaceViewProps) {
     setWorkspaceCreateMode,
     workspaceName,
     setWorkspaceName,
+    workspaceDescription,
+    setWorkspaceDescription,
     workspaceDirectory,
     setWorkspaceDirectory,
     workspaceType,
@@ -136,10 +143,12 @@ export function ComposeWorkspaceView(props: ComposeWorkspaceViewProps) {
       setAutomaticEnvironmentTemplate(firstTemplate);
     }
   }, [automaticCreateNewRepository, automaticEnvironmentTemplate, setAutomaticEnvironmentTemplate, templates, templatesLoading]);
+  const descriptionTooLong = workspaceDescription.trim().length > WORKSPACE_DESCRIPTION_MAX_LENGTH;
   const automaticFormValid =
     (!automaticWorker || automaticChannel !== "default"
       || (channelPreferences.data !== undefined && !channelPreferences.error)) &&
     !workspaceWorkerEnrollmentSelected &&
+    !descriptionTooLong &&
     workspaceName.trim().length > 0 &&
     automaticExecutionHost !== null &&
     (automaticCreateNewRepository || (
@@ -150,6 +159,7 @@ export function ComposeWorkspaceView(props: ComposeWorkspaceViewProps) {
     (!automaticCreateNewRepository || automaticEnvironmentTemplate.trim().length > 0);
   const manualFormValid =
     (localAdministration || Boolean(workspaceControllerId)) &&
+    !descriptionTooLong &&
     workspaceName.trim().length > 0 &&
     workspaceDirectory.trim().length > 0 &&
     workspaceExecutionHost !== null &&
@@ -226,6 +236,16 @@ export function ComposeWorkspaceView(props: ComposeWorkspaceViewProps) {
             onChange={(event) => setWorkspaceName(event.target.value)}
             placeholder="Main repository"
             required
+          />
+          <TextAreaField
+            id="workspace-description"
+            label="Description (optional)"
+            rows={2}
+            value={workspaceDescription}
+            maxLength={WORKSPACE_DESCRIPTION_MAX_LENGTH}
+            error={descriptionTooLong ? WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE : undefined}
+            onChange={(event) => setWorkspaceDescription(event.target.value)}
+            placeholder="Short summary of what this workspace is for"
           />
 
           {workspaceCreateMode === "manual" ? (

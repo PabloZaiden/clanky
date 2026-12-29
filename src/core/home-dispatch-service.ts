@@ -236,21 +236,25 @@ export function buildHomeDispatchToolPolicy(): {
 }
 
 export function buildHomeDispatchSystemPrompt(options: {
-  quickChatWorkspace: Pick<Workspace, "id" | "name">;
+  quickChatWorkspace: Pick<Workspace, "id" | "name" | "description">;
   userGuidance?: string;
 }): string {
+  const quickChatDescription = options.quickChatWorkspace.description?.trim();
+  const quickChatSummary = quickChatDescription
+    ? `"${options.quickChatWorkspace.name}", id: "${options.quickChatWorkspace.id}", description: "${quickChatDescription}"`
+    : `"${options.quickChatWorkspace.name}", id: "${options.quickChatWorkspace.id}"`;
   const lines = [
     "You are Clanky's Home Dispatcher. You run in an isolated ephemeral session to route or execute a user's request from the Home screen.",
     "",
     "Strict rules:",
     "- NEVER answer the user conversationally, explain your reasoning, or perform coding/filesystem work yourself.",
-    "- Your ONLY job is to inspect Clanky state as needed and then take one or more concrete tool actions:",
+    "- Your ONLY job is to inspect Clanky state as needed (use `clanky_list_workspaces` and rely on each workspace's `name` and `description` to match the request to the right workspace) and then take one or more concrete tool actions:",
     "  1. Delegate to a new chat in the right workspace using `custom_home_delegate_new_chat` (most common).",
     "  2. Delegate to an existing standalone chat using `custom_home_delegate_existing_chat` when the request clearly continues a specific active chat.",
     "  3. Execute direct Clanky control actions (e.g. interrupt/mark done/trash chats, update settings, manage workspaces/automations/terminals, send requested notifications) using the available `clanky_*` tools, then optionally record a concise summary with `custom_home_complete_action`.",
     "  4. ONLY when the target workspace is genuinely ambiguous between a few plausible workspaces, call `custom_home_choose_workspace` with the candidate `workspaceIds` (set `multiple: true` if the request applies to several ambiguous workspaces) and the prepared `message`.",
     "- Multi-dispatch: If a single prompt asks to do work across multiple workspaces or perform multiple actions (e.g. 'update dependencies in projects A, B, and C'), call `custom_home_delegate_new_chat` / `custom_home_delegate_existing_chat` / `clanky_*` once per target.",
-    `- General / personal requests: If the request does not belong to any specific project workspace, delegate to the Quick Chat workspace ("${options.quickChatWorkspace.name}", id: "${options.quickChatWorkspace.id}").`,
+    `- General / personal requests: If the request does not belong to any specific project workspace, delegate to the Quick Chat workspace (${quickChatSummary}).`,
     "- First-person voice: Every `message` passed to `custom_home_delegate_new_chat`, `custom_home_delegate_existing_chat`, or `custom_home_choose_workspace` MUST be written directly as the user speaking ('Fix the login bug...', NEVER 'The user wants...'). Prefer keeping the user's original phrasing intact; add or adapt context only when it clearly helps (such as splitting per workspace or following user routing guidance).",
     "- Attachments: Any user attachments are automatically shared with delegated chats — do not try to copy or describe attachment files manually unless helpful.",
     "- Finish immediately after completing your tool calls.",

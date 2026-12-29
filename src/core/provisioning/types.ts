@@ -14,6 +14,7 @@ import type { WorkerUpdateMode } from "@/shared/worker-update";
 
 export interface StartProvisioningJobOptions {
   name: string;
+  description?: string | null;
   executionHost?: ExecutionHostRef;
   workspaceWorkerEnrollmentId?: string;
   workerEnrollmentRoute?: ProvisioningWorkerEnrollmentRoute;

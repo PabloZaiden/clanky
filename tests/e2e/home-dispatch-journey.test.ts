@@ -76,22 +76,58 @@ test("Home auto-routing delegates, disambiguates, runs direct actions, and falls
     // Quick Chat workspace intentionally has allowClankyContext: false to prove authoritative general access.
     const { workspace: quickWorkspace, connected: quickModel } = await createLocalWorkspace(application, {
       name: "Quick Personal",
+      description: "General personal notes and quick questions",
       adapter: "copilot",
       provider: "copilot",
       allowClankyContext: false,
     });
     const { workspace: alphaWorkspace } = await createLocalWorkspace(application, {
       name: "Project Alpha",
+      description: "Billing API, invoices, and customer subscription webhooks",
       adapter: "copilot",
       provider: "copilot",
       allowClankyContext: false,
     });
     const { workspace: betaWorkspace } = await createLocalWorkspace(application, {
       name: "Project Beta",
+      description: "Deployment scripts and production infrastructure",
       adapter: "copilot",
       provider: "copilot",
       allowClankyContext: false,
     });
+
+    // Verify workspace description CRUD, validation, clearing, and presentation endpoint.
+    const initialWorkspaces = (await application.json<Array<{ id: string; description?: string }>>("/api/workspaces")).data;
+    expect(initialWorkspaces.find((entry) => entry.id === alphaWorkspace.id)?.description)
+      .toBe("Billing API, invoices, and customer subscription webhooks");
+
+    const tooLong = await application.request(`/api/workspaces/${encodeURIComponent(alphaWorkspace.id)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ description: "x".repeat(1_001) }),
+    });
+    expect(tooLong.status).toBe(400);
+
+    const cleared = (await application.json<{ id: string; description?: string }>(
+      `/api/workspaces/${encodeURIComponent(alphaWorkspace.id)}`,
+      { method: "PUT", body: JSON.stringify({ description: "   " }) },
+    )).data;
+    expect(cleared.description).toBeUndefined();
+
+    const presented = (await application.json<{ id: string; name: string; description?: string }>(
+      `/api/workspaces/${encodeURIComponent(alphaWorkspace.id)}/presentation`,
+      { method: "PUT", body: JSON.stringify({ description: "Billing API, invoices, and customer subscription webhooks" }) },
+    )).data;
+    expect(presented).toMatchObject({
+      id: alphaWorkspace.id,
+      name: "Project Alpha",
+      description: "Billing API, invoices, and customer subscription webhooks",
+    });
+
+    const refreshedAlpha = (await application.json<{ id: string; description?: string }>(
+      `/api/workspaces/${encodeURIComponent(alphaWorkspace.id)}`,
+    )).data;
+    expect(refreshedAlpha.description).toBe("Billing API, invoices, and customer subscription webhooks");
 
     // Without Quick Chat configured, auto-routing rejects cleanly.
     const unconfigured = await application.request("/api/home-dispatches", {

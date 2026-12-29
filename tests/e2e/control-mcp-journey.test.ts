@@ -28,11 +28,21 @@ test("an MCP client reads its project and a user approves a requested change", a
     const host = (await human<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
       .find((entry) => entry.ref["kind"] === "local");
     if (!host) throw new Error("Local execution host unavailable");
-    const workspace = await human<{ id: string }>("/api/workspaces", "POST", {
-      name: "MCP project", directory: application.runDirectory, executionHost: host.ref,
+    const longDescription = `Facturación y webhooks de suscripción para clientes — ${"scope ".repeat(95)}end`;
+    expect(Buffer.byteLength(longDescription, "utf8")).toBeGreaterThan(512);
+    const workspace = await human<{ id: string; description?: string }>("/api/workspaces", "POST", {
+      name: "MCP project", description: `  ${longDescription}  `,
+      directory: application.runDirectory, executionHost: host.ref,
       workspaceType: "directory", allowWorktrees: false, allowClankyContext: false,
       serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
     }, 201);
+    expect(workspace.description).toBe(longDescription);
+    const listedWorkspaces = await human<Array<{ id: string; description?: string }>>("/api/workspaces");
+    expect(listedWorkspaces.find((entry) => entry.id === workspace.id)?.description).toBe(longDescription);
+    const consentOptions = await human<{ workspaces: Array<{ id: string; name: string; description?: string }> }>(
+      "/api/control/consent-options",
+    );
+    expect(consentOptions.workspaces.find((entry) => entry.id === workspace.id)?.description).toBe(longDescription);
     const model = (await human<Array<{ connected: boolean; providerID: string; modelID: string }>>(
       `/api/models?workspaceId=${workspace.id}`,
     )).find((entry) => entry.connected && entry.providerID === "copilot");
@@ -62,6 +72,62 @@ test("an MCP client reads its project and a user approves a requested change", a
     expect(toolNames).not.toContain("clanky_exec_server");
     const page = await call<{ items: Array<{ id: string }> }>("clanky_list_chats", {});
     expect(page.items.map((entry) => entry.id)).toContain(chat.config.id);
+    const mcpWorkspaces = await call<{ items: Array<{ id: string; name?: string; description?: string }> }>(
+      "clanky_list_workspaces",
+      {},
+    );
+    expect(mcpWorkspaces.items.find((entry) => entry.id === workspace.id)).toMatchObject({
+      id: workspace.id,
+      name: "MCP project",
+      description: longDescription,
+    });
+    const generalCredential = await human<{ token: string }>("/api/control/credentials", "POST", {
+      name: "General integration", grant: { level: "general" },
+    }, 201);
+    const generalClient = new Client({ name: "General MCP check", version: "1.0.0" });
+    try {
+      await generalClient.connect(new StreamableHTTPClientTransport(new URL("/mcp", application.baseUrl), {
+        requestInit: { headers: { authorization: `Bearer ${generalCredential.token}` } },
+        fetch: (input, options) => fetch(input, { ...options, signal: operationSignal(options?.signal) }),
+      }), { timeout: OPERATION_TIMEOUT_MS });
+      const createdResult = await generalClient.callTool({
+        name: "clanky_create_workspace",
+        arguments: {
+          name: "MCP created workspace",
+          description: "Analytics pipelines and warehouse models",
+          host: "local",
+          directory: application.runDirectory,
+          workspaceType: "directory",
+          agent: { adapter: "copilot", provider: "copilot" },
+        },
+      }, undefined, { timeout: OPERATION_TIMEOUT_MS });
+      expect(createdResult.isError).not.toBe(true);
+      const createdText = (createdResult.content as Array<{ type: string; text?: string }>)
+        .find((entry) => entry.type === "text")?.text;
+      const createdWorkspace = JSON.parse(createdText ?? "{}") as {
+        ok: boolean;
+        data?: { id?: string; description?: string };
+      };
+      expect(createdWorkspace).toMatchObject({
+        ok: true,
+        data: { description: "Analytics pipelines and warehouse models" },
+      });
+      const allMcpWorkspacesResult = await generalClient.callTool({
+        name: "clanky_list_workspaces",
+        arguments: {},
+      }, undefined, { timeout: OPERATION_TIMEOUT_MS });
+      expect(allMcpWorkspacesResult.isError).not.toBe(true);
+      const allMcpWorkspacesText = (allMcpWorkspacesResult.content as Array<{ type: string; text?: string }>)
+        .find((entry) => entry.type === "text")?.text;
+      const allMcpWorkspaces = JSON.parse(allMcpWorkspacesText ?? "{}") as {
+        items: Array<{ id: string; description?: string }>;
+      };
+      expect(allMcpWorkspaces.items.find((entry) => entry.id === workspace.id)?.description).toBe(longDescription);
+      expect(allMcpWorkspaces.items.find((entry) => entry.id === createdWorkspace.data?.id)?.description)
+        .toBe("Analytics pipelines and warehouse models");
+    } finally {
+      await generalClient.close().catch(() => {});
+    }
     const workspaceExec = await call<{
       ok: boolean;
       data: { workspaceId: string; success: boolean; stdout: string; exitCode: number };

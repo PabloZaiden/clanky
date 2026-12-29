@@ -169,14 +169,14 @@ export const crudRoutes = defineRoutes({
     auth: "user",
     sameOrigin: "mutations",
     delegation: workspacePresentationOperation(),
-    description: "Rename, archive, or unarchive a workspace without changing its execution or access settings.",
+    description: "Rename, describe, archive, or unarchive a workspace without changing its execution or access settings.",
     requestSchema: UpdateWorkspacePresentationRequestSchema,
     operations: { PUT: { automation: { policy: "write" } } },
     async PUT(req: Request, ctx) {
       const result = await parseAndValidate(UpdateWorkspacePresentationRequestSchema, req);
       if (!result.success) return result.response;
-      return await updateWorkspace(ctx, result.data, ({ id, name, archived }) => ({
-        id, name, archived: archived === true,
+      return await updateWorkspace(ctx, result.data, ({ id, name, description, archived }) => ({
+        id, name, ...(description !== undefined ? { description } : {}), archived: archived === true,
       }));
     },
   },

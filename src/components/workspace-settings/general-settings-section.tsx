@@ -1,5 +1,9 @@
-import { CheckboxField, FormSection, Input, SettingsFieldRow } from "@pablozaiden/webapp/web";
+import { CheckboxField, FormSection, Input, SettingsFieldRow, TextAreaField } from "@pablozaiden/webapp/web";
 import type { Workspace } from "@/shared";
+import {
+  WORKSPACE_DESCRIPTION_MAX_LENGTH,
+  WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE,
+} from "@/shared/workspace";
 import { WorkspaceIconSection } from "./workspace-icon-section";
 import type { WorkspaceSettingsDraft } from "./use-workspace-settings-draft";
 import type { WorkspaceIconChange } from "./workspace-icon-actions";
@@ -15,12 +19,26 @@ export function GeneralSettingsSection({ workspace, draft, onChange, icon, iconC
   onIconLoadingChange: (loading: boolean) => void;
   formId: string;
 }) {
+  const descriptionTooLong = draft.description.trim().length > WORKSPACE_DESCRIPTION_MAX_LENGTH;
   return (<>
     <FormSection title="General">
       <SettingsFieldRow settingId="ws-name" title="Name" labelFor={`${formId}-workspace-name`} content={
         <Input id={`${formId}-workspace-name`} fieldWidth="normal" required value={draft.name}
           onChange={(event) => onChange({ name: event.currentTarget.value })} />
       } />
+      <SettingsFieldRow settingId="ws-description" title="Description" labelFor={`${formId}-workspace-description`}
+        contentPlacement="below" content={
+          <TextAreaField
+            id={`${formId}-workspace-description`}
+            label=""
+            aria-label="Workspace description"
+            rows={3}
+            value={draft.description}
+            maxLength={WORKSPACE_DESCRIPTION_MAX_LENGTH}
+            error={descriptionTooLong ? WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE : undefined}
+            onChange={(event) => onChange({ description: event.currentTarget.value })}
+          />
+        } />
       {onIconChange ? <WorkspaceIconSection workspace={workspace} icon={icon}
         change={iconChange} onChange={onIconChange} onLoadingChange={onIconLoadingChange} /> : null}
       <SettingsFieldRow settingId="ws-archived" title="Archived" labelFor={`${formId}-archived`}

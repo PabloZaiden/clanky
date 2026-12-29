@@ -46,7 +46,7 @@ export const ResourcePageSchema = z.object({
 });
 
 export const CompactItemSchema = z.object({
-  id: z.string().optional(), name: z.string().optional(), status: z.string().optional(),
+  id: z.string().optional(), name: z.string().optional(), description: z.string().optional(), status: z.string().optional(),
   code: z.literal("read_item_requires_details").optional(),
   details: z.object({ section: z.string(), item: z.string() }).optional(),
 });

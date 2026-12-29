@@ -109,6 +109,7 @@ export class ProvisioningManager {
         config: {
           id: jobId,
           name: options.name.trim(),
+          description: normalizeOptionalValue(options.description ?? undefined),
           executionHostBinding,
           ...(existingWorkerEnrollmentId
             ? { workerEnrollmentId: existingWorkerEnrollmentId }

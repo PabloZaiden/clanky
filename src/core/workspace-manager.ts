@@ -27,7 +27,7 @@ import {
   type Workspace,
   type WorkspaceType,
 } from "@/shared";
-import { DEFAULT_WORKSPACE_TYPE } from "@/shared/workspace";
+import { DEFAULT_WORKSPACE_TYPE, normalizeWorkspaceDescription } from "@/shared/workspace";
 import { backendManager } from "./backend-manager";
 import { assertHarnessHostPolicy } from "./backend/harness-host-policy";
 import { DomainError } from "../domain/domain-error";
@@ -71,6 +71,7 @@ function withEffectiveWorkspaceAccess(workspace: Workspace): Workspace {
 
 export interface CreateWorkspaceInput {
   name: string;
+  description?: string | null;
   directory: string;
   workspaceType?: WorkspaceType;
   serverSettings?: ServerSettings;
@@ -94,6 +95,7 @@ export interface CreateWorkspaceInput {
 export type UpdateWorkspaceInput = Partial<
   Pick<Workspace, "name" | "directory" | "scratchpad" | "agentInstructions" | "includeUserInstructions" | "serverSettings" | "executionTargetRevision" | "executionHostBinding" | "isPrivate" | "archived" | "allowClankyContext" | "devcontainerSubpath" | "repositoryBases">
 > & {
+  description?: string | null;
   executionHost?: ExecutionHostRef;
   allowExecutionTargetChangeWithTerminals?: boolean;
   allowWorktrees?: boolean;
@@ -105,6 +107,7 @@ export type WorkspaceDirectoryValidation = Awaited<
 
 interface NormalizedCreateWorkspaceInput {
   name: string;
+  description?: string;
   directory: string;
   workspaceType: WorkspaceType;
   serverSettings: ServerSettings;
@@ -128,6 +131,7 @@ interface NormalizedCreateWorkspaceInput {
 function normalizeCreateInput(input: CreateWorkspaceInput): NormalizedCreateWorkspaceInput {
   return {
     name: input.name.trim(),
+    description: normalizeWorkspaceDescription(input.description),
     directory: input.directory.trim(),
     workspaceType: input.workspaceType ?? DEFAULT_WORKSPACE_TYPE,
     serverSettings: input.serverSettings ?? getDefaultServerSettings(),
@@ -269,6 +273,7 @@ function createWorkspaceRecordFromInput(
   return {
     id: workspaceId,
     name: input.name,
+    ...(input.description !== undefined ? { description: input.description } : {}),
     directory: input.directory,
     scratchpad: "",
     agentInstructions: input.agentInstructions,
@@ -556,6 +561,10 @@ export class WorkspaceManager {
       ?? (current.allowWorktrees !== false);
 
     const nameChanged = updates.name !== undefined && updates.name !== current.name;
+    const nextDescription = updates.description === undefined
+      ? undefined
+      : normalizeWorkspaceDescription(updates.description);
+    const descriptionChanged = updates.description !== undefined && nextDescription !== current.description;
     const directoryChanged = updates.directory !== undefined && updates.directory !== current.directory;
     const serverSettingsChanged = updates.serverSettings !== undefined
       && !areServerSettingsEqual(current.serverSettings, updates.serverSettings);
@@ -624,13 +633,16 @@ export class WorkspaceManager {
         throw new DomainError("repository_group_unavailable", "Per-repository bases require a multirepository workspace.");
       }
 
-      if (!nameChanged && !directoryChanged && !scratchpadChanged && !agentInstructionsChanged && !includeUserInstructionsChanged && !serverSettingsChanged && !executionTargetChanged && !privateChanged && !archivedChanged && !allowClankyContextChanged && !allowWorktreesChanged && !devcontainerSubpathChanged && !repositoryBasesChanged) {
+      if (!nameChanged && !descriptionChanged && !directoryChanged && !scratchpadChanged && !agentInstructionsChanged && !includeUserInstructionsChanged && !serverSettingsChanged && !executionTargetChanged && !privateChanged && !archivedChanged && !allowClankyContextChanged && !allowWorktreesChanged && !devcontainerSubpathChanged && !repositoryBasesChanged) {
         return current;
       }
 
       const normalizedUpdates: UpdateWorkspaceInput = {};
       if (nameChanged) {
         normalizedUpdates.name = updates.name;
+      }
+      if (descriptionChanged) {
+        normalizedUpdates.description = nextDescription ?? null;
       }
       if (directoryChanged) {
         normalizedUpdates.directory = updates.directory;

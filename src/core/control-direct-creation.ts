@@ -271,6 +271,7 @@ export async function directCreateWorkspace(context: ControlToolContext, input: 
   const body = CreateWorkspaceRequestSchema.parse({
     name: input.name, directory: input.directory, executionHost: host.ref,
     serverSettings: { agent: input.agent }, workspaceType: input.workspaceType,
+    ...(input.description !== null ? { description: input.description } : {}),
     ...(input.allowWorktrees !== null ? { allowWorktrees: input.allowWorktrees } : {}),
     ...(input.allowClankyContext !== null ? { allowClankyContext: input.allowClankyContext } : {}),
   });

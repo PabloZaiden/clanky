@@ -105,6 +105,9 @@ function pendingCount(value: unknown): number {
     || !["answered", "approved", "denied", "cancelled", "expired", "completed", "delivered", "rejected"].includes(String(item["status"]))).length : 0;
 }
 
+const SUMMARY_FIELD_MAX_BYTES = 512;
+const DESCRIPTION_FIELD_MAX_BYTES = 2048;
+
 export function compactResource(value: unknown): unknown {
   if (!isReadRecord(value)) return value;
   const config = isReadRecord(value["config"]) ? value["config"]
@@ -113,7 +116,13 @@ export function compactResource(value: unknown): unknown {
   const summary: Record<string, unknown> = {};
   for (const field of SUMMARY_FIELDS) {
     const entry = state[field] ?? config[field];
-    if (entry !== undefined && readBytes(entry) <= 512) summary[field] = entry;
+    if (entry === undefined) continue;
+    const limit = field === "description" ? DESCRIPTION_FIELD_MAX_BYTES : SUMMARY_FIELD_MAX_BYTES;
+    if (readBytes(entry) <= limit) {
+      summary[field] = entry;
+    } else if (field === "description" && typeof entry === "string") {
+      summary[field] = fitReadText(entry, (part) => readBytes(part) <= limit);
+    }
   }
   const harness = isReadRecord(state["harness"]) ? state["harness"] : undefined;
   if (harness?.["integrity"] === "invalid") {
@@ -152,7 +161,7 @@ export function resourceKey(value: unknown): string {
 export function fitCompactMetadata(value: Record<string, unknown>, maxBytes: number): Record<string, unknown> {
   if (readBytes(value) <= maxBytes) return value;
   const result: Record<string, unknown> = { details: value["details"], code: "read_item_requires_details" };
-  const priority = ["id", "status", "needsInput", "interventionReasons", "stateUnavailable", "pendingQuestions", "pendingPermissions", "pendingInputs", "name", "workspaceId"];
+  const priority = ["id", "status", "needsInput", "interventionReasons", "stateUnavailable", "pendingQuestions", "pendingPermissions", "pendingInputs", "name", "description", "workspaceId"];
   for (const key of [...priority, ...Object.keys(value).filter((key) => !priority.includes(key) && key !== "details")]) {
     if (value[key] !== undefined && readBytes({ ...result, [key]: value[key] }) <= maxBytes) result[key] = value[key];
   }
