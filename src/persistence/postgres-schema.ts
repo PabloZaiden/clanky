@@ -2,15 +2,16 @@ import type { SqlExecutor } from "./sql-connection";
 import { chatRetentionSchema } from "./chat-retention-schema";
 import { automationWorkflowSchema } from "./automations/schema";
 import { chatAgentProfileSchema } from "./chat-agent-bundles";
+import { homeDispatchesSchema, migrateHomeDispatchesPostgres } from "./home-dispatches";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 125;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 126;
 
 const attachmentSchemaV115 = (guard: "" | " IF NOT EXISTS") => ({
   blobs: `CREATE TABLE${guard} attachment_blobs (
     id TEXT COLLATE "C" PRIMARY KEY,
     user_id TEXT COLLATE "C" NOT NULL
       REFERENCES webapp_users(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
-    scope_kind TEXT COLLATE "C" NOT NULL CHECK (scope_kind IN ('chat', 'automation')),
+    scope_kind TEXT COLLATE "C" NOT NULL CHECK (scope_kind IN ('chat', 'automation', 'home_dispatch')),
     scope_id TEXT COLLATE "C" NOT NULL,
     filename TEXT COLLATE "C" NOT NULL,
     mime_type TEXT COLLATE "C" NOT NULL,
@@ -34,7 +35,7 @@ const attachmentSchemaV115 = (guard: "" | " IF NOT EXISTS") => ({
   refs: `CREATE TABLE${guard} attachment_blob_refs (
     blob_id TEXT COLLATE "C" NOT NULL
       REFERENCES attachment_blobs(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
-    owner_kind TEXT COLLATE "C" NOT NULL CHECK (owner_kind IN ('chat', 'automation_run')),
+    owner_kind TEXT COLLATE "C" NOT NULL CHECK (owner_kind IN ('chat', 'automation_run', 'home_dispatch')),
     owner_id TEXT COLLATE "C" NOT NULL,
     created_at TEXT COLLATE "C" NOT NULL,
     PRIMARY KEY (blob_id, owner_kind, owner_id)
@@ -963,6 +964,7 @@ const schema = [
   ...chatRetentionSchema("postgres"),
   ...automationWorkflowSchema("postgres"),
   ...chatAgentProfileSchema("postgres"),
+  ...homeDispatchesSchema("postgres"),
   `CREATE TABLE harness_usage (
     user_id TEXT COLLATE "C" NOT NULL REFERENCES webapp_users(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
     source_key TEXT COLLATE "C" NOT NULL,
@@ -1514,5 +1516,11 @@ export async function upgradeControllerPostgresFrom123(transaction: SqlExecutor)
 export async function upgradeControllerPostgresFrom124(transaction: SqlExecutor): Promise<void> {
   if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
   for (const statement of chatAgentProfileSchema("postgres")) await transaction.run(statement);
+  await recordPostgresUpgrade(transaction, 125);
+}
+
+export async function upgradeControllerPostgresFrom125(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  await migrateHomeDispatchesPostgres(transaction);
   await recordPostgresUpgrade(transaction, CONTROLLER_POSTGRES_SCHEMA_VERSION);
 }

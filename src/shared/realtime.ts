@@ -32,6 +32,7 @@ export const CLANKY_REALTIME_RESOURCES = {
   executionHosts: "execution-hosts",
   controlRequests: "control-requests",
   controlCredentials: "control-credentials",
+  homeDispatches: "home-dispatches",
   notificationSettings: "notification-settings",
   translationSettings: "translation-settings",
   agentInstructions: "agent-instructions",

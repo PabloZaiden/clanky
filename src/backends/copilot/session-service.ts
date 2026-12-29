@@ -184,7 +184,7 @@ export class CopilotSessionService {
   }
 
   private async sessionOptions(
-    directory: string, ownership: NonNullable<CreateSessionOptions["ownership"]>, customInstructions?: string, model?: string,
+    directory: string, ownership: NonNullable<CreateSessionOptions["ownership"]>, customInstructions?: string, model?: string, isolateInstructions = false,
   ) {
     const inventory = ownership.controlTools
       ? await this.getControlToolService().inventory({ chatId: ownership.controlChatId })
@@ -201,7 +201,7 @@ export class CopilotSessionService {
     const inheritBaseSkills = inventory?.skills?.inheritBase !== false;
     const sessionOptions = {
       workingDirectory: directory,
-      enableConfigDiscovery: !scoped?.policy.allow && inheritBaseSkills,
+      enableConfigDiscovery: !isolateInstructions && !scoped?.policy.allow && inheritBaseSkills,
       ...(stagedSkills && stagedSkills.directories.length > 0 ? { skills: { directories: stagedSkills.directories } } : {}),
       systemMessage: {
         mode: "append",
@@ -248,7 +248,7 @@ export class CopilotSessionService {
     if (options.directory !== this.runtime.directory) throw new HarnessError("harness_session_not_owned", "Native conversations must use their selected execution host directory.");
     const [choice, { sessionOptions, verify }] = await Promise.all([
       options.model ? this.catalog.requireModel(options.model) : Promise.resolve(undefined),
-      this.sessionOptions(options.directory, options.ownership, options.customInstructions, options.model),
+      this.sessionOptions(options.directory, options.ownership, options.customInstructions, options.model, options.isolateInstructions === true),
     ]);
     const session = await this.runtime.client.createSession({
       ...sessionOptions,
@@ -292,7 +292,7 @@ export class CopilotSessionService {
 
   private async resumeNative(binding: HarnessConversationBinding, options?: ResumeSessionOptions): Promise<AgentSession> {
     const [{ sessionOptions, verify }, metadata] = await Promise.all([
-      this.sessionOptions(binding.directory, binding, options?.customInstructions),
+      this.sessionOptions(binding.directory, binding, options?.customInstructions, undefined, options?.isolateInstructions === true),
       this.runtime.client.getSessionMetadata(binding.nativeId),
     ]);
     if (!metadata) {

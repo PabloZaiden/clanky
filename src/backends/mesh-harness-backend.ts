@@ -263,13 +263,14 @@ export class MeshHarnessBackend implements Backend {
     if (!options.ownership) throw new HarnessError("harness_session_not_owned", "Native Mesh sessions require Clanky ownership.");
     this.requireQuestionPolicy(options.ownership.questionPolicy);
     this.requireCustomInstructions(options.customInstructions);
-    const { customInstructions, ...rest } = options;
+    const { customInstructions, isolateInstructions, ...rest } = options;
     const session = Session.parse(await this.rpc({
       operation: "create",
       options: {
         ...rest,
         ownership: options.ownership,
         ...(customInstructions ? { customInstructions } : {}),
+        ...(isolateInstructions ? { isolateInstructions: true } : {}),
       },
     }));
     return await this.adopt(session);
@@ -281,6 +282,7 @@ export class MeshHarnessBackend implements Backend {
       operation: "resume",
       binding,
       ...(options?.customInstructions ? { customInstructions: options.customInstructions } : {}),
+      ...(options?.isolateInstructions ? { isolateInstructions: true } : {}),
     }));
     requireMatchingHarnessBinding(JSON.stringify(session.binding), binding);
     return await this.adopt(session);

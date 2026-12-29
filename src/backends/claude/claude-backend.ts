@@ -232,7 +232,7 @@ export class ClaudeBackend implements Backend {
         ...options.ownership, adapter: "claude", nativeId: crypto.randomUUID(), directory: options.directory,
       };
       await this.saveBinding(binding);
-      try { return await this.attach(binding, options.model, false, options.title, options.customInstructions); } catch (error) {
+      try { return await this.attach(binding, options.model, false, options.title, options.customInstructions, options.isolateInstructions); } catch (error) {
         await unlink(this.bindingPath(binding.nativeId));
         throw error;
       }
@@ -264,7 +264,7 @@ export class ClaudeBackend implements Backend {
         throw new HarnessError("harness_session_not_found", "The native Claude transcript is unavailable.");
       }
       await this.saveBinding(binding);
-      return await this.attach(binding, undefined, true, undefined, options?.customInstructions);
+      return await this.attach(binding, undefined, true, undefined, options?.customInstructions, options?.isolateInstructions);
     }).finally(() => this.resuming.delete(binding.nativeId));
     this.resuming.set(binding.nativeId, pending);
     return pending;
@@ -410,6 +410,7 @@ export class ClaudeBackend implements Backend {
     resume = false,
     title?: string,
     customInstructions?: string,
+    isolateInstructions = false,
   ): Promise<AgentSession> {
     const runtime = this.requireRuntime();
     const translator = new ClaudeEventTranslator(binding.nativeId);
@@ -483,6 +484,7 @@ export class ClaudeBackend implements Backend {
       return {};
     };
     const options: Options = {
+      ...(isolateInstructions ? { settingSources: [] } : {}),
       ...(stagedSkills && stagedSkills.plugins.length > 0
         ? { plugins: stagedSkills.plugins.map((path) => ({ type: "local", path })) }
         : {}),

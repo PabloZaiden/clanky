@@ -111,3 +111,11 @@ export interface WorkspaceSecretStateEvent {
 }
 
 export const workspaceSecretEventEmitter = new SimpleEventEmitter<WorkspaceSecretStateEvent>();
+
+export interface HomeDispatchEvent {
+  type: "home-dispatch.changed" | "home-dispatch.deleted";
+  dispatchId: string;
+  timestamp: string;
+}
+
+export const homeDispatchEventEmitter = new SimpleEventEmitter<HomeDispatchEvent>();

@@ -149,7 +149,7 @@ export class CodexSessionService {
     const developerInstructions = await this.instructions({
       ...options.ownership,
       htmlArtifacts: dynamicTools.some((tool) => tool.name === "clanky_html_render") ? 1 : undefined,
-    }, dynamicTools.some((tool) => tool.name === "clanky_list_operations"), options.customInstructions, controlInventory.skills?.inheritBase !== false);
+    }, dynamicTools.some((tool) => tool.name === "clanky_list_operations"), options.customInstructions, controlInventory.skills?.inheritBase !== false, options.isolateInstructions === true);
     const result = await this.dependencies.runtime.rpc.request("thread/start", {
       cwd: options.directory, model: options.model, ephemeral: false,
       approvalPolicy: "never", sandbox: "danger-full-access", allowProviderModelFallback: false,
@@ -217,6 +217,7 @@ export class CodexSessionService {
         controlInventory.tools.some((tool) => tool.name === "clanky_list_operations"),
         options?.customInstructions,
         controlInventory.skills?.inheritBase !== false,
+        options?.isolateInstructions === true,
       ),
     });
     if (result.thread.cwd !== binding.directory || result.thread.parentThreadId !== null) {
@@ -291,6 +292,7 @@ export class CodexSessionService {
     operationTools = false,
     customInstructions?: string,
     baseSkills = true,
+    isolateInstructions = false,
   ): Promise<string | undefined> {
     const guidance = [
       buildAgentInstructions({
@@ -313,6 +315,7 @@ export class CodexSessionService {
       ].join("\n\n") : undefined),
     ].filter(Boolean);
     if (!guidance.length) return undefined;
+    if (isolateInstructions) return guidance.join("\n\n");
     const { config } = await this.dependencies.runtime.rpc.request("config/read", {
       cwd: this.dependencies.runtime.directory, includeLayers: false,
     });

@@ -36,8 +36,17 @@ export async function executeControlTool(options: {
     switch (name) {
       case "clanky_html_render":
         return await executeHtmlTool(context, input);
-      case "clanky_send_notification":
-        return await agentNotificationService.send(input, actions.signal);
+      case "clanky_send_notification": {
+        const result = await agentNotificationService.send(input, actions.signal);
+        if (result && typeof result === "object" && "ok" in result && result.ok === true) {
+          const inputRecord = input && typeof input === "object" ? (input as Record<string, unknown>) : null;
+          const title = typeof inputRecord?.["title"] === "string"
+            ? inputRecord["title"]
+            : undefined;
+          actions.recordMutation({ kind: "notification", description: title });
+        }
+        return result;
+      }
       case "clanky_list_operations":
         controlToolSchemas.clanky_list_operations.parse(input);
         return service.list(actions.authority);

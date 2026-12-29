@@ -17,7 +17,10 @@ import { FILE_UPLOAD_CHUNK_SIZE_BYTES } from "@/shared/file-upload";
 import { DomainError } from "@/domain/domain-error";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { requireExecutionOwnerUserId } from "../context/user-context";
-import { requireResourcePersistenceUserId } from "../persistence/ownership";
+import {
+  requirePersistenceUserId,
+  requireResourcePersistenceUserId,
+} from "../persistence/ownership";
 import {
   appendAttachmentBlobChunk,
   cancelAttachmentBlobUpload,
@@ -107,12 +110,22 @@ async function readStreamBytes(
   return combined;
 }
 
+function resolveUploadScopeUserId(
+  scopeKind: AttachmentBlobScopeKind,
+  scopeId: string,
+): Promise<string> | string {
+  if (scopeKind === "home_dispatch") {
+    return requirePersistenceUserId();
+  }
+  return requireResourcePersistenceUserId(scopeKind, scopeId);
+}
+
 export class AttachmentUploadService {
   async createUpload(
     target: AttachmentUploadTarget,
     input: { filename: string; mimeType: string; size: number },
   ): Promise<CreateAttachmentUploadResult> {
-    const userId = await requireResourcePersistenceUserId(target.scopeKind, target.scopeId);
+    const userId = await resolveUploadScopeUserId(target.scopeKind, target.scopeId);
     const filename = input.filename.trim();
     const mimeType = getCanonicalMessageAttachmentMimeType({
       filename,
@@ -159,7 +172,7 @@ export class AttachmentUploadService {
     stream: ReadableStream<Uint8Array>,
     options: { signal?: AbortSignal } = {},
   ): Promise<{ bytesWritten: number; nextOffset: number }> {
-    const userId = await requireResourcePersistenceUserId(target.scopeKind, target.scopeId);
+    const userId = await resolveUploadScopeUserId(target.scopeKind, target.scopeId);
     const data = await readStreamBytes(stream, ATTACHMENT_UPLOAD_MAX_CHUNK_BYTES, options.signal);
     return appendAttachmentBlobChunk({
       blobId: uploadId,
@@ -176,7 +189,7 @@ export class AttachmentUploadService {
     target: AttachmentUploadTarget,
     uploadId: string,
   ): Promise<CompletedAttachmentUploadResult> {
-    const userId = await requireResourcePersistenceUserId(target.scopeKind, target.scopeId);
+    const userId = await resolveUploadScopeUserId(target.scopeKind, target.scopeId);
     const blob = await completeAttachmentBlobUpload({
       blobId: uploadId,
       userId,
@@ -193,7 +206,7 @@ export class AttachmentUploadService {
   }
 
   async cancelUpload(target: AttachmentUploadTarget, uploadId: string): Promise<boolean> {
-    const userId = await requireResourcePersistenceUserId(target.scopeKind, target.scopeId);
+    const userId = await resolveUploadScopeUserId(target.scopeKind, target.scopeId);
     return cancelAttachmentBlobUpload({
       blobId: uploadId,
       userId,
@@ -249,7 +262,7 @@ export class AttachmentUploadService {
       return { attachments: [...input.attachments], newlyClaimedBlobIds: [] };
     }
 
-    const userId = await requireResourcePersistenceUserId(input.scopeKind, input.scopeId);
+    const userId = await resolveUploadScopeUserId(input.scopeKind, input.scopeId);
     const { claimed, newlyClaimedIds } = await claimStagedAttachmentBlobs({
       userId,
       scopeKind: input.scopeKind,
@@ -299,10 +312,12 @@ export class AttachmentUploadService {
     blobIds: readonly string[],
   ): Promise<void> {
     if (blobIds.length === 0) return;
-    const userId = await requireResourcePersistenceUserId(
-      ownerKind === "chat" ? "chat" : "automation-run",
-      ownerId,
-    );
+    const userId = ownerKind === "home_dispatch"
+      ? requirePersistenceUserId()
+      : await requireResourcePersistenceUserId(
+          ownerKind === "chat" ? "chat" : "automation-run",
+          ownerId,
+        );
     await revertClaimedAttachmentBlobs({
       userId,
       ownerKind,
@@ -357,7 +372,7 @@ export class AttachmentUploadService {
     target: AttachmentUploadTarget,
     blobId: string,
   ): Promise<BlobMessageAttachment | null> {
-    const userId = await requireResourcePersistenceUserId(target.scopeKind, target.scopeId);
+    const userId = await resolveUploadScopeUserId(target.scopeKind, target.scopeId);
     const blob = await getAttachmentBlobForUser(blobId, userId);
     if (!blob || blob.state === "uploading" || blob.bytesWritten !== blob.size) {
       return null;

@@ -47,7 +47,10 @@ import { loadAutomationRunSummaryByChatId } from "../persistence/automations";
 import { isClankyControlChat, hasScopedAgentControl } from "@/shared/clanky-control";
 import { composeCustomAgentInstructions } from "@/shared/agent-instructions";
 import { loadChatAgentBundle } from "@/persistence/chat-agent-bundles";
-import { createDirectHostAgentControlConnection } from "./automation-agent-tools";
+import {
+  createDirectHostAgentControlConnection,
+  getHomeDispatchInstructions,
+} from "./automation-agent-tools";
 import { preferencesManager } from "./preferences-manager";
 import type {
   ChatSessionPort,
@@ -236,8 +239,8 @@ export class ChatSessionService implements ChatSessionPort {
 
   prewarmChatBackend(chat: Chat, workingDirectory?: ChatDirectoryResolution): void {
     const chatId = chat.config.id;
-    // Automation control discovery must wait for the runner to bind the step and its result tool.
-    if (chat.config.scope === "automation") return;
+    // Automation and Home dispatch control discovery must wait for their runner to bind custom tools.
+    if (chat.config.scope === "automation" || chat.config.scope === "home_dispatch") return;
     if (this.shuttingDown || this.activeBackgroundPrewarms >= MAX_CONCURRENT_PREWARMS) {
       return;
     }
@@ -503,7 +506,7 @@ export class ChatSessionService implements ChatSessionPort {
               return;
             }
             const chat = await this.state.getChatSummary(chatId);
-            if (!chat || chat.config.scope === "automation") {
+            if (!chat || chat.config.scope === "automation" || chat.config.scope === "home_dispatch") {
               this.untrackConnectedChat(chatId);
               return;
             }
@@ -571,7 +574,10 @@ export class ChatSessionService implements ChatSessionPort {
     workingDirectory?: ChatDirectoryResolution,
   ): Promise<Backend> {
     const chatId = chat.config.id;
-    const shouldTrack = !options.background && !options.releaseOnly && chat.config.scope !== "automation";
+    const shouldTrack = !options.background
+      && !options.releaseOnly
+      && chat.config.scope !== "automation"
+      && chat.config.scope !== "home_dispatch";
     const source = chat.config.source;
     if (source?.kind === "execution_host") {
       const directory = source.directory || chat.config.directory;
@@ -625,7 +631,7 @@ export class ChatSessionService implements ChatSessionPort {
     const backend = this.getChatBackend(stagedWorking.chat.config.id, workspaceId);
     const controlTools = !options.releaseOnly && isClankyControlChat(stagedWorking.chat, backend.harness.capabilities.adapter);
     const ownerUserId = requireExecutionOwnerUserId();
-    const runtimeMcp = options.releaseOnly
+    const runtimeMcp = options.releaseOnly || stagedWorking.chat.config.scope === "home_dispatch"
       ? { targets: [], stdioTargets: [] }
       : await workspaceMcpService.getRuntimeTargetsForWorkspace(workspaceId);
     const mcpTargets = runtimeMcp.targets;
@@ -869,7 +875,12 @@ export class ChatSessionService implements ChatSessionPort {
               backend,
               chat.state.session!,
               context,
-              customInstructions ? { customInstructions } : undefined,
+              customInstructions || chat.config.scope === "home_dispatch"
+                ? {
+                    ...(customInstructions ? { customInstructions } : {}),
+                    ...(chat.config.scope === "home_dispatch" ? { isolateInstructions: true } : {}),
+                  }
+                : undefined,
             )),
           options?.signal,
         );
@@ -948,6 +959,7 @@ export class ChatSessionService implements ChatSessionPort {
       model: stagedWorking.chat.config.model.modelID,
       providerID: stagedWorking.chat.config.model.providerID,
       ...(customInstructions ? { customInstructions } : {}),
+      ...(stagedWorking.chat.config.scope === "home_dispatch" ? { isolateInstructions: true } : {}),
     }, context));
     let session: Awaited<typeof sessionPromise>;
     try {
@@ -1057,7 +1069,12 @@ export class ChatSessionService implements ChatSessionPort {
         backend,
         savedSession,
         context,
-        customInstructions ? { customInstructions } : undefined,
+        customInstructions || reconnectingChat.config.scope === "home_dispatch"
+          ? {
+              ...(customInstructions ? { customInstructions } : {}),
+              ...(reconnectingChat.config.scope === "home_dispatch" ? { isolateInstructions: true } : {}),
+            }
+          : undefined,
       ));
       if (!existing) {
         throw new HarnessError("harness_session_not_found", "The saved harness session is unavailable.");
@@ -1331,6 +1348,9 @@ export class ChatSessionService implements ChatSessionPort {
   }
 
   private async resolveCustomInstructions(chat: Chat): Promise<string | undefined> {
+    if (chat.config.scope === "home_dispatch") {
+      return getHomeDispatchInstructions(chat.config.id);
+    }
     const agentBundle = chat.config.agentProfile
       ? await loadChatAgentBundle(chat.config.id)
       : null;
@@ -1375,8 +1395,9 @@ export class ChatSessionService implements ChatSessionPort {
     if (controlTools && backend.harness.capabilities.clankyControlTools !== true) {
       throw new HarnessError("harness_unsupported_feature", "This execution host does not support Clanky control tools.");
     }
-    const unattended = chat.config.scope === "automation"
-      && (await managedContextIdentityResolver.forChatSnapshot(chat)).contextType === "automation_run";
+    const unattended = chat.config.scope === "home_dispatch"
+      || (chat.config.scope === "automation"
+        && (await managedContextIdentityResolver.forChatSnapshot(chat)).contextType === "automation_run");
     return {
       ownerId: requireExecutionOwnerUserId(),
       contextId: chat.config.id,
@@ -1489,7 +1510,7 @@ export class ChatSessionService implements ChatSessionPort {
   }
 
   private isChatStateReleasable(chat: Chat): boolean {
-    if (chat.config.scope === "automation") return false;
+    if (chat.config.scope === "automation" || chat.config.scope === "home_dispatch") return false;
     if (!RELEASABLE_IDLE_STATUSES.has(chat.state.status)) return false;
     if (chat.state.interruptRequested) return false;
     if (chat.state.queuedMessages?.length) return false;
