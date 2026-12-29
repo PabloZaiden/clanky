@@ -3,8 +3,9 @@ import { chatRetentionSchema } from "./chat-retention-schema";
 import { automationWorkflowSchema } from "./automations/schema";
 import { chatAgentProfileSchema } from "./chat-agent-bundles";
 import { homeDispatchesSchema, migrateHomeDispatchesPostgres } from "./home-dispatches";
+import { liveVoiceContextsSchema, migrateLiveVoiceContextsPostgres } from "./live-voice-contexts";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 127;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 128;
 
 const attachmentSchemaV115 = (guard: "" | " IF NOT EXISTS") => ({
   blobs: `CREATE TABLE${guard} attachment_blobs (
@@ -966,6 +967,7 @@ const schema = [
   ...automationWorkflowSchema("postgres"),
   ...chatAgentProfileSchema("postgres"),
   ...homeDispatchesSchema("postgres"),
+  ...liveVoiceContextsSchema("postgres"),
   `CREATE TABLE harness_usage (
     user_id TEXT COLLATE "C" NOT NULL REFERENCES webapp_users(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
     source_key TEXT COLLATE "C" NOT NULL,
@@ -1531,5 +1533,11 @@ export async function upgradeControllerPostgresFrom126(transaction: SqlExecutor)
   await transaction.run(
     'ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS description TEXT COLLATE "C"',
   );
+  await recordPostgresUpgrade(transaction, 127);
+}
+
+export async function upgradeControllerPostgresFrom127(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  await migrateLiveVoiceContextsPostgres(transaction);
   await recordPostgresUpgrade(transaction, CONTROLLER_POSTGRES_SCHEMA_VERSION);
 }

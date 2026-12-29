@@ -91,7 +91,7 @@ export class LiveVoiceConversation {
     }
   }
 
-  takeHistory(): LiveVoiceHistoryMessage[] {
+  peekHistory(): LiveVoiceHistoryMessage[] {
     const messages: LiveVoiceHistoryMessage[] = [];
     let previous: Fragment | undefined;
     for (const fragment of this.fragments) {
@@ -107,8 +107,13 @@ export class LiveVoiceConversation {
       }
       previous = fragment;
     }
-    this.dispose();
     return messages.slice(-MAX_MESSAGES);
+  }
+
+  takeHistory(): LiveVoiceHistoryMessage[] {
+    const messages = this.peekHistory();
+    this.dispose();
+    return messages;
   }
 
   dispose(): void {

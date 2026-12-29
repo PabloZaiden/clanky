@@ -13,10 +13,10 @@ import { SidebarPullRequestBadge } from "./sidebar-pull-requests";
 import { getSidebarQueuedMessageCount, SidebarQueuedMessagesBadge } from "./sidebar-queued-messages";
 import { useIsInsideSmoothList } from "./smooth-list";
 
-export type ActiveWorkSidebarItemType = "Chat" | "Live Voice" | "Terminal";
+export type ActiveWorkSidebarItemType = "Chat" | "Terminal";
 
-export function getChatSidebarItemType(chat: Chat): ActiveWorkSidebarItemType {
-  return chat.config.liveVoiceGlobal ? "Live Voice" : "Chat";
+export function getChatSidebarItemType(_chat: Chat): ActiveWorkSidebarItemType {
+  return "Chat";
 }
 
 const ACTIVE_WORK_CLOCK_INTERVAL_MS = 60_000;

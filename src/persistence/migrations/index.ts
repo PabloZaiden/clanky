@@ -16,6 +16,7 @@ import { chatRetentionSchema } from "../chat-retention-schema";
 import { automationWorkflowSchema } from "../automations/schema";
 import { chatAgentProfileSchema } from "../chat-agent-bundles";
 import { migrateHomeDispatchesSqlite } from "../home-dispatches";
+import { migrateLiveVoiceContextsSqlite } from "../live-voice-contexts";
 import { repairConsolidatedSchema } from "./consolidated-schema-repair";
 import { getMessageAttachmentKind } from "@/shared/message-attachments";
 import { isPersistedMessage } from "../transcripts/codec";
@@ -1253,6 +1254,13 @@ export const migrations: Migration[] = [
       if (!getTableColumns(db, "workspaces").includes("description")) {
         db.run("ALTER TABLE workspaces ADD COLUMN description TEXT");
       }
+    },
+  },
+  {
+    version: 129,
+    name: "add_live_voice_contexts",
+    up(db) {
+      migrateLiveVoiceContextsSqlite(db);
     },
   },
 ];

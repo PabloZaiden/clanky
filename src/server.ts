@@ -30,6 +30,7 @@ import { startChatPullRequestRefresh } from "./core/chat-pull-request-refresh";
 import { chatProviderRecovery } from "./core/chat-provider-recovery";
 import { remoteChatRecovery } from "./core/remote-chat-recovery";
 import { homeDispatchService } from "./core/home-dispatch-service";
+import { liveVoiceContextService } from "./core/live-voice-context-service";
 import { automationRunner } from "./core/automation-runner";
 import type {
   MacWorkerPermissionPreflightRequest,
@@ -226,6 +227,10 @@ async function reconcileStartupState(): Promise<void> {
     const orphanedDispatches = await homeDispatchService.reconcileStartupState();
     if (orphanedDispatches > 0) {
       log.info("Reconciled orphaned Home dispatches during startup", { count: orphanedDispatches });
+    }
+    const reconciledLiveVoice = await liveVoiceContextService.reconcileStartupState();
+    if (reconciledLiveVoice > 0) {
+      log.info("Reconciled expired or orphaned Live Voice contexts during startup", { count: reconciledLiveVoice });
     }
     await previewSessionManager.initialize();
   });

@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
-import type { LiveVoiceCallState, LiveVoiceMode } from "@/shared";
+import type { Chat, LiveVoiceCallState, LiveVoiceMode } from "@/shared";
 import type { ControlClientContext } from "@/shared/control-interactions";
 import { apiRequest } from "../lib/api-client";
 import {
@@ -126,6 +126,9 @@ function mediaStateKey(media: DesiredMediaState): string {
 interface BrowserCall {
   browser: LiveVoiceBrowser;
   controller: AbortController;
+  promoteController?: AbortController;
+  promoting?: boolean;
+  providerClosedDuringPromotion?: boolean;
   activityGeneration: number;
   desiredMedia: DesiredMediaState;
   acknowledgedMediaKey: string | null;
@@ -144,6 +147,7 @@ export interface UseLiveVoiceResult extends LiveVoiceUiState {
   callId: string | null;
   start: () => Promise<void>;
   startNewConversation: () => Promise<void>;
+  promoteToQuickChat: () => Promise<{ chatId: string; workspaceId: string; chat: Chat } | null>;
   end: () => Promise<void>;
   toggleMute: () => void;
   toggleCamera: () => Promise<void>;
@@ -189,7 +193,7 @@ export function useLiveVoice(options: {
     return context.current;
   }, []);
 
-  const endSession = useCallback(async (endOptions?: { playCue?: boolean }): Promise<void> => {
+  const endSession = useCallback(async (endOptions?: { playCue?: boolean; skipServerClose?: boolean }): Promise<void> => {
     if (endOptions?.playCue === false) {
       cancelLiveVoiceCues();
     }
@@ -212,7 +216,7 @@ export function useLiveVoice(options: {
         catch (error) {
           if (!(error instanceof Error && error.name === "AbortError")) failure ??= String(error);
         }
-        if (call.browser.callId) {
+        if (call.browser.callId && !endOptions?.skipServerClose) {
           const result = await apiRequest<LiveVoiceCallState>(
             `/api/voice/live/${encodeURIComponent(call.browser.callId)}/close`,
             { method: "POST", keepalive: true, signal: AbortSignal.timeout(15_000),
@@ -409,8 +413,21 @@ export function useLiveVoice(options: {
         cameraError: (message) => {
           if (active.current === call && !call.ending && mounted.current) toast.error(message);
         },
-        failure: (message) => { if (active.current) active.current.failed = message; void endRef.current(); },
-        closed: () => { void endRef.current(); },
+        failure: (message) => {
+          if (active.current === call && call.promoting) {
+            call.providerClosedDuringPromotion = true;
+            return;
+          }
+          if (active.current) active.current.failed = message;
+          void endRef.current();
+        },
+        closed: () => {
+          if (active.current === call && call.promoting) {
+            call.providerClosedDuringPromotion = true;
+            return;
+          }
+          void endRef.current();
+        },
       });
       call = {
         browser,
@@ -537,14 +554,62 @@ export function useLiveVoice(options: {
     await call.heartbeat?.();
   }, [getContext, syncMediaState]);
 
+  const promoteToQuickChat = useCallback(async (): Promise<{ chatId: string; workspaceId: string; chat: Chat } | null> => {
+    const call = active.current;
+    if (!call || call.starting || call.ending || call.promoting || !call.browser.callId) return null;
+    const targetCallId = call.browser.callId;
+    const promoteController = new AbortController();
+    call.promoting = true;
+    call.providerClosedDuringPromotion = false;
+    call.promoteController = promoteController;
+    clearTimeout(call.timer);
+    clearTimeout(call.mediaSyncRetryTimer);
+    call.mediaSyncRetryTimer = undefined;
+    try {
+      const promoted = await apiRequest<{ chatId: string; workspaceId: string; chat: Chat }>(
+        `/api/voice/live/${encodeURIComponent(targetCallId)}/promote`,
+        {
+          method: "POST",
+          signal: AbortSignal.any([promoteController.signal, AbortSignal.timeout(30_000)]),
+          body: JSON.stringify({ clientId: getClankyClientId() }),
+          headers: { "Content-Type": "application/json" },
+          action: "Continue Live conversation in chat",
+          fallbackMessage: "Could not continue this Live conversation in chat.",
+        },
+      );
+      call.promoting = false;
+      call.promoteController = undefined;
+      await endSession({ playCue: false, skipServerClose: true });
+      return promoted;
+    } catch (error) {
+      const providerClosed = Boolean(call.providerClosedDuringPromotion);
+      call.promoting = false;
+      call.promoteController = undefined;
+      call.providerClosedDuringPromotion = false;
+      if (mounted.current && !promoteController.signal.aborted) {
+        toast.error(String(error));
+      }
+      if (providerClosed) {
+        await endSession({ playCue: false });
+      } else if (!call.ending && !call.starting && active.current === call) {
+        call.timer = setTimeout(() => void call.heartbeat?.(), 10_000);
+      }
+      return null;
+    }
+  }, [endSession, toast]);
+
   useEffect(() => { void active.current?.heartbeat?.(); }, [routeJson]);
   useEffect(() => {
     mounted.current = true;
-    const pagehide = (): void => { void endRef.current({ playCue: false }); };
+    const pagehide = (): void => {
+      active.current?.promoteController?.abort();
+      void endRef.current({ playCue: false });
+    };
     window.addEventListener("pagehide", pagehide);
     return () => {
       mounted.current = false;
       window.removeEventListener("pagehide", pagehide);
+      active.current?.promoteController?.abort();
       void endRef.current({ playCue: false });
     };
   }, []);
@@ -756,6 +821,7 @@ export function useLiveVoice(options: {
     callId,
     start,
     startNewConversation,
+    promoteToQuickChat,
     end,
     toggleMute,
     toggleCamera,

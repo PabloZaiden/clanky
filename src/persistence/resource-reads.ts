@@ -35,7 +35,6 @@ export interface StoredWorkReadRow {
   chatId: string | null;
   sourceKind: string;
   executionHostId: string | null;
-  liveVoiceGlobal: number;
 }
 
 interface WorkReadSource {
@@ -66,9 +65,6 @@ async function sourceWhere(source: WorkReadSource, db: SqlExecutor): Promise<{ c
     } else {
       clauses.push("scope = 'workspace'");
     }
-  }
-  if (source.resource === "chat" && !source.id && source.options?.excludeLiveVoiceGlobal === "true") {
-    clauses.push("(is_live_voice_global = 0 OR status = 'failed')");
   }
   if (source.id) { clauses.push(`id = $${values.push(source.id)}`); }
   const workspaceId = getPersistenceWorkspaceId() ?? source.workspaceId ?? source.options?.workspaceId;
@@ -141,7 +137,6 @@ async function workQuery(source: WorkReadSource, db: SqlExecutor): Promise<{ sql
     ${extract(snapshot, "model", "variant")} AS variant,
     ${pendingQuestions} AS "pendingQuestions", ${pendingInputs} AS "pendingInputs",
     automation_id AS "automationId", chat_id AS "chatId", 'workspace' AS "sourceKind", NULL AS "executionHostId",
-    0 AS "liveVoiceGlobal",
     ${pendingPermissions} AS "pendingPermissions",
     CASE WHEN ${valid("config_snapshot")} AND ${type(snapshot)} = 'object' AND ${harnessAvailable}
       AND ${permissionsAvailable} THEN 1 ELSE 0 END AS "stateAvailable"
@@ -151,7 +146,6 @@ async function workQuery(source: WorkReadSource, db: SqlExecutor): Promise<{ sql
     NULL AS "automationId", NULL AS "chatId",
     source_kind AS "sourceKind",
     execution_host_id AS "executionHostId",
-    is_live_voice_global AS "liveVoiceGlobal",
     ${pendingQuestions} AS "pendingQuestions", ${pendingInputs} AS "pendingInputs",
     ${pendingPermissions} AS "pendingPermissions",
     CASE WHEN ${harnessAvailable}

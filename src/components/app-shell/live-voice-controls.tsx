@@ -440,15 +440,32 @@ export function buildVoiceLauncherActions(
   }];
 }
 
-export function LiveVoiceControls({ voice, expanded, onToggleExpanded }: {
+function ConversationPanelIcon({ size = "h-4 w-4" }: { size?: string }) {
+  return (
+    <OutlineIcon className={size}>
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+    </OutlineIcon>
+  );
+}
+
+export function LiveVoiceControls({
+  voice,
+  expanded,
+  onToggleExpanded,
+  conversationPanelOpen = false,
+  onToggleConversationPanel,
+}: {
   voice: UseLiveVoiceResult;
   expanded: boolean;
   onToggleExpanded: () => void;
+  conversationPanelOpen?: boolean;
+  onToggleConversationPanel?: () => void;
 }) {
   const status = voiceStatusLabel(voice);
   const stopLabel = voice.status === "connecting" ? "Cancel connecting Live voice"
     : voice.status === "closing" ? "Ending Live voice" : "Stop Live voice";
   const muteLabel = voice.muted ? "Unmute Live microphone" : "Mute Live microphone";
+  const conversationLabel = conversationPanelOpen ? "Hide Live conversation" : "Show Live conversation";
   const placementLabel = expanded ? "Minimize Live voice to sidebar" : "Expand Live voice";
   const title = voice.mode === "chat" && voice.chatName ? `Live · ${voice.chatName}` : "Live";
   const resumeTargets: string[] = [];
@@ -489,6 +506,12 @@ export function LiveVoiceControls({ voice, expanded, onToggleExpanded }: {
       {!expanded && resumeButton}
       <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
         {expanded && resumeButton}
+        {voice.mode === "global" && voice.chatId && voice.status !== "connecting" && onToggleConversationPanel ? <button type="button"
+          className={`${CONTROL_BUTTON_CLASS_NAME} ${conversationPanelOpen ? "clanky-live-camera-active" : ""}`}
+          title={conversationLabel} aria-label={conversationLabel} aria-pressed={conversationPanelOpen}
+          disabled={voice.restarting} onClick={onToggleConversationPanel}>
+          <span aria-hidden="true" className="inline-flex"><ConversationPanelIcon /></span>
+        </button> : null}
         {expanded && voice.mode === "global" && voice.status !== "connecting" ? <button type="button" className={CONTROL_BUTTON_CLASS_NAME}
           title="New Live conversation" aria-label="New Live conversation"
           disabled={voice.status !== "active" || voice.restarting} onClick={() => void voice.startNewConversation()}>

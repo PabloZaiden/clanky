@@ -35,13 +35,22 @@ const APPEND_ACK_TIMEOUT_MS = 5_000;
 const MAX_SIDEBAND_QUEUE_EVENTS = 24;
 const MAX_SIDEBAND_QUEUE_BYTES = 16_000;
 
-const VOICE_TURN_DIRECTIVE = [
+const VOICE_TURN_DIRECTIVE_BASE = [
   "[Live voice mode is active for this turn.]",
   "Reply concisely and conversationally so your answer works naturally when spoken aloud.",
   "If your reply includes code, commands, diffs, or tables for the screen, begin with 2-3 brief plain-language sentences summarizing the result or change before the detailed block.",
   "When the user refers to what they are currently looking at in Clanky (a chat, workspace, host, or screen), call clanky_get_ui_state to check the active client route when available; do not pass target \"current\" expecting the browser route, because \"current\" refers to this chat itself.",
   "Do not invoke blocking interactive question forms (such as ask_user, AskUserQuestion, question, or request_user_input) during live voice: ask clarifying questions directly in plain text.",
+];
+
+const VOICE_TURN_DIRECTIVE = [
+  ...VOICE_TURN_DIRECTIVE_BASE,
   "You may call clanky_list_secrets and clanky_request_secret to retrieve already-saved workspace secrets (which resolve automatically without prompting), but do not call clanky_request_secret for an unsaved secret that would open an interactive on-screen secret form; if a new secret or manual on-screen approval is needed, explain briefly and end the turn.",
+].join(" ");
+
+const EPHEMERAL_VOICE_TURN_DIRECTIVE = [
+  ...VOICE_TURN_DIRECTIVE_BASE,
+  "Workspace MCP servers and secrets are unavailable in this ephemeral session; if a request needs them or needs local file/shell access, delegate it to a standalone chat.",
 ].join(" ");
 
 const GROUP_CALL_VOICE_NOTE =
@@ -188,8 +197,9 @@ export function formatVoiceChatPrompt(
   spokenText: string,
   frameSource: boolean | "camera" | "screen" = false,
   groupCallActive = false,
+  ephemeral = false,
 ): string {
-  const parts = [VOICE_TURN_DIRECTIVE];
+  const parts = [ephemeral ? EPHEMERAL_VOICE_TURN_DIRECTIVE : VOICE_TURN_DIRECTIVE];
   if (groupCallActive) parts.push(GROUP_CALL_VOICE_NOTE);
   if (frameSource === "screen") {
     parts.push("A current frame from the user's shared screen is attached to this turn.");
@@ -429,6 +439,7 @@ export interface LiveVoiceChatBridgeOptions {
   callId: string;
   chatId: string;
   delegationMode?: LiveVoiceChatBridgeDelegationMode;
+  ephemeral?: boolean;
   initialStatus?: Chat["state"]["status"];
   initialMessages?: readonly PersistedMessage[];
   initialPaused?: boolean;
@@ -437,6 +448,7 @@ export interface LiveVoiceChatBridgeOptions {
   sendSideband: (event: Record<string, unknown>) => void;
   requestSnapshot?: () => Promise<LiveVoiceCapturedSnapshot | null>;
   onActivity: (processing: boolean, intention: string | null) => void;
+  onTurnActivity?: () => void;
   onChatNameChange: (name: string) => void;
   onChatDeleted: () => void;
 }
@@ -523,6 +535,15 @@ export class LiveVoiceChatBridge {
       }
       this.recordSeenMessageId(message.id);
     }
+  }
+
+  hasPendingWork(): boolean {
+    return this.chatActive
+      || this.pendingDelegation !== null
+      || this.sendingDelegation !== null
+      || this.pendingSettlement !== null
+      || this.delegationBusy
+      || this.inFlightOperations.size > 0;
   }
 
   getContinuitySnapshot(): {
@@ -748,9 +769,10 @@ export class LiveVoiceChatBridge {
     }
 
     try {
+      this.options.onTurnActivity?.();
       const snapshotSource: boolean | "camera" | "screen" = captured ? captured.source : false;
       const updated = await chatManager.sendMessage(this.options.chatId, {
-        message: formatVoiceChatPrompt(messageText, snapshotSource, this.groupCallActive),
+        message: formatVoiceChatPrompt(messageText, snapshotSource, this.groupCallActive, this.options.ephemeral),
         transcriptMessage,
         ...(attachments ? { attachments } : {}),
         clientId: this.options.clientId,
@@ -907,6 +929,7 @@ export class LiveVoiceChatBridge {
   }
 
   private handleChatEvent(event: ChatEvent): void {
+    this.options.onTurnActivity?.();
     switch (event.type) {
       case "chat.message":
         this.handleChatMessage(event.message);

@@ -278,7 +278,6 @@ export function useShellHeader({
           ...(nodeModel ?? { title: selectedChat?.config.name ?? "Chat" }),
           scopeSubtitle,
           scopeWorkspace: getChatScopeWorkspace(selectedChat, workspaces),
-          ...(selectedChat?.config.liveVoiceGlobal ? { typeBadge: "Live Voice" } : {}),
         };
       case "chat-transcript":
         return nodeModel

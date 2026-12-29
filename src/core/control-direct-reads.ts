@@ -188,7 +188,7 @@ export async function directOverview(
       query: {
         order: "activity", limit: pageOptions.limit,
         ...(workspaceId ? { workspaceId } : {}), ...(status ? { status } : {}),
-        ...(waiting ? { needsInput: "true" } : { excludeLiveVoiceGlobal: "true" }),
+        ...(waiting ? { needsInput: "true" } : {}),
         ...(continuation[kind] ? { cursor: continuation[kind]! } : {}),
       }, maxBytes: pageOptions.maxBytes,
     })), pageBudget);
