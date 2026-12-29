@@ -21,6 +21,8 @@ export function ChatTranscript({
   onLoadMoreTranscript,
   onLoadFullTranscript,
   loadingTranscript,
+  isResyncing = false,
+  resyncVersion = 0,
   onChatSnapshot,
   onQuestionAnswerFocusChange,
   transcriptionAvailable,
@@ -118,6 +120,8 @@ export function ChatTranscript({
         onLoadMoreTranscript={onLoadMoreTranscript}
         onLoadFullTranscript={onLoadFullTranscript}
         loadingTranscript={loadingTranscript}
+        isResyncing={isResyncing}
+        resyncVersion={resyncVersion}
         onReadAloud={readAloudAvailable ? onReadAloud : undefined}
         playingReadAloudKey={playingReadAloudKey}
         readAloudStatus={readAloudStatus}

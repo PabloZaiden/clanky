@@ -63,6 +63,10 @@ export interface ConversationViewerProps {
   onLoadMoreTranscript?: () => Promise<void>;
   onLoadFullTranscript?: () => Promise<void>;
   loadingTranscript?: boolean;
+  /** Whether an already loaded transcript is reconnecting or refreshing after resume. */
+  isResyncing?: boolean;
+  /** Monotonic counter incremented when a resync snapshot commits new transcript state. */
+  resyncVersion?: number;
   /** Start server-side summary playback for an assistant message. */
   onReadAloud?: (messageId: string) => void;
   /** Current message being played, if any. */

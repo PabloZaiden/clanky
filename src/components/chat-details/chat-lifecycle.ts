@@ -75,6 +75,8 @@ export function useChatLifecycle(chatId: string, performanceDiagnostics: boolean
     loadMoreTranscript,
     loadFullTranscript,
     loadToolDetails: loadToolCallDetails,
+    isResyncing,
+    resyncVersion,
   } = transcriptResource;
 
   const applyChatSnapshot = useCallback((nextChat: Chat): void => {
@@ -142,6 +144,8 @@ export function useChatLifecycle(chatId: string, performanceDiagnostics: boolean
     loadMoreTranscript,
     loadFullTranscript,
     loadToolCallDetails,
+    isResyncing,
+    resyncVersion,
     applyChatSnapshot,
     markChatStarting,
     handleContinueFromHistory,
