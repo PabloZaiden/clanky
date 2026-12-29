@@ -12,8 +12,8 @@ import type { SqlExecutor } from "./sql-connection";
 
 export const ATTACHMENT_BLOB_STORAGE_CHUNK_SIZE_BYTES = 2 * 1024 * 1024;
 
-export type AttachmentBlobScopeKind = "chat" | "automation";
-export type AttachmentBlobOwnerKind = "chat" | "automation_run";
+export type AttachmentBlobScopeKind = "chat" | "automation" | "home_dispatch";
+export type AttachmentBlobOwnerKind = "chat" | "automation_run" | "home_dispatch";
 export type AttachmentBlobState = "uploading" | "staged" | "attached";
 
 // A context-only automation has no catalog ID in storage until its first run.
@@ -655,6 +655,7 @@ export async function pruneOrphanedAttachmentBlobsInExecutor(
     DELETE FROM attachment_blob_refs
     WHERE (owner_kind = 'chat' AND NOT EXISTS (SELECT 1 FROM chats WHERE chats.id = attachment_blob_refs.owner_id))
        OR (owner_kind = 'automation_run' AND NOT EXISTS (SELECT 1 FROM automation_runs WHERE automation_runs.id = attachment_blob_refs.owner_id))
+       OR (owner_kind = 'home_dispatch' AND NOT EXISTS (SELECT 1 FROM home_dispatches WHERE home_dispatches.id = attachment_blob_refs.owner_id))
   `);
   await executor.run(`
     DELETE FROM attachment_blobs

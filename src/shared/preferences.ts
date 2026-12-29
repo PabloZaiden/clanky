@@ -39,14 +39,18 @@ export interface LastModelPreference {
   variant?: string;
 }
 
+export const HOME_ROUTING_GUIDANCE_MAX_LENGTH = 16_000;
+
 export interface QuickChatSettings {
   workspaceId: string;
   model: ModelConfig | null;
   useWorktree: boolean;
+  homeRoutingGuidance?: string;
 }
 
 export const DEFAULT_QUICK_CHAT_SETTINGS: QuickChatSettings = {
   workspaceId: "",
   model: null,
   useWorktree: false,
+  homeRoutingGuidance: "",
 };

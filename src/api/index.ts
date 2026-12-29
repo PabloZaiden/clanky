@@ -34,6 +34,7 @@ import { withResourceReads } from "./resource-reads";
 import { collaborationRoutes, workspaceClientInternalRoutes } from "./collaboration";
 import { withUnifiedWorkspaceResources } from "./workspace-federation";
 import { controlRoutes } from "./control";
+import { homeDispatchesRoutes } from "./home-dispatches";
 
 /**
  * All API routes combined.
@@ -65,6 +66,7 @@ export const nativeApiRoutes = {
   ...liveVoiceRoutes,
   ...controlUiActionRoutes,
   ...controlRoutes,
+  ...homeDispatchesRoutes,
   ...collaborationRoutes,
 };
 

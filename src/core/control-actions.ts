@@ -39,6 +39,12 @@ interface PendingConfirmation {
   expiresAt: number;
   afterConfirmed?: ConfirmationContinuation;
 }
+export interface ControlMutationEvent {
+  kind: "operation" | "confirmation" | "ui_action" | "notification";
+  operationId?: string;
+  description?: string;
+}
+
 export class ControlActions {
   private readonly controller = new AbortController();
   private readonly invocation = new AsyncLocalStorage<{ signal: AbortSignal; clientId?: string }>();
@@ -52,8 +58,13 @@ export class ControlActions {
     confirmationTtlMs: number;
     requiresConfirmation: () => Promise<boolean>;
     notificationOrigin?: ManagedContextIdentity;
+    onMutation?: (event: ControlMutationEvent) => void;
     interact: (action: ControlUiAction, requestId: string, signal: AbortSignal) => Promise<ControlInteractionOutcome>;
   }) {}
+
+  recordMutation(event: ControlMutationEvent): void {
+    this.options.onMutation?.(event);
+  }
 
   get signal(): AbortSignal { return this.invocation.getStore()?.signal ?? this.controller.signal; }
   private get clientId(): string | undefined { return this.invocation.getStore()?.clientId; }
@@ -96,7 +107,11 @@ export class ControlActions {
 
   async uiAction(action: ControlUiAction, requestId: string) {
     await this.authorizeTarget(action);
-    return await this.dispatch(action, requestId);
+    const outcome = await this.dispatch(action, requestId);
+    if (outcome.status === "opened" || outcome.status === "presented") {
+      this.recordMutation({ kind: "ui_action", description: action.type });
+    }
+    return outcome;
   }
 
   private async authorizeTarget(action: ControlUiAction): Promise<void> {
@@ -183,6 +198,11 @@ export class ControlActions {
           return { ok: false, completion: "not_executed", outcome };
         }
         retained = true;
+        this.recordMutation({
+          kind: "confirmation",
+          operationId: prepared.id,
+          description,
+        });
         agentNotificationService.notify("approval", {
           kind: "Agent operation", operation: prepared, context: description, origin: this.options.notificationOrigin,
         });
@@ -264,6 +284,13 @@ export class ControlActions {
     const result = await this.options.service.execute(this.authority, prepared, {
       signal: this.signal, clientId: this.clientId,
     });
+    if (result.ok && prepared.metadata.automation?.policy !== "read") {
+      this.recordMutation({
+        kind: "operation",
+        operationId: prepared.id,
+        description: prepared.metadata.description,
+      });
+    }
     return result;
   }
 

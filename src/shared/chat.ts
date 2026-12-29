@@ -26,7 +26,7 @@ import type { ChatAgentProfile } from "./agent-profile";
 
 export type { ModelConfig };
 
-export type ChatScope = "workspace" | "automation" | "subagent";
+export type ChatScope = "workspace" | "automation" | "subagent" | "home_dispatch";
 
 export function hasRemoteChatContinuity(chat: { state: Pick<ChatState, "harness" | "session"> }): boolean {
   return chat.state.harness?.capabilities?.remoteContinuity === 1

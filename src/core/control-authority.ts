@@ -17,7 +17,11 @@ import { getWorkspace } from "../persistence/workspaces";
 import { getWorkerRegistration } from "../persistence/mesh";
 import { managedContextIdentityResolver } from "./managed-context-identity";
 import type { ExecutionControlIdentity } from "./control-tool-transport";
-import { resolveChatAgentCatalog, type AgentCatalog } from "./automation-agent-tools";
+import {
+  isHomeDispatchAgentChat,
+  resolveChatAgentCatalog,
+  type AgentCatalog,
+} from "./automation-agent-tools";
 import { collaborationService } from "./collaboration-service";
 import { requireBoundWorkspaceResource } from "./workspace-operation-authority";
 import { executionAutomationFor, type OperationAuthority, type OperationRequest, type OperationResult, type PreparedOperation } from "./clanky-operation-service";
@@ -27,6 +31,23 @@ import { getExecutionHostByRef } from "../persistence/execution-hosts";
 
 export const CONTROL_INTERACTION_TAG = "clanky-control-interaction";
 const WORKSPACE_RESOURCES = new Set(["chat", "workspace"]);
+const HOME_DISPATCH_BLOCKED_TAGS = new Set(["files", "execution", "terminal"]);
+const HOME_DISPATCH_BLOCKED_PATH_RE = /\/(?:files|filesystem|exec|terminal|diff|plan|status-file|attachments\/upload)(?:\/|$)/;
+const HOME_DISPATCH_BLOCKED_POST_PATHS = new Set([
+  "/api/chats",
+  "/api/chats/import-cli-session",
+  "/api/chats/:id/new-here",
+  "/api/chats/:id/continue-from-history",
+  "/api/execution-hosts/:kind/:id/chats",
+  "/api/chats/:id/messages",
+]);
+
+function isAllowedForHomeDispatch(entry: RouteCatalogEntry, method: HttpMethod): boolean {
+  if (entry.tags.some((tag) => HOME_DISPATCH_BLOCKED_TAGS.has(tag))) return false;
+  if (HOME_DISPATCH_BLOCKED_PATH_RE.test(entry.path)) return false;
+  if (method === "POST" && HOME_DISPATCH_BLOCKED_POST_PATHS.has(entry.path)) return false;
+  return true;
+}
 
 export interface ControlGrant {
   readonly id: string;
@@ -37,6 +58,7 @@ export interface ControlGrant {
   readonly automationAgent?: AgentCatalog;
   readonly executionHostBinding?: ExecutionHostBinding;
   readonly htmlArtifacts?: 1;
+  readonly homeDispatch?: true;
 }
 
 export async function requireControlWorker(grant: ControlGrant, workerNodeId: string): Promise<void> {
@@ -103,10 +125,11 @@ export async function resolveExecutionControlGrant(
     || !executionHostBindingsEqual(admitted.executionHostBinding, workspace.executionHostBinding))) {
     throw new DomainError("control_context_unavailable", "The originating execution host binding has changed.");
   }
-  const general = workspace.allowClankyContext === true;
+  const isHomeDispatch = identity.contextType === "chat" && isHomeDispatchAgentChat(identity.contextId);
+  const general = isHomeDispatch || workspace.allowClankyContext === true;
   const host = workspace.executionHostBinding.host;
-  const htmlArtifacts = host.kind === "local"
-    || ((await getExecutionHostByRef(user.id, host))?.runtime.capabilities["htmlArtifacts"] ?? 0) >= 1;
+  const htmlArtifacts = !isHomeDispatch && (host.kind === "local"
+    || ((await getExecutionHostByRef(user.id, host))?.runtime.capabilities["htmlArtifacts"] ?? 0) >= 1);
   const automationAgent = await resolveChatAgentCatalog(identity);
   if (admitted && admitted.automationAgent?.id !== automationAgent?.id) {
     throw new DomainError("control_context_unavailable", "The agent binding has changed.");
@@ -123,6 +146,7 @@ export async function resolveExecutionControlGrant(
     workspaceId: identity.workspaceId, managedContext: Object.freeze({ ...identity }),
     ...(automationAgent ? { automationAgent } : {}),
     ...(htmlArtifacts ? { htmlArtifacts: 1 as const } : {}),
+    ...(isHomeDispatch ? { homeDispatch: true as const } : {}),
     executionHostBinding: Object.freeze({
       ...workspace.executionHostBinding, host: Object.freeze({ ...workspace.executionHostBinding.host }),
     }),
@@ -157,8 +181,16 @@ export class ControlOperationAuthority implements OperationAuthority {
 
   get general(): boolean { return this.options.grant.general && this.current.general; }
 
+  private get isHomeDispatch(): boolean {
+    return this.options.grant.homeDispatch === true || this.current.homeDispatch === true;
+  }
+
   get executionAccess(): boolean {
     return this.general && !!this.options.grant.managedContext && !!this.current.managedContext;
+  }
+
+  private get fileTransportAccess(): boolean {
+    return this.executionAccess && !this.isHomeDispatch;
   }
 
   automationFor = (entry: RouteCatalogEntry, method: HttpMethod): EffectiveRouteAutomationMetadata => {
@@ -168,7 +200,7 @@ export class ControlOperationAuthority implements OperationAuthority {
 
   async prepareFiles(input: ExecuteOperationInput, automation: EffectiveRouteAutomationMetadata, signal: AbortSignal) {
     await this.revalidate();
-    if (!this.executionAccess || !this.options.grant.executionHostBinding) {
+    if (!this.fileTransportAccess || !this.options.grant.executionHostBinding) {
       throw new DomainError("control_files_unavailable", "File operations require an active general-access workspace execution.");
     }
     return await prepareControlOperationFiles(this.options.grant, input, automation, signal);
@@ -176,6 +208,7 @@ export class ControlOperationAuthority implements OperationAuthority {
 
   allows = (entry: RouteCatalogEntry, method: HttpMethod): boolean => {
     if (this.released || !entry.methods.includes(method)) return false;
+    if (this.isHomeDispatch && !isAllowedForHomeDispatch(entry, method)) return false;
     for (const { user } of [this.options.grant, this.current]) {
       if (entry.auth === "admin" && !user.isAdmin || entry.auth === "owner" && !user.isOwner) return false;
     }
@@ -235,7 +268,7 @@ export class ControlOperationAuthority implements OperationAuthority {
       throw new DomainError("control_context_ended", "The control execution was cancelled.");
     }
     const current = await this.revalidate();
-    if (request.files && !this.executionAccess) {
+    if (request.files && !this.fileTransportAccess) {
       throw new DomainError("control_files_unavailable", "Private file transport requires current general-access execution authority.");
     }
     const url = new URL(request.path, "http://clanky.invalid");

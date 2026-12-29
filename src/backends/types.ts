@@ -56,6 +56,8 @@ export interface CreateSessionOptions {
   providerID?: string;
   /** Optional custom instructions appended to harness system/developer instructions */
   customInstructions?: string;
+  /** Skip provider-level inherited instructions/settings (user/project/local config) */
+  isolateInstructions?: boolean;
 }
 
 /**
@@ -64,6 +66,8 @@ export interface CreateSessionOptions {
 export interface ResumeSessionOptions {
   /** Optional custom instructions appended to harness system/developer instructions */
   customInstructions?: string;
+  /** Skip provider-level inherited instructions/settings (user/project/local config) */
+  isolateInstructions?: boolean;
 }
 
 /**

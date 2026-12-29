@@ -33,7 +33,75 @@ interface AgentBinding {
   submission?: { value: AutomationObject; persisted: Promise<void> };
 }
 
+export interface HomeDispatchMutationEvent {
+  kind: "operation" | "confirmation" | "ui_action" | "notification";
+  operationId?: string;
+  description?: string;
+}
+
+interface HomeDispatchBinding {
+  dispatchId: string;
+  instructions: string;
+  catalog: AgentCatalog;
+  execute: (toolName: string, input: AutomationObject, signal: AbortSignal) => Promise<AutomationValue>;
+  onMutation?: (event: HomeDispatchMutationEvent) => void;
+}
+
 const bindings = new Map<string, AgentBinding>();
+const homeDispatchBindings = new Map<string, HomeDispatchBinding>();
+
+export function registerHomeDispatchAgent(options: {
+  chatId: string;
+  dispatchId: string;
+  instructions: string;
+  policy: AutomationToolPolicy;
+  providerTools: AutomationProviderTools;
+  customTools: Record<string, AutomationTool>;
+  execute: HomeDispatchBinding["execute"];
+  onMutation?: (event: HomeDispatchMutationEvent) => void;
+}): () => void {
+  const { chatId, dispatchId, instructions, policy, providerTools, customTools, execute, onMutation } = options;
+  if (homeDispatchBindings.has(chatId)) {
+    throw new DomainError("home_dispatch_conflict", "The Home dispatch session already has an agent binding.");
+  }
+  const custom = new Map<string, AutomationTool>();
+  for (const [id, tool] of Object.entries(customTools)) {
+    if (permitsTool(policy, `custom:${id}`)) {
+      custom.set(`custom_${id}`, tool);
+    }
+  }
+  const binding: HomeDispatchBinding = {
+    dispatchId,
+    instructions,
+    execute,
+    onMutation,
+    catalog: {
+      id: `home_dispatch:${dispatchId}:${chatId}`,
+      policy,
+      providerTools,
+      skills: { inheritBase: false, bundles: [] },
+      custom,
+    },
+  };
+  homeDispatchBindings.set(chatId, binding);
+  return () => {
+    if (homeDispatchBindings.get(chatId) === binding) {
+      homeDispatchBindings.delete(chatId);
+    }
+  };
+}
+
+export function isHomeDispatchAgentChat(chatId: string): boolean {
+  return homeDispatchBindings.has(chatId);
+}
+
+export function getHomeDispatchInstructions(chatId: string): string | undefined {
+  return homeDispatchBindings.get(chatId)?.instructions;
+}
+
+export function recordHomeDispatchMutation(chatId: string, event: HomeDispatchMutationEvent): void {
+  homeDispatchBindings.get(chatId)?.onMutation?.(event);
+}
 
 export function registerAutomationAgent(options: {
   chatId: string; runId: string; schema?: AutomationObject; policy?: AutomationToolPolicy;
@@ -137,6 +205,10 @@ export async function resolveChatAgentCatalog(
     return automationAgentCatalog(identity);
   }
   if (identity.contextType !== "chat") return undefined;
+  const homeDispatch = homeDispatchBindings.get(identity.contextId);
+  if (homeDispatch) {
+    return homeDispatch.catalog;
+  }
   const bundle = await loadChatAgentBundle(identity.contextId);
   if (!bundle) {
     const chat = await loadChatMetadata(identity.contextId);
@@ -244,6 +316,38 @@ export async function callAutomationTool(grant: ControlGrant, name: string, inpu
       throw error;
     }
     return { ok: true };
+  }
+
+  // In-memory Home dispatch custom tools.
+  if (grant.managedContext?.contextType === "chat") {
+    const homeBinding = homeDispatchBindings.get(grant.managedContext.contextId);
+    if (homeBinding) {
+      if (homeBinding.catalog.id !== grant.automationAgent?.id) {
+        throw new DomainError("control_tool_unavailable", "This Home dispatch session is no longer active.");
+      }
+      const tool = homeBinding.catalog.custom.get(name);
+      if (!tool) throw new DomainError("control_tool_unavailable", "Tool unavailable.");
+      let value: AutomationObject;
+      try {
+        const validated = automationInputs(tool.input, input);
+        if (!objectValue(validated)) throw new Error("Tool arguments must be an object.");
+        value = validated;
+      } catch (error) {
+        return {
+          ok: false, code: "invalid_arguments", completion: "not_executed",
+          message: error instanceof Error ? error.message : "The tool arguments do not match the declared schema.",
+        };
+      }
+      const output = await homeBinding.execute(name, value, signal);
+      try {
+        return { ok: true, result: validateAutomationValue(tool.output, output) };
+      } catch (error) {
+        return {
+          ok: false, code: "invalid_tool_output", completion: "outcome_unknown",
+          message: `Tool ran but its result was invalid: ${String(error)}.`,
+        };
+      }
+    }
   }
 
   // Interactive chat with persisted ChatAgentBundle custom tools.

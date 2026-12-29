@@ -18,9 +18,10 @@ const RECENT_ACTIVITY_LIMIT = 10;
 
 export function OverviewWork({
   sidebarWorkspaceGroups, executionHostNodes, automations, workspaces, onNavigate, getChatActions, showPrivateItems,
-  failedJobs, attentionAction, children,
+  failedJobs, homeDispatchAttentionItems = [], attentionAction, children,
 }: {
   failedJobs: ReactNode[];
+  homeDispatchAttentionItems?: ReactNode[];
   attentionAction: ReactNode;
   children: ReactNode;
   sidebarWorkspaceGroups: SidebarWorkspaceGroupNode[];
@@ -45,7 +46,11 @@ export function OverviewWork({
     return attention ? [{ item, attention }] : [];
   }), [activeItems]);
   const attentionAutomations = useMemo(() => automations.filter((automation) => automation.state.status === "error"), [automations]);
-  const hasAttentionItems = attentionItems.length > 0 || attentionAutomations.length > 0 || failedJobs.length > 0 || Boolean(approvals.data?.length);
+  const hasAttentionItems = homeDispatchAttentionItems.length > 0
+    || attentionItems.length > 0
+    || attentionAutomations.length > 0
+    || failedJobs.length > 0
+    || Boolean(approvals.data?.length);
   const recentItems = useMemo(() => activeItems.filter((item) => {
     const isChatItem = item.kind === "chat" || item.kind === "execution-host-chat";
     return !getOverviewAttention(item) && !(isChatItem && item.chatNode.chat.config.liveVoiceGlobal === true);
@@ -56,6 +61,7 @@ export function OverviewWork({
       {hasAttentionItems ? (
         <DestinationSection title="Needs attention" icon={<DestinationIcon name="alert" />} actions={attentionAction}>
           <DataList>
+            {homeDispatchAttentionItems}
             {approvals.data?.map((request) => (
               <ControlRequestRow key={request.id} request={request} onNavigate={onNavigate} showPrivateItems={showPrivateItems} />
             ))}

@@ -18,7 +18,13 @@ import {
   CLANKY_REALTIME_RESOURCES, type ClankyRealtimeResource, type ClankyStreamEvent,
   type ClankyRealtimeEvent, type RetainedChatEvent, type TranscriptResourceChange,
 } from "@/shared/realtime";
-import type { MeshStateEvent, HarnessStateEvent, WorkspaceMcpStateEvent, WorkspaceSecretStateEvent } from "./core/event-emitter";
+import type {
+  MeshStateEvent,
+  HarnessStateEvent,
+  HomeDispatchEvent,
+  WorkspaceMcpStateEvent,
+  WorkspaceSecretStateEvent,
+} from "./core/event-emitter";
 import type { ChatPullRequestChange } from "./core/chat-pull-request-cache";
 import { createToolCallSummary, projectTranscriptMessage, serializeExecutionHostRef } from "@/shared";
 import type { ControlUiActionEvent } from "@/shared/clanky-control";
@@ -47,7 +53,8 @@ export type ClankyDomainEvent =
   | LiveVoiceSnapshotRequestEvent
   | SubagentEvent
   | WorkspaceMcpStateEvent
-  | WorkspaceSecretStateEvent;
+  | WorkspaceSecretStateEvent
+  | HomeDispatchEvent;
 
 type ResourceAction = Extract<RealtimeAction, "changed" | "deleted">;
 
@@ -422,6 +429,14 @@ export function publishClankyDomainEvent(
       );
       return;
     }
+
+    case "home-dispatch.changed":
+      publishChanged(publisher, owner, CLANKY_REALTIME_RESOURCES.homeDispatches, event.dispatchId);
+      return;
+    case "home-dispatch.deleted":
+      publishDeleted(publisher, owner, CLANKY_REALTIME_RESOURCES.homeDispatches, event.dispatchId);
+      return;
+
     default:
       assertNever(event);
   }

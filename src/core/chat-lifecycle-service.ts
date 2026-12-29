@@ -209,7 +209,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     const scope: ChatConfig["scope"] = parentChat ? "subagent" : (options.scope ?? DEFAULT_CHAT_CONFIG.scope);
     const multiGit = workspace.workspaceType === "multi-git";
     const groupExecution = multiGit && !options.sharedGroup
-      && !(scope === "automation" && options.useWorktree === false && options.prepareWorktreeOnCreate === false);
+      && !((scope === "automation" || scope === "home_dispatch") && options.useWorktree === false && options.prepareWorktreeOnCreate === false);
     if (multiGit && (options.baseBranch !== undefined || options.useSelectedBranchForWorktree || options.useChatNameAsBranch)) {
       throw new DomainError("repository_group_unavailable", "Choose a base per repository. Top-level branch options apply only to single-repository workspaces.");
     }

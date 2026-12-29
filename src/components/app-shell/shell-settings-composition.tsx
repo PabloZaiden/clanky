@@ -41,6 +41,7 @@ import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
 import { ControlApprovalPolicyContent } from "../app-settings/control-approval-policy-content";
 import { PendingControlRequests } from "../control/control-requests";
 import { NotificationSettingsContent } from "../app-settings/notification-settings-content";
+import { HomeRoutingGuidanceRowContent } from "../app-settings/home-routing-guidance-row-content";
 import type { NotificationSettings } from "../../hooks/useNotificationSettings";
 import { SshKeySourcesContent } from "../app-settings/ssh-key-sources-content";
 
@@ -254,7 +255,7 @@ export function buildShellSettingsSections({
       title: "Quick Chat",
       category: { id: "chats", title: "Chats" },
       scope: "user" as const,
-      keywords: ["default workspace", "default model", "worktree"],
+      keywords: ["default workspace", "default model", "worktree", "home", "routing", "guidance"],
       rows: [
         {
           id: "quick-chat-workspace",
@@ -277,6 +278,7 @@ export function buildShellSettingsSections({
                     )?.allowWorktrees !== false
                     ? quickChatSettings.settings.useWorktree
                     : false,
+                  homeRoutingGuidance: quickChatSettings.settings.homeRoutingGuidance,
                 })}
                 disabled={quickChatSettings.loading || quickChatSettings.saving || workspacesLoading}
               >
@@ -335,6 +337,7 @@ export function buildShellSettingsSections({
                 workspaceId: quickChatSettings.settings.workspaceId,
                 model: quickChatSettings.settings.model,
                 useWorktree: event.currentTarget.checked,
+                homeRoutingGuidance: quickChatSettings.settings.homeRoutingGuidance,
               })}
               disabled={
                 quickChatSettings.loading
@@ -346,6 +349,21 @@ export function buildShellSettingsSections({
           contentPlacement: "inline" as const,
         }] : []),
         {
+          id: "quick-chat-home-routing-guidance",
+          title: "Home routing guidance",
+          labelFor: "home-routing-guidance",
+          keywords: ["home", "routing", "dispatch", "guidance", "instructions"],
+          contentPlacement: "below" as const,
+          content: (
+            <HomeRoutingGuidanceRowContent
+              settings={quickChatSettings.settings}
+              disabled={quickChatSettings.loading}
+              saving={quickChatSettings.saving}
+              onUpdate={quickChatSettings.updateSettings}
+            />
+          ),
+        },
+        {
           id: "quick-chat-clear",
           title: "Reset Quick Chat",
           actions: [{
@@ -356,7 +374,8 @@ export function buildShellSettingsSections({
               || quickChatSettings.saving
               || (!quickChatSettings.settings.workspaceId
                 && !quickChatSettings.settings.model
-                && !quickChatSettings.settings.useWorktree),
+                && !quickChatSettings.settings.useWorktree
+                && !(quickChatSettings.settings.homeRoutingGuidance ?? "").trim()),
             onAction: async () => { await quickChatSettings.updateSettings(DEFAULT_QUICK_CHAT_SETTINGS); },
           }],
         },
