@@ -290,6 +290,7 @@ export interface ExecutionHostDescriptor {
   reportedName?: string | null;
   endpoint: string | null;
   meshRouteKind: "direct" | "relay" | null;
+  meshRelayName: string | null;
   repositoriesBasePath: string | null;
   preferredModel: ExecutionHostModelConfig | null;
   configurationRevision: number;
