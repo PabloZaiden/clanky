@@ -13,7 +13,7 @@ export function SidebarPullRequestBadge({ requests }: { requests: readonly ChatP
     : `Pull requests: ${counts.map(({ state, count }) => `${count} ${state}`).join(", ")}`;
   const icon = (state: ChatPullRequest["state"]) => <PullRequestIcon size="h-3 w-3" state={state} className={PULL_REQUEST_STATE_COLORS[state]} />;
   return (
-    <span className="inline-flex shrink-0 items-center gap-1" role="img" aria-label={label} title={label}>
+    <span className="clanky-badge-enter inline-flex shrink-0 items-center gap-1" role="img" aria-label={label} title={label}>
       {pullRequests.length === 1 ? <>{icon(first.state)}<small aria-hidden="true">#{first.number}</small></>
         : counts.map(({ state, count }) => <span key={state} className="inline-flex items-center gap-0.5" aria-hidden="true">{icon(state)}<small>{count}</small></span>)}
     </span>

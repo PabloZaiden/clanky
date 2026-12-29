@@ -11,6 +11,7 @@ import { apiRequest } from "../lib/api-client";
 export interface UseTerminalSessionsResult {
   sessions: TerminalSession[];
   loading: boolean;
+  resyncing: boolean;
   error: string | null;
   refresh: () => Promise<void>;
   createSession: (request: CreateTerminalSessionRequest) => Promise<TerminalSession>;
@@ -97,6 +98,7 @@ export function useTerminalSessions(): UseTerminalSessionsResult {
   return {
     sessions,
     loading: query.data === undefined && query.loading,
+    resyncing: query.data !== undefined && query.loading,
     error: error ?? (query.error ? String(query.error) : null),
     refresh,
     createSession,

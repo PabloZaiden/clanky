@@ -4,14 +4,15 @@ import { useDocumentVisibility } from "./useDocumentVisibility";
 export function useTextStateSwap(value: string) {
   const ref = useRef<HTMLSpanElement>(null);
   const visible = useDocumentVisibility();
-  const previous = useRef({ value, visible });
+  const previous = useRef({ value });
 
   useLayoutEffect(() => {
-    const prior = previous.current;
-    previous.current = { value, visible };
+    if (!visible) return;
+    const priorValue = previous.current.value;
+    previous.current = { value };
     const element = ref.current;
     if (
-      prior.value === value || !prior.visible || !visible || !element
+      priorValue === value || !element
       || element.getClientRects().length === 0
       || getComputedStyle(element).visibility !== "visible"
     ) return;

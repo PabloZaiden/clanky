@@ -1,5 +1,5 @@
 import type { SidebarNode } from "@pablozaiden/webapp/web";
-import { MeshIcon, ServerIcon } from "../common";
+import { MeshIcon, ServerIcon, StateText } from "../common";
 
 export type ServerTransportKind = "local" | "mesh";
 
@@ -43,8 +43,8 @@ export function ServerSidebarItem({
   return (
     <>
       <span>
-        <strong>{node.title}</strong>
-        {node.subtitle ? <small>{node.subtitle}</small> : null}
+        <strong><StateText>{node.title}</StateText></strong>
+        {node.subtitle ? <small><StateText>{node.subtitle}</StateText></small> : null}
       </span>
       <ServerTransportIcon transport={transport} />
     </>

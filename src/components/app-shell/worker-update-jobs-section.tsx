@@ -1,7 +1,8 @@
 import { memo, useState } from "react";
 import type { WebAppRoute } from "@pablozaiden/webapp/web";
-import { ConfirmModal, DataList, useToast } from "@pablozaiden/webapp/web";
+import { ConfirmModal, useToast } from "@pablozaiden/webapp/web";
 import { DestinationIcon, DestinationSection } from "./destination-section";
+import { SmoothDataList, SmoothSectionPresence } from "./smooth-list";
 import { isWorkerUpdateJobTerminal, type WorkerUpdateJob } from "@/shared/worker-update";
 import type { DismissAllWorkerUpdateJobsResult } from "../../hooks/useWorkerUpdateJobs";
 import {
@@ -42,42 +43,41 @@ export const WorkerUpdateJobsSection = memo(function WorkerUpdateJobsSection({
     }
   }
 
-  if (jobs.length === 0) {
-    return null;
-  }
   return (
     <>
-      <DestinationSection
-        title="Worker updates"
-        icon={<DestinationIcon name="history" />}
-        actions={hasTerminalJobs ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            loading={dismissingAll}
-            onClick={() => setDismissConfirmOpen(true)}
-          >
-            Dismiss all
-          </Button>
-        ) : null}
-      >
-        <DataList>
-          {jobs.map((job) => (
-            <JobListRow
-              key={job.config.id}
-              title={getWorkerUpdateWorkerName(job)}
-              timestamp={job.state.updatedAt}
-              status={getWorkerUpdateStatusLabel(job.state.status)}
-              statusVariant={getWorkerUpdateStatusBadgeVariant(job.state.status)}
-              onClick={() => onNavigate({
-                view: "worker-update-job",
-                workerUpdateJobId: job.config.id,
-              })}
-            />
-          ))}
-        </DataList>
-      </DestinationSection>
+      <SmoothSectionPresence show={jobs.length > 0}>
+        <DestinationSection
+          title="Worker updates"
+          icon={<DestinationIcon name="history" />}
+          actions={hasTerminalJobs ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              loading={dismissingAll}
+              onClick={() => setDismissConfirmOpen(true)}
+            >
+              Dismiss all
+            </Button>
+          ) : null}
+        >
+          <SmoothDataList>
+            {jobs.map((job) => (
+              <JobListRow
+                key={job.config.id}
+                title={getWorkerUpdateWorkerName(job)}
+                timestamp={job.state.updatedAt}
+                status={getWorkerUpdateStatusLabel(job.state.status)}
+                statusVariant={getWorkerUpdateStatusBadgeVariant(job.state.status)}
+                onClick={() => onNavigate({
+                  view: "worker-update-job",
+                  workerUpdateJobId: job.config.id,
+                })}
+              />
+            ))}
+          </SmoothDataList>
+        </DestinationSection>
+      </SmoothSectionPresence>
       <ConfirmModal
         isOpen={dismissConfirmOpen}
         onClose={() => {

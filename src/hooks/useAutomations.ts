@@ -88,6 +88,7 @@ export function useAutomations(route: WebAppRoute) {
     refreshContext: context.refresh,
     hasHistoryRecord: !scoped || data?.some(item => item.config.id === route["automationId"]) || route.view === "automation-run",
     loading: (scoped && !current && context.loading) || (readStored && loadingStored),
+    resyncing: (data !== undefined && loading) || (scoped && current !== undefined && context.loading),
     error: scoped ? context.error?.message ?? null : error?.message ?? (lookup && referenced.error?.message) ?? null,
     refresh, updateAutomation, purgeRuns,
   };

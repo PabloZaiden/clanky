@@ -1,5 +1,6 @@
 export { Button } from "@pablozaiden/webapp/web";
 export { BackBar } from "./BackBar";
+export { ResyncHairline } from "./ResyncHairline";
 export { StateText } from "./StateText";
 export {
   Badge,

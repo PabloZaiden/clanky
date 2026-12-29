@@ -13,6 +13,7 @@ import {
   type AttachmentUploadProgress,
 } from "../lib/image-attachments";
 import { getClankyClientCapabilities } from "../client-sdk/capabilities";
+import { useRefreshOnForeground } from "./useDocumentVisibility";
 
 export interface CreateHomeDispatchOptions {
   prompt: string;
@@ -25,6 +26,7 @@ export interface UseHomeDispatchesResult {
   available: boolean;
   dispatches: HomeDispatchRecord[];
   loading: boolean;
+  resyncing: boolean;
   error: unknown;
   originClientId: string;
   busyIds: ReadonlySet<string>;
@@ -80,6 +82,11 @@ export function useHomeDispatches(): UseHomeDispatchesResult {
   const refresh = useCallback(async () => {
     await query.refresh();
   }, [query]);
+
+  useRefreshOnForeground(() => {
+    if (!available || query.data === undefined) return;
+    return query.refresh();
+  });
 
   const createDispatch = useCallback(async ({
     prompt,
@@ -193,6 +200,7 @@ export function useHomeDispatches(): UseHomeDispatchesResult {
     available,
     dispatches: query.data ?? [],
     loading: query.loading,
+    resyncing: query.data !== undefined && query.loading,
     error: query.error,
     originClientId,
     busyIds,

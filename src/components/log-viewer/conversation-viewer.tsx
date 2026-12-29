@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, memo } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, memo } from "react";
 import { Button, useToast } from "@pablozaiden/webapp/web";
 import type { VoiceTranslationResponse } from "@/contracts/schemas";
 import type { TranscriptMessage } from "@/shared";
@@ -9,6 +9,7 @@ import { apiRequest } from "../../lib/api-client";
 import { isAbortError } from "../../lib/request-lifecycle";
 import { getStreamingTextStart, markStreamingText } from "../../lib/streaming-text";
 import { ArrowDownIcon } from "../common/Icons";
+import { ResyncHairline } from "../common/ResyncHairline";
 import { ImageViewerModal } from "../ImageViewerModal";
 import type { ConversationViewerProps, DisplayEntry } from "./types";
 import {
@@ -31,7 +32,6 @@ import { ConversationMinimap } from "./conversation-minimap";
 import { GitHubReferenceProvider } from "./github-reference-links";
 import "./conversation.css";
 
-const RESYNC_HAIRLINE_DELAY_MS = 200;
 const MAX_ANIMATED_CATCH_UP_ROWS = 8;
 
 function getDisplayEntryId(entry: DisplayEntry): string {
@@ -58,21 +58,6 @@ function findMessageFromEnd(
     if (messages[index]!.id === id) return messages[index];
   }
   return undefined;
-}
-
-function useDelayedResyncHairline(isResyncing: boolean, visible: boolean): boolean {
-  const [shown, setShown] = useState(false);
-
-  useEffect(() => {
-    if (!isResyncing || !visible) {
-      setShown(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setShown(true), RESYNC_HAIRLINE_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [isResyncing, visible]);
-
-  return isResyncing && visible && shown;
 }
 
 export const ConversationViewer = memo(function ConversationViewer(props: ConversationViewerProps) {
@@ -106,7 +91,6 @@ const ConversationPresentation = memo(function ConversationPresentation({
   resyncVersion = 0,
 }: ConversationViewerProps) {
   const visible = useDocumentVisibility();
-  const showResyncHairline = useDelayedResyncHairline(isResyncing, visible);
   const localDayKey = useLocalDayKey();
   const translationLanguages = useTranslationLanguages();
   const { error: notifyError } = useToast();
@@ -399,12 +383,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
         className={`clanky-thread-shell relative flex min-w-0 ${!maxHeight ? "flex-1 min-h-0" : ""}`}
         style={maxHeight ? { maxHeight } : undefined}
       >
-        <div
-          className="clanky-resync-hairline"
-          data-visible={showResyncHairline ? "true" : "false"}
-          data-testid="chat-resync-hairline"
-          aria-hidden="true"
-        />
+        <ResyncHairline active={isResyncing} testId="chat-resync-hairline" />
         <div
           ref={containerRef}
           id={id}

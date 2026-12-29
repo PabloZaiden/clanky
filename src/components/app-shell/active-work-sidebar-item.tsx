@@ -1,14 +1,17 @@
-import { useSyncExternalStore, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import {
-  SidebarItemContent,
+  Badge,
+  formatStatusLabel,
   type SidebarNode,
 } from "@pablozaiden/webapp/web";
 import type { Chat, Workspace } from "@/shared";
 import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
+import { useDocumentVisibility } from "../../hooks/useDocumentVisibility";
 import { formatSidebarRelativeTime } from "../../utils";
-import { ProviderIcon, WorkspaceIdentity } from "../common";
+import { ProviderIcon, StateText, WorkspaceIdentity } from "../common";
 import { SidebarPullRequestBadge } from "./sidebar-pull-requests";
 import { getSidebarQueuedMessageCount, SidebarQueuedMessagesBadge } from "./sidebar-queued-messages";
+import { useIsInsideSmoothList } from "./smooth-list";
 
 export type ActiveWorkSidebarItemType = "Chat" | "Live Voice" | "Terminal";
 
@@ -100,6 +103,20 @@ function ActiveWorkMetadata({
   );
 }
 
+function getSidebarScrollTop(element: HTMLElement): number {
+  let node = element.parentElement;
+  while (node) {
+    const overflowY = getComputedStyle(node).overflowY;
+    if (overflowY === "auto" || overflowY === "scroll") {
+      return node.scrollTop;
+    }
+    node = node.parentElement;
+  }
+  return window.scrollY;
+}
+
+const SIDEBAR_RANK_SHIFT_MAX_PX = 120;
+
 export function ActiveWorkSidebarItem({
   node,
   pinned,
@@ -107,6 +124,7 @@ export function ActiveWorkSidebarItem({
   lastInteractionAt,
   workspace,
   visibleChat,
+  listIndex,
 }: {
   node: SidebarNode;
   pinned?: boolean;
@@ -114,27 +132,129 @@ export function ActiveWorkSidebarItem({
   lastInteractionAt: string;
   workspace?: Workspace;
   visibleChat?: Chat;
+  listIndex?: number;
 }) {
+  const visible = useDocumentVisibility();
+  const inSmoothList = useIsInsideSmoothList();
+  const contentRef = useRef<HTMLSpanElement>(null);
+  const previousPlacementRef = useRef<{ index: number | undefined; y: number | null }>({
+    index: listIndex,
+    y: null,
+  });
+
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const rowElement = contentRef.current?.closest<HTMLElement>(".wapp-sidebar-item") ?? null;
+    const isMeasurable = Boolean(
+      rowElement
+      && rowElement.getClientRects().length > 0
+      && getComputedStyle(rowElement).visibility === "visible",
+    );
+    const nextY = isMeasurable && rowElement
+      ? rowElement.getBoundingClientRect().top + getSidebarScrollTop(rowElement)
+      : null;
+    const prior = previousPlacementRef.current;
+    previousPlacementRef.current = { index: listIndex, y: nextY };
+    if (
+      inSmoothList
+      || listIndex === undefined
+      || prior.index === undefined
+      || prior.index === listIndex
+      || !rowElement
+      || nextY === null
+    ) {
+      return;
+    }
+
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    if (reducedMotion.matches) return;
+
+    const fallbackDelta = listIndex < prior.index ? 6 : -6;
+    const rawDelta = prior.y !== null ? prior.y - nextY : fallbackDelta;
+    const deltaY = Math.abs(rawDelta) >= 1
+      ? Math.max(-SIDEBAR_RANK_SHIFT_MAX_PX, Math.min(SIDEBAR_RANK_SHIFT_MAX_PX, rawDelta))
+      : fallbackDelta;
+
+    let animation: Animation | null = rowElement.animate(
+      [
+        { transform: `translateY(${deltaY}px)` },
+        { transform: "translateY(0)" },
+      ],
+      {
+        id: "clanky-sidebar-rank-shift",
+        duration: 240,
+        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+      },
+    );
+    const release = (): void => {
+      reducedMotion.removeEventListener("change", cancel);
+      if (animation) animation.onfinish = null;
+      animation = null;
+    };
+    const cancel = (): void => {
+      animation?.cancel();
+      release();
+    };
+    animation.onfinish = release;
+    reducedMotion.addEventListener("change", cancel);
+    return cancel;
+  }, [inSmoothList, listIndex, visible]);
+
   const requests = visibleChat && !decodeCollaborationResourceReference(visibleChat.config.id)
     ? visibleChat.pullRequests
     : undefined;
   const queuedCount = visibleChat ? getSidebarQueuedMessageCount(visibleChat) : 0;
-  return (
-    <SidebarItemContent
-      node={node}
-      titleIcon={pinned && !node.onActivate ? node.pinIcon : undefined}
-      badgePrefix={queuedCount > 0 && visibleChat ? <SidebarQueuedMessagesBadge chat={visibleChat} /> : undefined}
-      subtitle={workspace && !pinned ? <WorkspaceIdentity workspace={workspace} iconSize="h-3.5 w-3.5"
-        className="mt-0.5 text-xs text-gray-500 dark:text-gray-400" showProviderIcon={false} /> : node.subtitle}
-      metadata={(
-        <ActiveWorkMetadata
-          itemType={itemType}
-          chatId={visibleChat?.config.id}
-          lastInteractionAt={lastInteractionAt}
-          workspace={workspace}
-          prBadge={requests?.length ? <SidebarPullRequestBadge requests={requests} /> : undefined}
-        />
-      )}
+  const titleIcon = pinned && !node.onActivate ? node.pinIcon : undefined;
+  const subtitle = workspace && !pinned ? (
+    <WorkspaceIdentity
+      workspace={workspace}
+      iconSize="h-3.5 w-3.5"
+      className="mt-0.5 text-xs text-gray-500 dark:text-gray-400"
+      showProviderIcon={false}
     />
+  ) : node.subtitle;
+  const badgeLabel = node.badge ? formatStatusLabel(node.badge) : "";
+  const isTextBadge = node.badgeAppearance === "text";
+  const badge = node.badge ? (
+    <Badge
+      variant={node.badgeVariant}
+      appearance={isTextBadge ? "text" : "pill"}
+      className={`wapp-sidebar-badge${isTextBadge ? " wapp-sidebar-badge-text" : ""}`}
+      title={badgeLabel}
+      aria-label={badgeLabel}
+    >
+      {isTextBadge ? <StateText>{badgeLabel}</StateText> : " "}
+    </Badge>
+  ) : null;
+  const badgePrefix = queuedCount > 0 && visibleChat
+    ? <SidebarQueuedMessagesBadge chat={visibleChat} />
+    : null;
+  const trailing = badgePrefix ? (
+    <span className="wapp-sidebar-badge-group">
+      {badgePrefix}
+      {badge}
+    </span>
+  ) : badge;
+
+  return (
+    <>
+      <span ref={contentRef}>
+        <strong>
+          {titleIcon ? <span className="wapp-sidebar-title-icon">{titleIcon}</span> : null}
+          <StateText>{node.title}</StateText>
+        </strong>
+        {subtitle ? <small>{subtitle}</small> : null}
+        <span className="wapp-sidebar-item-metadata">
+          <ActiveWorkMetadata
+            itemType={itemType}
+            chatId={visibleChat?.config.id}
+            lastInteractionAt={lastInteractionAt}
+            workspace={workspace}
+            prBadge={requests?.length ? <SidebarPullRequestBadge requests={requests} /> : undefined}
+          />
+        </span>
+      </span>
+      {trailing}
+    </>
   );
 }

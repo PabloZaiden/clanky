@@ -16,6 +16,7 @@ export function useExecutionHosts({ enabled = true }: { enabled?: boolean } = {}
   return {
     hosts: query.data ?? [],
     loading: query.data === undefined && query.loading,
+    resyncing: query.data !== undefined && query.loading,
     error: query.error ? String(query.error) : null,
     refresh: query.refresh,
   };

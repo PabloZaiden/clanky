@@ -72,7 +72,7 @@ export function buildSidebarDomainNodes({
   const sources = { executionHostNodes: visibleHosts };
   const active = buildActiveWorkSidebarItems(sidebarWorkspaceGroups, sources);
   const history = sortActiveWorkItems(buildChatHistorySidebarItems(sidebarWorkspaceGroups, sources));
-  function workNode(item: SidebarActiveWorkItem): SidebarNode {
+  function workNode(item: SidebarActiveWorkItem, index: number): SidebarNode {
     if (item.kind === "chat" || item.kind === "execution-host-chat") {
       const workspace = item.kind === "chat" ? item.workspace : undefined;
       return createChatSidebarNode({
@@ -85,6 +85,7 @@ export function buildSidebarDomainNodes({
           getChatSidebarItemType(item.chatNode.chat),
           getActiveWorkItemTimestamp(item),
           workspace,
+          index,
         ),
       }, contexts.chat);
     }
@@ -102,6 +103,7 @@ export function buildSidebarDomainNodes({
         "Terminal",
         getActiveWorkItemTimestamp(item),
         item.kind === "terminal-session" ? item.workspace : undefined,
+        index,
       ),
     }, contexts.terminal);
   }

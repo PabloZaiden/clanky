@@ -1,6 +1,7 @@
 import { memo, type ComponentProps } from "react";
 import { DataListRow, DateTimeValue } from "@pablozaiden/webapp/web";
-import { StatusBadge } from "./common";
+import { StateText, StatusBadge } from "./common";
+import { useSmoothListCommit } from "./app-shell/smooth-list";
 
 export const JobListRow = memo(function JobListRow({ title, timestamp, exitCode, description, status, statusVariant, onClick }: {
   title: string;
@@ -11,6 +12,7 @@ export const JobListRow = memo(function JobListRow({ title, timestamp, exitCode,
   statusVariant: ComponentProps<typeof StatusBadge>["variant"];
   onClick?: () => void;
 }) {
+  useSmoothListCommit();
   return <DataListRow
     title={title}
     description={description}
@@ -21,7 +23,7 @@ export const JobListRow = memo(function JobListRow({ title, timestamp, exitCode,
       {exitCode !== undefined ? `Exit code ${exitCode}` : null}
     </> : undefined}
     metaPlacement="inline"
-    badge={<StatusBadge variant={statusVariant}>{status}</StatusBadge>}
+    badge={<StatusBadge variant={statusVariant}><StateText>{status}</StateText></StatusBadge>}
     onClick={onClick}
   />;
 });
