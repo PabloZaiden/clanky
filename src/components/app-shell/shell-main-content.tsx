@@ -57,7 +57,6 @@ import type { UseWorkspaceSettingsShellResult } from "./use-workspace-settings-s
 import type { ControlUiActionOutcome } from "@/shared/clanky-control";
 import type { PendingControlFileOpen } from "./use-control-ui-actions";
 import { useWorkspaceReadOnly } from "../../context/workspace-access-context";
-import { ResyncHairline } from "../common";
 
 export interface ShellMainContentProps {
   trashActions: ChatTrashActions;
@@ -66,7 +65,6 @@ export interface ShellMainContentProps {
   openChatInspection: (inspection: ChatInspection) => void;
   closeChatInspection: () => void;
   shellLoading: boolean;
-  shellResyncing?: boolean;
   shellErrors: string[];
   missingRouteTarget: boolean;
   navigateWithinShell: (route: WebAppRoute) => void;
@@ -828,61 +826,42 @@ function usesFullViewportLayout(props: ShellMainContentProps): boolean {
 
 export function AppRouteContent(props: ShellMainContentProps) {
   const readOnly = useWorkspaceReadOnly();
-  const resyncHairline = props.route.view !== "chat" ? (
-    <ResyncHairline
-      active={Boolean(props.shellResyncing)}
-      placement="sticky"
-      testId="shell-resync-hairline"
-    />
-  ) : null;
   if (readOnly && ["compose", "terminal", "workspace-previews", "workspace-settings", "restart-workspace", "rebuild-workspace"].includes(props.route.view)) {
     return (
-      <>
-        {resyncHairline}
-        <Page><ErrorState title="Read-only workspace" description="This action requires work access." /></Page>
-      </>
+      <Page><ErrorState title="Read-only workspace" description="This action requires work access." /></Page>
     );
   }
   if (props.route.view === "stats") {
     return (
-      <>
-        {resyncHairline}
-        <StatsView key={String(props.showPrivateItems)} showPrivate={props.showPrivateItems}
-          totals={props.route["tab"] === "totals"} navigate={props.navigateWithinShell} />
-      </>
+      <StatsView key={String(props.showPrivateItems)} showPrivate={props.showPrivateItems}
+        totals={props.route["tab"] === "totals"} navigate={props.navigateWithinShell} />
     );
   }
   if (props.route.view === "trash") {
     return (
-      <>
-        {resyncHairline}
-        <Page>
-          <WorkspaceConnectionsNotice />
-          <ChatTrashView
-            showPrivateItems={props.showPrivateItems}
-            actions={props.trashActions}
-          />
-        </Page>
-      </>
+      <Page>
+        <WorkspaceConnectionsNotice />
+        <ChatTrashView
+          showPrivateItems={props.showPrivateItems}
+          actions={props.trashActions}
+        />
+      </Page>
     );
   }
   const fullViewport = usesFullViewportLayout(props);
   return (
-    <>
-      {resyncHairline}
-      <Page layout={fullViewport ? "full" : "padded"}>
-        {readOnly ? <p role="status" className="shrink-0 px-3 py-2 text-sm text-gray-500 dark:text-gray-400">Read-only workspace</p> : null}
-        <WorkspaceConnectionsNotice />
-        {props.missingRouteTarget ? (
-          <LoadingState title="Returning home" />
-        ) : fullViewport
-          ? (
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-              {renderMainContent(props)}
-            </div>
-          )
-          : renderMainContent(props)}
-      </Page>
-    </>
+    <Page layout={fullViewport ? "full" : "padded"}>
+      {readOnly ? <p role="status" className="shrink-0 px-3 py-2 text-sm text-gray-500 dark:text-gray-400">Read-only workspace</p> : null}
+      <WorkspaceConnectionsNotice />
+      {props.missingRouteTarget ? (
+        <LoadingState title="Returning home" />
+      ) : fullViewport
+        ? (
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {renderMainContent(props)}
+          </div>
+        )
+        : renderMainContent(props)}
+    </Page>
   );
 }

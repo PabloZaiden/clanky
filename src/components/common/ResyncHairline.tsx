@@ -5,11 +5,9 @@ const RESYNC_HAIRLINE_DELAY_MS = 200;
 
 export function ResyncHairline({
   active,
-  placement = "overlay",
   testId,
 }: {
   active: boolean;
-  placement?: "overlay" | "sticky";
   testId?: string;
 }) {
   const visible = useDocumentVisibility();
@@ -28,9 +26,7 @@ export function ResyncHairline({
 
   return (
     <div
-      className={placement === "sticky"
-        ? "clanky-resync-hairline clanky-resync-hairline-sticky"
-        : "clanky-resync-hairline"}
+      className="clanky-resync-hairline"
       data-visible={show ? "true" : "false"}
       data-testid={testId}
       aria-hidden="true"

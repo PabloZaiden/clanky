@@ -26,7 +26,6 @@ export interface UseHomeDispatchesResult {
   available: boolean;
   dispatches: HomeDispatchRecord[];
   loading: boolean;
-  resyncing: boolean;
   error: unknown;
   originClientId: string;
   busyIds: ReadonlySet<string>;
@@ -200,7 +199,6 @@ export function useHomeDispatches(): UseHomeDispatchesResult {
     available,
     dispatches: query.data ?? [],
     loading: query.loading,
-    resyncing: query.data !== undefined && query.loading,
     error: query.error,
     originClientId,
     busyIds,

@@ -25,5 +25,5 @@ export function usePendingControlRequests() {
   );
   // Re-render at each deadline even while realtime is disconnected.
   useControlExpiry(nextExpiry);
-  return { ...query, data: requests, available, resyncing: query.data !== undefined && query.loading };
+  return { ...query, data: requests, available };
 }

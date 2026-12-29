@@ -594,13 +594,6 @@
   background-size: 200% 100%;
 }
 
-.clanky-resync-hairline-sticky {
-  position: sticky;
-  flex-shrink: 0;
-  width: 100%;
-  margin-bottom: -2px;
-}
-
 .clanky-resync-hairline[data-visible="true"] {
   opacity: 0.9;
   animation: clanky-resync-shimmer 1.35s ease-in-out infinite;
