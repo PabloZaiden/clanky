@@ -128,7 +128,13 @@ export function WorkspaceEnvironmentPanel({
             <ErrorState title="Environment unavailable" description={viewState.message} />
           ) : null}
           {env.actionError ? (
-            <ErrorState title="Environment operation failed" description={env.actionError} />
+            <ErrorState
+              title="Environment operation failed"
+              description={env.actionError}
+              action={env.failedJobId && env.canNavigate ? (
+                <Button onClick={env.openFailedJobLogs}>View logs</Button>
+              ) : undefined}
+            />
           ) : null}
         </div>
       </Panel>

@@ -58,18 +58,50 @@ export function resolveProvisioningHostName(
 
 export function findActiveWorkspaceEnvironmentJob(
   jobs: readonly PublicProvisioningJob[] | undefined,
-  workspaceId: string,
+  workspace: Pick<Workspace, "id" | "provisioningHostBinding">,
 ): PublicProvisioningJob | null {
   if (!jobs) return null;
-  let latest: PublicProvisioningJob | null = null;
+  const provisioningHost = workspace.provisioningHostBinding?.host ?? null;
+  let latestWorkspaceJob: PublicProvisioningJob | null = null;
+  let latestAriseJob: PublicProvisioningJob | null = null;
   for (const job of jobs) {
     if (isProvisioningJobTerminal(job.state.status)) continue;
-    if (job.config.workspaceId !== workspaceId && job.state.workspaceId !== workspaceId) continue;
-    if (!latest || job.state.updatedAt > latest.state.updatedAt) {
-      latest = job;
+    if (job.config.workspaceId === workspace.id || job.state.workspaceId === workspace.id) {
+      if (!latestWorkspaceJob || job.state.updatedAt > latestWorkspaceJob.state.updatedAt) {
+        latestWorkspaceJob = job;
+      }
+      continue;
+    }
+    if (
+      job.config.mode === "arise"
+      && provisioningHost
+      && executionHostRefsEqual(job.config.executionHostBinding.host, provisioningHost)
+    ) {
+      if (!latestAriseJob || job.state.updatedAt > latestAriseJob.state.updatedAt) {
+        latestAriseJob = job;
+      }
     }
   }
-  return latest;
+  return latestWorkspaceJob ?? latestAriseJob;
+}
+
+function formatFailedProvisioningJobMessage(job: PublicProvisioningJob): string {
+  const errorMessage = job.state.error?.message?.trim();
+  if (errorMessage) return errorMessage;
+  switch (job.state.status) {
+    case "cancelled":
+      return "The environment operation was cancelled.";
+    case "interrupted":
+      return "The environment operation was interrupted.";
+    case "unconfirmed":
+      return "The environment operation could not be confirmed. Inspect the provisioning host before retrying.";
+    case "connection_failed":
+      return "The environment started, but the workspace connection check failed.";
+    case "not_started":
+      return "The environment operation did not start.";
+    default:
+      return "The environment operation failed.";
+  }
 }
 
 function getBusyJobLabel(
@@ -161,8 +193,8 @@ export function useWorkspaceEnvironment({
   const { refresh: refreshQuery } = query;
 
   const activeJob = useMemo(
-    () => findActiveWorkspaceEnvironmentJob(provisioning?.jobs, workspace.id),
-    [provisioning?.jobs, workspace.id],
+    () => findActiveWorkspaceEnvironmentJob(provisioning?.jobs, workspace),
+    [provisioning?.jobs, workspace],
   );
   const hostName = useMemo(
     () => resolveProvisioningHostName(workspace, executionHosts),
@@ -175,21 +207,60 @@ export function useWorkspaceEnvironment({
   const [startingJob, setStartingJob] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [startJobFailed, setStartJobFailed] = useState(false);
+  const [trackedJobId, setTrackedJobId] = useState<string | null>(null);
+  const [failedJob, setFailedJob] = useState<{ id: string; message: string } | null>(null);
 
-  const prevActiveJobIdRef = useRef<string | null>(activeJob?.config.id ?? null);
+  const prevActiveJobRef = useRef<{ workspaceId: string; jobId: string | null }>({
+    workspaceId: workspace.id,
+    jobId: activeJob?.config.id ?? null,
+  });
   useEffect(() => {
     const currentId = activeJob?.config.id ?? null;
-    const prevId = prevActiveJobIdRef.current;
-    prevActiveJobIdRef.current = currentId;
-    if (prevId !== null && currentId === null && queryEnabled) {
+    const prev = prevActiveJobRef.current;
+    prevActiveJobRef.current = { workspaceId: workspace.id, jobId: currentId };
+    if (prev.workspaceId !== workspace.id) return;
+    if (prev.jobId !== null && prev.jobId !== currentId) {
+      const previousJob = provisioning?.jobs.find((entry) => entry.config.id === prev.jobId);
+      if (previousJob && isProvisioningJobTerminal(previousJob.state.status)) {
+        if (previousJob.state.status === "completed") {
+          setFailedJob((existing) => (existing?.id === prev.jobId ? null : existing));
+        } else {
+          setFailedJob({
+            id: previousJob.config.id,
+            message: formatFailedProvisioningJobMessage(previousJob),
+          });
+        }
+      }
+      if (currentId === null && queryEnabled) {
+        void refreshQuery();
+      }
+    }
+  }, [activeJob?.config.id, provisioning?.jobs, queryEnabled, refreshQuery, workspace.id]);
+
+  useEffect(() => {
+    if (!trackedJobId || !provisioning?.jobs) return;
+    const job = provisioning.jobs.find((entry) => entry.config.id === trackedJobId);
+    if (!job || !isProvisioningJobTerminal(job.state.status)) return;
+    setTrackedJobId(null);
+    if (job.state.status === "completed") {
+      setFailedJob(null);
+    } else {
+      setFailedJob({
+        id: job.config.id,
+        message: formatFailedProvisioningJobMessage(job),
+      });
+    }
+    if (queryEnabled) {
       void refreshQuery();
     }
-  }, [activeJob?.config.id, refreshQuery, queryEnabled]);
+  }, [provisioning?.jobs, queryEnabled, refreshQuery, trackedJobId]);
 
   useEffect(() => {
     setConfirm(null);
     setLocalError(null);
     setStartJobFailed(false);
+    setTrackedJobId(null);
+    setFailedJob(null);
   }, [workspace.id]);
 
   const viewState = useMemo(
@@ -206,6 +277,8 @@ export function useWorkspaceEnvironment({
     setStartingJob(true);
     setLocalError(null);
     setStartJobFailed(false);
+    setTrackedJobId(null);
+    setFailedJob(null);
     try {
       const executionHost = (workspace.provisioningHostBinding ?? workspace.executionHostBinding).host;
       const isDedicatedWorkerWorkspace = isWorkspaceMeshExecutionHostRef(workspace.executionHostBinding.host);
@@ -227,18 +300,34 @@ export function useWorkspaceEnvironment({
         setStartJobFailed(true);
       } else {
         setConfirm(null);
+        const submittedJob = snapshot.job;
+        if (isProvisioningJobTerminal(submittedJob.state.status)) {
+          if (submittedJob.state.status !== "completed") {
+            setFailedJob({
+              id: submittedJob.config.id,
+              message: formatFailedProvisioningJobMessage(submittedJob),
+            });
+          }
+          if (queryEnabled) {
+            void refreshQuery();
+          }
+        } else {
+          setTrackedJobId(submittedJob.config.id);
+        }
       }
     } catch (failure) {
       setLocalError(failure instanceof Error ? failure.message : String(failure));
     } finally {
       setStartingJob(false);
     }
-  }, [canProvision, provisioning, workspace]);
+  }, [canProvision, provisioning, queryEnabled, refreshQuery, workspace]);
 
   const runContainerMutation = useCallback(async (action: "stop" | "remove") => {
     setMutating(true);
     setLocalError(null);
     setStartJobFailed(false);
+    setTrackedJobId(null);
+    setFailedJob(null);
     try {
       await apiRequest(action === "stop" ? `${path}/stop` : path, {
         method: action === "stop" ? "POST" : "DELETE",
@@ -268,6 +357,7 @@ export function useWorkspaceEnvironment({
   const refresh = useCallback(async () => {
     setLocalError(null);
     setStartJobFailed(false);
+    setFailedJob(null);
     await refreshQuery();
   }, [refreshQuery]);
 
@@ -285,8 +375,20 @@ export function useWorkspaceEnvironment({
     });
   }, [activeJob, onNavigate, returnView, workspace.id]);
 
+  const openFailedJobLogs = useCallback(() => {
+    if (!failedJob) return;
+    onNavigate?.({
+      view: "provisioning-job",
+      provisioningJobId: failedJob.id,
+      returnView,
+      returnId: workspace.id,
+    });
+  }, [failedJob, onNavigate, returnView, workspace.id]);
+
   const actionError = localError
+    ?? failedJob?.message
     ?? (startJobFailed ? (provisioning?.error ?? "Failed to start the environment operation.") : null);
+  const failedJobId = localError ? null : (failedJob?.id ?? null);
   const busy = mutating || startingJob || Boolean(provisioning?.starting);
 
   return {
@@ -296,6 +398,7 @@ export function useWorkspaceEnvironment({
     canNavigate: Boolean(onNavigate),
     viewState,
     actionError,
+    failedJobId,
     busy,
     startingJob,
     confirm,
@@ -310,5 +413,6 @@ export function useWorkspaceEnvironment({
     refresh,
     openRebuild,
     openLogs,
+    openFailedJobLogs,
   };
 }

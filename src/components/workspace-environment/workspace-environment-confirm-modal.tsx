@@ -25,7 +25,7 @@ export function WorkspaceEnvironmentConfirmModal({
   const message = action === "remove"
     ? "Active agents and terminals will stop. Source and private credentials are preserved; recreate or rebuild the environment when needed."
     : action === "restart"
-      ? "Active agents and terminals in this environment will restart."
+      ? "The environment will restart. Active agents and terminals in this environment will stop and will not resume automatically."
       : "Active agents and terminals in this environment will stop.";
 
   const confirmLabel = action === "remove"
