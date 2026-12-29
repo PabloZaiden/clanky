@@ -24,7 +24,7 @@ import {
   type ImageAttachmentControlHandle,
 } from "../ImageAttachmentControl";
 import { MicrophoneIcon, PaperclipIcon } from "../common";
-import { ArrowUpIcon } from "../common/Icons";
+import { ActionIcon, ArrowUpIcon } from "../common/Icons";
 import { useComposerLayout } from "../conversation-composer/use-composer-layout";
 import { useConversationVoice } from "../conversation-composer/use-conversation-voice";
 import { VoiceListeningPanel } from "../conversation-composer/voice-listening-panel";
@@ -68,21 +68,6 @@ function appendVoiceTranscript(current: string, transcript: string): string {
   if (!cleaned) return current;
   if (!current.trim()) return cleaned;
   return /\s$/.test(current) ? `${current}${cleaned}` : `${current} ${cleaned}`;
-}
-
-function WorkspaceChevronIcon() {
-  return (
-    <svg
-      className="h-3.5 w-3.5 shrink-0 opacity-70"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.75}
-      aria-hidden="true"
-    >
-      <path d="M4.5 6.5 8 10l3.5-3.5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
 }
 
 export function HomeComposer({
@@ -219,7 +204,6 @@ export function HomeComposer({
     : target?.kind === "auto"
       ? "Auto"
       : "Choose workspace";
-  const workspaceNeedsSelection = target === null;
 
   return (
     <div className="w-full">
@@ -288,17 +272,15 @@ export function HomeComposer({
                 </button>
                 <button
                   type="button"
-                  className={`!w-auto !max-w-[220px] !px-2.5 !rounded-full gap-1.5 text-xs font-medium ${
-                    workspaceNeedsSelection
-                      ? "!text-[var(--wapp-accent)] !bg-[color-mix(in_srgb,var(--wapp-accent)_12%,transparent)]"
-                      : "!bg-[color-mix(in_srgb,var(--wapp-text)_6%,transparent)]"
-                  }`}
+                  className="clanky-composer-model"
                   aria-label={`Workspace: ${workspaceLabel}`}
+                  title={workspaceLabel}
+                  aria-haspopup="dialog"
                   disabled={submitting || (!hasWritableWorkspaces && !quickChatConfigured)}
                   onClick={onOpenWorkspacePicker}
                 >
-                  <span className="truncate">{workspaceLabel}</span>
-                  <WorkspaceChevronIcon />
+                  <span>{workspaceLabel}</span>
+                  <ActionIcon name="down" size="size-[15px]" />
                 </button>
                 <span className="flex-1" />
                 {voice.available ? (
