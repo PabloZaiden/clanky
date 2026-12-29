@@ -4,7 +4,13 @@ import { apiRequest } from "../../lib/api-client";
 import { HTML_MAX_FIT_HEIGHT, htmlThemeVariables, type HtmlRenderReference } from "@/shared/html-render";
 import { useViewportVisibility } from "./use-viewport-visibility";
 
-export function HtmlRenderEntry({ reference }: { reference: HtmlRenderReference }) {
+export function HtmlRenderEntry({
+  reference,
+  baseUrl,
+}: {
+  reference: HtmlRenderReference;
+  baseUrl?: string;
+}) {
   const { resolvedTheme } = useTheme();
   const { ref, visible } = useViewportVisibility<HTMLDivElement>();
   const frame = useRef<HTMLIFrameElement>(null);
@@ -12,6 +18,7 @@ export function HtmlRenderEntry({ reference }: { reference: HtmlRenderReference 
   const [error, setError] = useState<string | null>(null);
   const [height, setHeight] = useState(reference.height);
   const [expanded, setExpanded] = useState(true);
+  const artifactUrl = `${baseUrl ?? `/api/chats/${encodeURIComponent(reference.chatId)}/html-renders`}/${encodeURIComponent(reference.id)}`;
   const sendTheme = useCallback(() => {
     frame.current?.contentWindow?.postMessage({
       type: "clanky-html-theme", appearance: resolvedTheme, variables: htmlThemeVariables(resolvedTheme),
@@ -21,7 +28,7 @@ export function HtmlRenderEntry({ reference }: { reference: HtmlRenderReference 
   useEffect(() => {
     if (!visible || html !== null || error !== null) return;
     const controller = new AbortController();
-    void apiRequest(`/api/chats/${encodeURIComponent(reference.chatId)}/html-renders/${encodeURIComponent(reference.id)}`, {
+    void apiRequest(artifactUrl, {
       responseType: "text", signal: controller.signal, action: "Load HTML artifact",
     }).then((result) => {
       if (!controller.signal.aborted) setHtml(result);
@@ -29,7 +36,7 @@ export function HtmlRenderEntry({ reference }: { reference: HtmlRenderReference 
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure));
     });
     return () => controller.abort();
-  }, [visible, html, error, reference.chatId, reference.id]);
+  }, [visible, html, error, artifactUrl]);
 
   useEffect(sendTheme, [sendTheme, html]);
   useEffect(() => {

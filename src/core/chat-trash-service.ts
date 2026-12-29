@@ -2,23 +2,38 @@
  * Recoverable standalone chat deletion; Automation cleanup stays permanent.
  */
 import { createLogger } from "@pablozaiden/webapp/server";
+import {
+  shouldIncludeConversationTranscriptLog,
+  type PersistedMessage,
+  type ToolCallRecord,
+  type TranscriptSnapshotOptions,
+} from "@/shared";
 import { CHAT_TRASH_RETENTION_MS, isStandaloneChat, hasRemoteChatContinuity, type Chat } from "@/shared/chat";
 import { createTimestamp } from "@/shared/events";
-import type { ChatTrashQuery, ChatTrashResult } from "@/contracts/schemas/chat-trash";
+import type { ChatTrashQuery, ChatTrashResult, TrashedChatSnapshot } from "@/contracts/schemas/chat-trash";
 import { HarnessError } from "../backends/harness-errors";
 import { DomainError } from "../domain/domain-error";
 import { requireExecutionOwnerUser, runWithExecutionOwner } from "../context/user-context";
 import { isPersistenceError, PersistenceError } from "../persistence/errors";
-import { listDescendantChats } from "../persistence/chats";
+import {
+  getChatMessageFromTranscript,
+  getChatToolCallFromTranscript,
+  getChatTranscriptMeta,
+  listDescendantChats,
+} from "../persistence/chats";
 import {
   deleteTrashedChat,
   listChatTrash,
   listTrashCleanupCandidates,
   loadTrashedChat,
+  loadTrashedChatDetails,
   markChatTrashed,
   restoreTrashedChat,
 } from "../persistence/chats/trash";
+import { readHtmlRender } from "../persistence/html-renders";
+import { chatTranscriptStore } from "../persistence/transcripts/chat-store";
 import { KeyedOperationQueue } from "../utils/keyed-operation-queue";
+import { createTranscriptFromStoragePage, getTranscriptSnapshotEtag } from "./transcript-service";
 import { withWorkspaceExecutionLock, withWorkspaceTrashMove } from "./workspace-execution-lock";
 import type { ChatConversationPort, ChatStatePort } from "./chat-service-contracts";
 import type { ChatLifecycleService } from "./chat-lifecycle-service";
@@ -65,6 +80,72 @@ export class ChatTrashService {
 
   list(options: ChatTrashQuery) {
     return listChatTrash(options);
+  }
+
+  async getSnapshotHeaderRevision(
+    chatId: string,
+    options?: TranscriptSnapshotOptions,
+  ): Promise<string | null> {
+    const details = await loadTrashedChatDetails(chatId);
+    if (!details) return null;
+    const transcriptMeta = await getChatTranscriptMeta(chatId);
+    if (!transcriptMeta) {
+      throw new Error(`Chat transcript metadata is unavailable: ${chatId}`);
+    }
+    const { messages: _messages, logs: _logs, toolCalls: _toolCalls, ...state } = details.chat.state;
+    return getTranscriptSnapshotEtag(
+      transcriptMeta.revision,
+      {
+        config: details.chat.config,
+        state,
+        origin: details.origin,
+        isPrivate: details.isPrivate,
+        deletedAt: details.deletedAt,
+        expiresAt: details.expiresAt,
+      },
+      options,
+    );
+  }
+
+  async getSnapshot(
+    chatId: string,
+    options: TranscriptSnapshotOptions = {},
+  ): Promise<TrashedChatSnapshot | null> {
+    const details = await loadTrashedChatDetails(chatId);
+    if (!details) return null;
+    const stored = await chatTranscriptStore.getSnapshot(chatId, options);
+    if (!stored) {
+      throw new Error(`Chat transcript metadata is unavailable: ${chatId}`);
+    }
+    const { meta, page } = stored;
+    const { messages: _messages, logs: _logs, toolCalls: _toolCalls, ...state } = details.chat.state;
+    return {
+      config: details.chat.config,
+      state,
+      transcript: createTranscriptFromStoragePage(page, {
+        revision: meta.revision,
+        totalEntries: meta.entryCount,
+      }, shouldIncludeConversationTranscriptLog),
+      origin: details.origin,
+      isPrivate: details.isPrivate,
+      deletedAt: details.deletedAt,
+      expiresAt: details.expiresAt,
+    };
+  }
+
+  async getToolCall(chatId: string, toolCallId: string): Promise<ToolCallRecord | null> {
+    if (!await loadTrashedChat(chatId)) return null;
+    return getChatToolCallFromTranscript(chatId, toolCallId);
+  }
+
+  async getMessage(chatId: string, messageId: string): Promise<PersistedMessage | null> {
+    if (!await loadTrashedChat(chatId)) return null;
+    return getChatMessageFromTranscript(chatId, messageId);
+  }
+
+  async getHtmlRender(chatId: string, artifactId: string): Promise<string | null> {
+    if (!await loadTrashedChat(chatId)) return null;
+    return readHtmlRender(chatId, artifactId);
   }
 
   beginShutdown(): void {

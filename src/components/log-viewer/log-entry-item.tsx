@@ -16,6 +16,7 @@ interface LogEntryItemProps {
   spacingClass: string;
   markdownEnabled: boolean;
   fileLinkContext?: TranscriptFileLinkContext;
+  htmlRenderBaseUrl?: string;
 }
 
 function getOtherDetails(details: Record<string, unknown>): Record<string, unknown> {
@@ -32,6 +33,7 @@ export const LogEntryItem = memo(function LogEntryItem({
   spacingClass,
   markdownEnabled,
   fileLinkContext,
+  htmlRenderBaseUrl,
 }: LogEntryItemProps) {
   const details = log.details;
   const logKind = log.details?.["logKind"] as string | undefined;
@@ -52,7 +54,7 @@ export const LogEntryItem = memo(function LogEntryItem({
 
   if (logKind === "html-render") {
     const parsed = HtmlRenderReferenceSchema.safeParse(details?.["htmlRender"]);
-    if (parsed.success) return <HtmlRenderEntry reference={parsed.data} />;
+    if (parsed.success) return <HtmlRenderEntry reference={parsed.data} baseUrl={htmlRenderBaseUrl} />;
   }
 
   const textColorClassName = isReasoning

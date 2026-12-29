@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChatTrashView } from "./chat-trash-view";
+import { ChatTrashDetailView } from "./chat-trash-detail-view";
 import { StatsView } from "../stats/stats-view";
 import { WorkspaceConnectionsNotice } from "../app-settings/workspace-collaboration-content";
 import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
+import type { TrashedChat } from "@/contracts/schemas/chat-trash";
 import type { ChatTrashActions } from "./use-chat-trash-actions";
 import {
   Button,
@@ -60,6 +62,9 @@ import { useWorkspaceReadOnly } from "../../context/workspace-access-context";
 
 export interface ShellMainContentProps {
   trashActions: ChatTrashActions;
+  trashedChats: TrashedChat[];
+  selectedTrashedChat: TrashedChat | null;
+  onTrashedChatLoaded: (chat: TrashedChat | null) => void;
   route: WebAppRoute;
   chatInspection: ChatInspection | null;
   openChatInspection: (inspection: ChatInspection) => void;
@@ -838,12 +843,32 @@ export function AppRouteContent(props: ShellMainContentProps) {
     );
   }
   if (props.route.view === "trash") {
+    const trashedChatId = getRouteString(props.route, "chatId");
+    if (trashedChatId) {
+      return (
+        <Page layout="full">
+          <WorkspaceConnectionsNotice />
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <ChatTrashDetailView
+              key={trashedChatId}
+              chatId={trashedChatId}
+              initialChat={props.selectedTrashedChat}
+              hasSidebarItem={props.trashedChats.some((item) => item.id === trashedChatId)}
+              actions={props.trashActions}
+              onBack={() => props.navigateWithinShell({ view: "trash" })}
+              onLoaded={props.onTrashedChatLoaded}
+            />
+          </div>
+        </Page>
+      );
+    }
     return (
       <Page>
         <WorkspaceConnectionsNotice />
         <ChatTrashView
           showPrivateItems={props.showPrivateItems}
           actions={props.trashActions}
+          onOpenChat={(id) => props.navigateWithinShell({ view: "trash", chatId: id })}
         />
       </Page>
     );

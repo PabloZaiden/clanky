@@ -30,6 +30,8 @@ import { useLiveVoice } from "../../hooks/useLiveVoice";
 import { buildVoiceLauncherActions, LiveCameraPreview, LiveVoiceControls } from "./live-voice-controls";
 import { useVoiceClientActions } from "./use-voice-client-actions";
 import { useChatTrash } from "../../hooks/useChatTrash";
+import type { TrashedChat } from "@/contracts/schemas/chat-trash";
+import { getRouteString } from "./route-fields";
 import { useForegroundPresentation } from "../../hooks/useForegroundPresentation";
 import { useAutomationHistory } from "../../hooks/useAutomations";
 import { useNotificationSettings } from "../../hooks/useNotificationSettings";
@@ -169,6 +171,13 @@ export function AppShell() {
     },
   });
   const trash = useChatTrash(privateItemsPreference.showPrivateItems);
+  const [loadedTrashedChat, setLoadedTrashedChat] = useState<TrashedChat | null>(null);
+  const trashedChatId = route.view === "trash" ? getRouteString(route, "chatId") : undefined;
+  const selectedTrashedChat = useMemo(() => {
+    if (!trashedChatId) return null;
+    return trash.items.find((item) => item.id === trashedChatId)
+      ?? (loadedTrashedChat?.id === trashedChatId ? loadedTrashedChat : null);
+  }, [loadedTrashedChat, trash.items, trashedChatId]);
   const trashActions = useChatTrashActions(navigateWithinShell, refreshChats, workspaces);
   const startLiveVoice = useCallback(async (): Promise<void> => {
     setLiveVoiceExpanded(true);
@@ -395,6 +404,9 @@ export function AppShell() {
 
   const routes = useMemo(() => buildShellRoutes({
     trashActions,
+    trashedChats: trash.items,
+    selectedTrashedChat,
+    onTrashedChatLoaded: setLoadedTrashedChat,
     chatInspection,
     openChatInspection,
     closeChatInspection,
@@ -442,6 +454,8 @@ export function AppShell() {
     showPrivateItems: privateItemsPreference.showPrivateItems,
   } satisfies ShellRouteCompositionContext), [
     trashActions,
+    trash.items,
+    selectedTrashedChat,
     chatInspection,
     openChatInspection,
     closeChatInspection,
@@ -615,6 +629,7 @@ export function AppShell() {
     chatId,
     composeKind,
     selectedChat: activeSelectedChat,
+    selectedTrashedChat,
     selectedWorkspace,
     composeWorkspace,
     composeExecutionHost,
