@@ -1,11 +1,12 @@
 import type { Automation, Workspace } from "@/shared";
 import { isManualSource, type AutomationSource } from "@/shared/automation-workflow";
-import { Button, DataList, ErrorState, LoadingState, type WebAppRoute } from "@pablozaiden/webapp/web";
+import { Button, ErrorState, LoadingState, type WebAppRoute } from "@pablozaiden/webapp/web";
 import { EditIcon, formatStatusLabel, getAutomationStatusBadgeVariant, PlayIcon, StateText, StatusBadge } from "./common";
 import { AutomationIcon } from "./common/Icons";
 import { ClankyListRow } from "./app-shell/clanky-list-row";
 import { DestinationSection } from "./app-shell/destination-section";
 import { automationChatRoute } from "./app-shell/shell-sidebar-automation";
+import { SmoothDataList } from "./app-shell/smooth-list";
 
 export function formatDate(value?: string, timeZone?: string) {
   if (!value) return "Not scheduled";
@@ -78,12 +79,12 @@ export function ConfiguredAutomationsSection({ workspace, automations, loading, 
       actions={<Button size="sm" onClick={() => onNavigate({ view: "automations", workspaceId: workspace.id })}>View all</Button>}>
       {error && <ErrorState title="Unable to load automations" description={error} />}
       {loading && <LoadingState title="Loading automations" />}
-      <DataList>
+      <SmoothDataList>
         {automations.map((automation) => (
           <AutomationRow key={automation.config.id} workspace={workspace} automation={automation}
             privateHidden={isAutomationPrivateHidden(automation)} onNavigate={onNavigate} />
         ))}
-      </DataList>
+      </SmoothDataList>
     </DestinationSection>
   );
 }

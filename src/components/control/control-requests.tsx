@@ -1,10 +1,11 @@
 import {
-  DataList, EmptyState, ErrorState, LoadingState, type WebAppRoute,
+  EmptyState, ErrorState, LoadingState, type WebAppRoute,
 } from "@pablozaiden/webapp/web";
 import type { ControlRequestSummary } from "@/contracts/schemas/control";
 import { Button } from "../common";
 import { usePendingControlRequests } from "./use-pending-control-requests";
 import { ClankyListRow } from "../app-shell/clanky-list-row";
+import { SmoothDataList } from "../app-shell/smooth-list";
 import { shouldObscurePrivateItem } from "../../lib/private-items";
 
 export function ControlRequestRow({ request, onNavigate, showPrivateItems }: {
@@ -32,9 +33,9 @@ export function PendingControlRequests({ onNavigate, showPrivateItems }: {
     {query.error ? <ErrorState title="Could not load approvals" description={String(query.error)}
       action={<Button disabled={query.loading} onClick={() => void query.refresh()}>Retry</Button>} /> : null}
     {!query.data && query.loading ? <LoadingState title="Loading approvals" /> : null}
-    {query.data?.length ? <DataList>
+    {query.data?.length ? <SmoothDataList>
       {query.data.map((request) => <ControlRequestRow key={request.id} request={request} onNavigate={onNavigate}
         showPrivateItems={showPrivateItems} />)}
-    </DataList> : query.data && !query.error ? <EmptyState title="No pending approvals" /> : null}
+    </SmoothDataList> : query.data && !query.error ? <EmptyState title="No pending approvals" /> : null}
   </>;
 }

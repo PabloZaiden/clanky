@@ -5,40 +5,6 @@
   overscroll-behavior: contain;
 }
 
-.clanky-resync-hairline {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
-  z-index: 12;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 180ms ease;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    color-mix(in srgb, var(--wapp-primary) 85%, transparent) 50%,
-    transparent 100%
-  );
-  background-size: 200% 100%;
-}
-
-.clanky-resync-hairline[data-visible="true"] {
-  opacity: 0.9;
-  animation: clanky-resync-shimmer 1.35s ease-in-out infinite;
-}
-
-@keyframes clanky-resync-shimmer {
-  0% {
-    background-position: 180% 0;
-  }
-
-  100% {
-    background-position: -180% 0;
-  }
-}
-
 .clanky-jump-latest {
   position: absolute;
   left: 50%;
@@ -535,15 +501,6 @@ button.clanky-work-row:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .clanky-resync-hairline {
-    transition: none;
-  }
-
-  .clanky-resync-hairline[data-visible="true"] {
-    animation: none;
-    background: color-mix(in srgb, var(--wapp-primary) 45%, transparent);
-  }
-
   .clanky-jump-latest,
   .clanky-minimap-track,
   .clanky-minimap-bar {

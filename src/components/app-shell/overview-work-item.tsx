@@ -16,10 +16,11 @@ import { getActiveWorkItemTimestamp, type SidebarActiveWorkItem } from "./shell-
 import { ACTIVE_WORK_ITEM_PRESENTATION, getPrivateHidden } from "./shell-sidebar-utils";
 import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
 import { formatSidebarRelativeTime } from "../../utils";
-import { ChatIcon, StatusBadge, TerminalIcon } from "../common";
+import { ChatIcon, StateText, StatusBadge, TerminalIcon } from "../common";
 import { SidebarPullRequestBadge } from "./sidebar-pull-requests";
 import { SidebarQueuedMessagesBadge } from "./sidebar-queued-messages";
 import { DestinationIcon } from "./destination-section";
+import { useSmoothListCommit } from "./smooth-list";
 
 function CompactWorkItemContent({ node, visibleChat, timestamp }: {
   node: SidebarNode;
@@ -35,7 +36,7 @@ function CompactWorkItemContent({ node, visibleChat, timestamp }: {
       <Icon size="size-[18px]" className="shrink-0 text-(--wapp-primary)" />
       <span className="min-w-0 flex-1 text-left">
         <span className="flex items-center gap-2">
-          <span className="truncate text-base font-medium">{node.title}</span>
+          <span className="truncate text-base font-medium"><StateText>{node.title}</StateText></span>
           {requests?.length ? <SidebarPullRequestBadge requests={requests} /> : null}
         </span>
         <span className="mt-0.5 block truncate text-sm text-(--wapp-muted)">
@@ -45,7 +46,7 @@ function CompactWorkItemContent({ node, visibleChat, timestamp }: {
       </span>
       <span className="flex max-w-[35%] shrink-0 items-center justify-end gap-1.5 text-sm text-(--wapp-muted)">
         {visibleChat ? <SidebarQueuedMessagesBadge chat={visibleChat} /> : null}
-        <StatusBadge variant={node.badgeVariant}>{node.badge}</StatusBadge>
+        <StatusBadge variant={node.badgeVariant}>{node.badge ? <StateText>{node.badge}</StateText> : null}</StatusBadge>
       </span>
       <DestinationIcon name="next" />
     </span>
@@ -95,6 +96,7 @@ function OverviewWorkItem({
   swipeOpen: boolean;
   onSwipeOpenChange: (open: boolean) => void;
 }) {
+  useSmoothListCommit();
   const isChat = item.kind === "chat" || item.kind === "execution-host-chat";
   const workspace = "workspace" in item ? item.workspace : undefined;
   const parent = "workspace" in item ? item.workspace : item.host;

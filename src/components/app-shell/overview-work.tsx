@@ -1,5 +1,5 @@
-import { useMemo, type ReactNode } from "react";
-import { DataList, type ActionMenuItem, type WebAppRoute } from "@pablozaiden/webapp/web";
+import { useMemo, useState, type ReactNode } from "react";
+import { type ActionMenuItem, type WebAppRoute } from "@pablozaiden/webapp/web";
 import type { Automation, Chat, Workspace } from "@/shared";
 import {
   buildActiveWorkSidebarItems,
@@ -16,6 +16,8 @@ import { usePendingControlRequests } from "../control/use-pending-control-reques
 import { ActivityIcon } from "../common";
 import { DestinationIcon, DestinationSection } from "./destination-section";
 import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
+import { useForegroundPresentation } from "../../hooks/useForegroundPresentation";
+import { SmoothDataList, SmoothSectionPresence } from "./smooth-list";
 
 const RECENT_ACTIVITY_LIMIT = 10;
 
@@ -38,48 +40,61 @@ export function OverviewWork({
 }) {
   const renderWorkItem = useOverviewWorkItemRenderer({ onNavigate, getChatActions, showPrivateItems });
   const approvals = usePendingControlRequests();
+  const presented = useForegroundPresentation(useMemo(() => ({
+    sidebarWorkspaceGroups,
+    executionHostNodes,
+    automations,
+    workspaces,
+    approvals: approvals.data,
+  }), [approvals.data, automations, executionHostNodes, sidebarWorkspaceGroups, workspaces]));
   const capabilities = getClankyClientCapabilities();
   const visibleHosts = useMemo(
     () => (capabilities.executionHosts
-      ? executionHostNodes.filter(({ host }) => !remoteOnly || host.ref.kind !== "local")
+      ? presented.executionHostNodes.filter(({ host }) => !remoteOnly || host.ref.kind !== "local")
       : []),
-    [capabilities.executionHosts, executionHostNodes, remoteOnly],
+    [capabilities.executionHosts, presented.executionHostNodes, remoteOnly],
   );
   const activeItems = useMemo(
-    () => buildActiveWorkSidebarItems(sidebarWorkspaceGroups, {
-      executionHostNodes,
+    () => buildActiveWorkSidebarItems(presented.sidebarWorkspaceGroups, {
+      executionHostNodes: presented.executionHostNodes,
       includeLiveVoiceGlobal: true,
     }),
-    [executionHostNodes, sidebarWorkspaceGroups],
+    [presented.executionHostNodes, presented.sidebarWorkspaceGroups],
   );
   const doneItems = useMemo(
-    () => sortActiveWorkItems(buildChatHistorySidebarItems(sidebarWorkspaceGroups, {
+    () => sortActiveWorkItems(buildChatHistorySidebarItems(presented.sidebarWorkspaceGroups, {
       executionHostNodes: visibleHosts,
     })),
-    [sidebarWorkspaceGroups, visibleHosts],
+    [presented.sidebarWorkspaceGroups, visibleHosts],
   );
   const attentionItems = useMemo(() => activeItems.flatMap((item) => {
     const attention = getOverviewAttention(item);
     return attention ? [{ item, attention }] : [];
   }), [activeItems]);
-  const attentionAutomations = useMemo(() => automations.filter((automation) => automation.state.status === "error"), [automations]);
+  const attentionAutomations = useMemo(
+    () => presented.automations.filter((automation) => automation.state.status === "error"),
+    [presented.automations],
+  );
   const hasAttentionItems = homeDispatchAttentionItems.length > 0
     || attentionItems.length > 0
     || attentionAutomations.length > 0
     || failedJobs.length > 0
-    || Boolean(approvals.data?.length);
+    || Boolean(presented.approvals?.length);
   const recentItems = useMemo(() => activeItems.filter((item) => {
     const isChatItem = item.kind === "chat" || item.kind === "execution-host-chat";
     return !getOverviewAttention(item) && !(isChatItem && item.chatNode.chat.config.liveVoiceGlobal === true);
   }).slice(0, RECENT_ACTIVITY_LIMIT), [activeItems]);
+  const [activityRendered, setActivityRendered] = useState(recentItems.length > 0);
+  const [doneRendered, setDoneRendered] = useState(doneItems.length > 0);
+  const showWorkColumn = recentItems.length > 0 || doneItems.length > 0 || activityRendered || doneRendered;
 
   return (
     <>
-      {hasAttentionItems ? (
+      <SmoothSectionPresence show={hasAttentionItems}>
         <DestinationSection title="Needs attention" icon={<DestinationIcon name="alert" />} actions={attentionAction}>
-          <DataList>
+          <SmoothDataList>
             {homeDispatchAttentionItems}
-            {approvals.data?.map((request) => (
+            {presented.approvals?.map((request) => (
               <ControlRequestRow key={request.id} request={request} onNavigate={onNavigate} showPrivateItems={showPrivateItems} />
             ))}
             {failedJobs}
@@ -88,35 +103,33 @@ export function OverviewWork({
               <OverviewAutomationRow
                 key={automation.config.id}
                 automation={automation}
-                workspace={workspaces.find((workspace) => workspace.id === automation.config.workspaceId)}
+                workspace={presented.workspaces.find((workspace) => workspace.id === automation.config.workspaceId)}
                 showPrivateItems={showPrivateItems}
                 onNavigate={onNavigate}
               />
             ))}
-          </DataList>
+          </SmoothDataList>
         </DestinationSection>
-      ) : null}
-      {recentItems.length > 0 || doneItems.length > 0 ? (
-        <div className="grid items-start gap-5 @min-[740px]:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] @min-[740px]:gap-12">
-          <div className="min-w-0 space-y-5">
-            {recentItems.length > 0 ? (
-              <DestinationSection data-testid="home-activity-card" title="Activity" icon={<ActivityIcon />}>
-                <DataList>
-                  {recentItems.map((item) => renderWorkItem(item, { activity: true }))}
-                </DataList>
-              </DestinationSection>
-            ) : null}
-            {doneItems.length > 0 ? (
-              <DestinationSection data-testid="home-done-card" title="Done" icon={<DestinationIcon name="check" />}>
-                <DataList>
-                  {doneItems.map((item) => renderWorkItem(item, { activity: true }))}
-                </DataList>
-              </DestinationSection>
-            ) : null}
-          </div>
-          {children}
+      </SmoothSectionPresence>
+      <div className={showWorkColumn ? "grid items-start gap-5 @min-[740px]:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] @min-[740px]:gap-12" : undefined}>
+        <div className={showWorkColumn ? "min-w-0 space-y-5" : "hidden"} aria-hidden={!showWorkColumn || undefined}>
+          <SmoothSectionPresence show={recentItems.length > 0} onPresenceChange={setActivityRendered}>
+            <DestinationSection data-testid="home-activity-card" title="Activity" icon={<ActivityIcon />}>
+              <SmoothDataList>
+                {recentItems.map((item) => renderWorkItem(item, { activity: true }))}
+              </SmoothDataList>
+            </DestinationSection>
+          </SmoothSectionPresence>
+          <SmoothSectionPresence show={doneItems.length > 0} onPresenceChange={setDoneRendered}>
+            <DestinationSection data-testid="home-done-card" title="Done" icon={<DestinationIcon name="check" />}>
+              <SmoothDataList>
+                {doneItems.map((item) => renderWorkItem(item, { activity: true }))}
+              </SmoothDataList>
+            </DestinationSection>
+          </SmoothSectionPresence>
         </div>
-      ) : children}
+        {children}
+      </div>
     </>
   );
 }

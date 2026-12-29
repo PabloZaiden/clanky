@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import {
   type ActionMenuItem,
   CodeValue,
-  DataList,
   ErrorState,
   FormActions,
   Panel,
@@ -29,8 +28,10 @@ import {
 import { getHarnessAdapterForProvider } from "@/shared/settings";
 import { resolveExecutionHostWorkingDirectoryApi } from "../../hooks/executionHostActions";
 import { apiRequest } from "../../lib/api-client";
-import { Button, ChatIcon, SlidersIcon, TerminalIcon, WorkspaceIdentity } from "../common";
+import { Button, ChatIcon, SlidersIcon, StateText, TerminalIcon, WorkspaceIdentity } from "../common";
 import { useChatActivityState } from "../../hooks/chat-state-context";
+import { useForegroundPresentation } from "../../hooks/useForegroundPresentation";
+import { SmoothDataList, SmoothSectionPresence } from "./smooth-list";
 import { isEffectivelyPrivate, shouldObscurePrivateItem } from "../../lib/private-items";
 import { DestinationIcon, DestinationSection } from "./destination-section";
 import {
@@ -76,20 +77,26 @@ export function ExecutionHostView({
   showPrivateItems = false,
 }: ExecutionHostViewProps) {
   const { chats: allChats } = useChatActivityState();
+  const presented = useForegroundPresentation(useMemo(() => ({
+    workspaces,
+    sessions,
+    chats,
+    allChats,
+  }), [allChats, chats, sessions, workspaces]));
   const sessionCounts = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const chat of allChats) {
+    for (const chat of presented.allChats) {
       if (!isStandaloneChat(chat) || !isWorkspaceChat(chat) || chat.config.liveVoiceGlobal) continue;
       if (chat.config.executionHostBinding && chat.config.executionHostBinding.targetKey !== host.targetKey) continue;
       const workspaceId = getChatWorkspaceId(chat);
       counts.set(workspaceId, (counts.get(workspaceId) ?? 0) + 1);
     }
     return counts;
-  }, [allChats, host.targetKey]);
+  }, [presented.allChats, host.targetKey]);
   const renderWorkItem = useOverviewWorkItemRenderer({ onNavigate, getChatActions, showPrivateItems }, host.targetKey);
   const { terminalItems, chatItems } = useMemo(
-    () => buildExecutionHostWorkItems(host, chats, sessions),
-    [chats, host, sessions],
+    () => buildExecutionHostWorkItems(host, presented.chats, presented.sessions),
+    [presented.chats, host, presented.sessions],
   );
 
   const [directory, setDirectory] = useState(host.repositoriesBasePath ?? "");
@@ -274,17 +281,17 @@ export function ExecutionHostView({
   return (
     <div className="mx-auto max-w-[960px] space-y-5">
       {error ? <ErrorState description={error} /> : null}
-      {workspaces.length > 0 ? (
+      <SmoothSectionPresence show={presented.workspaces.length > 0}>
         <DestinationSection title="Workspaces" icon={<DestinationIcon name="folder" />}>
-          <DataList>
-            {workspaces.map((workspace) => {
+          <SmoothDataList>
+            {presented.workspaces.map((workspace) => {
               const count = sessionCounts.get(workspace.id) ?? 0;
               const hidden = shouldObscurePrivateItem(isEffectivelyPrivate(workspace, [host]), showPrivateItems);
               return <ClankyListRow
                 key={workspace.id}
                 title={<WorkspaceIdentity workspace={workspace} iconSize="size-[23px]" className="!gap-3" showProviderIcon={false} />}
                 meta={<span title={hidden ? undefined : workspace.directory}>
-                  {count} session{count === 1 ? "" : "s"}
+                  <StateText>{`${count} session${count === 1 ? "" : "s"}`}</StateText>
                   {!hidden && <span className="sr-only"> · {workspace.directory}</span>}
                 </span>}
                 badge={<DestinationIcon name="next" />}
@@ -292,9 +299,9 @@ export function ExecutionHostView({
                 onClick={() => onNavigate({ view: "workspace", workspaceId: workspace.id })}
               />;
             })}
-          </DataList>
+          </SmoothDataList>
         </DestinationSection>
-      ) : null}
+      </SmoothSectionPresence>
 
       {supportsExecutionHostCapability(host.capabilities, "tcpTunnel") ? (
         <PreviewSessionsView
@@ -313,21 +320,21 @@ export function ExecutionHostView({
         </DestinationSection>
       ) : null}
 
-      {terminalItems.length > 0 ? (
+      <SmoothSectionPresence show={terminalItems.length > 0}>
         <DestinationSection title="Terminals" icon={<TerminalIcon />}>
-          <DataList>
+          <SmoothDataList>
             {terminalItems.map((item) => renderWorkItem(item))}
-          </DataList>
+          </SmoothDataList>
         </DestinationSection>
-      ) : null}
+      </SmoothSectionPresence>
 
-      {chatItems.length > 0 ? (
+      <SmoothSectionPresence show={chatItems.length > 0}>
         <DestinationSection title="Chats" icon={<ChatIcon />}>
-          <DataList>
+          <SmoothDataList>
             {chatItems.map((item) => renderWorkItem(item))}
-          </DataList>
+          </SmoothDataList>
         </DestinationSection>
-      ) : null}
+      </SmoothSectionPresence>
 
       {supportsFileOperations || hostUsable || host.capabilities.provisioning ? (
       <details key={host.targetKey} className="group space-y-4">

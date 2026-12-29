@@ -180,6 +180,17 @@ function getWorkspaceSidebarActions(
   return actions.filter((action) => action.id === undefined || !excluded.has(action.id));
 }
 
+function sortByLastActivity<T>(
+  items: T[],
+  getTimestamp: (item: T) => string,
+  getId: (item: T) => string,
+): T[] {
+  return [...items].sort((left, right) => (
+    getTimestamp(right).localeCompare(getTimestamp(left))
+      || getId(left).localeCompare(getId(right))
+  ));
+}
+
 export function createWorkspaceSidebarNode(
   workspaceNode: SidebarWorkspaceGroupNode["workspaces"][number],
   context: WorkspaceSidebarBuilderContext,
@@ -190,22 +201,40 @@ export function createWorkspaceSidebarNode(
     [],
     context.workspace.showPrivateItems,
   );
+  const sortedChats = sortByLastActivity(
+    workspaceNode.chats,
+    (chatNode) => getWorkItemLastInteractionAt(chatNode.chat),
+    (chatNode) => `chat:${chatNode.chat.config.id}`,
+  );
+  const sortedHistoryChats = sortByLastActivity(
+    workspaceNode.historyChats,
+    (chatNode) => getWorkItemLastInteractionAt(chatNode.chat),
+    (chatNode) => `chat:${chatNode.chat.config.id}`,
+  );
+  const sortedTerminals = sortByLastActivity(
+    workspaceNode.terminalSessions,
+    (terminalNode) => getTerminalLastInteractionAt(terminalNode.session),
+    (terminalNode) => `terminal-session:${terminalNode.session.config.id}`,
+  );
+  const mapChatNode = (chatNode: SidebarWorkspaceGroupNode["workspaces"][number]["chats"][number], index: number) => ({
+    lastActivityAt: getWorkItemLastInteractionAt(chatNode.chat),
+    node: createChatSidebarNode({
+      chatNode,
+      subtitle: workspaceNode.workspace.name,
+      ancestors: [workspaceNode.workspace],
+      ...ACTIVE_WORK_ITEM_PRESENTATION,
+      render: renderActiveWorkSidebarItem(
+        getChatSidebarItemType(chatNode.chat),
+        getWorkItemLastInteractionAt(chatNode.chat),
+        workspaceNode.workspace,
+        index,
+      ),
+    }, context.chat),
+  });
   const children = sortSidebarNodesByActivity([
-    ...[...workspaceNode.chats, ...workspaceNode.historyChats].map((chatNode) => ({
-      lastActivityAt: getWorkItemLastInteractionAt(chatNode.chat),
-      node: createChatSidebarNode({
-        chatNode,
-        subtitle: workspaceNode.workspace.name,
-        ancestors: [workspaceNode.workspace],
-        ...ACTIVE_WORK_ITEM_PRESENTATION,
-        render: renderActiveWorkSidebarItem(
-          getChatSidebarItemType(chatNode.chat),
-          getWorkItemLastInteractionAt(chatNode.chat),
-          workspaceNode.workspace,
-        ),
-      }, context.chat),
-    })),
-    ...workspaceNode.terminalSessions.map((terminalNode) => ({
+    ...sortedChats.map(mapChatNode),
+    ...sortedHistoryChats.map(mapChatNode),
+    ...sortedTerminals.map((terminalNode, index) => ({
       lastActivityAt: getTerminalLastInteractionAt(terminalNode.session),
       node: createTerminalSessionSidebarNode({
         session: terminalNode.session,
@@ -219,6 +248,7 @@ export function createWorkspaceSidebarNode(
           "Terminal",
           getTerminalLastInteractionAt(terminalNode.session),
           workspaceNode.workspace,
+          index,
         ),
         ancestors: [workspaceNode.workspace],
       }, context.terminal),

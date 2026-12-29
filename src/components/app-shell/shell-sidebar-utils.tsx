@@ -289,6 +289,7 @@ export function renderActiveWorkSidebarItem(
   itemType: ActiveWorkSidebarItemType,
   lastInteractionAt: string,
   workspace?: Workspace,
+  listIndex?: number,
 ) {
   return ({ node, pinned }: SidebarItemRenderContext, visibleChat?: Chat) => (
     <ActiveWorkSidebarItem
@@ -298,6 +299,7 @@ export function renderActiveWorkSidebarItem(
       lastInteractionAt={lastInteractionAt}
       workspace={workspace}
       visibleChat={visibleChat}
+      listIndex={listIndex}
     />
   );
 }

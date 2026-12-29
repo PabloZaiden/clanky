@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode } from "react";
 import { DataListRow } from "@pablozaiden/webapp/web";
 import { usePrivateItemReveal } from "../../hooks/usePrivateItemReveal";
+import { useSmoothListCommit } from "./smooth-list";
 
 export function ClankyListRow({
   title,
@@ -23,6 +24,7 @@ export function ClankyListRow({
   onClick?: () => void;
   privateHidden?: boolean;
 }) {
+  useSmoothListCommit();
   const reveal = usePrivateItemReveal(privateHidden);
   const row = (
     <DataListRow

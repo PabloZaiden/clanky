@@ -1,5 +1,11 @@
 import { useCallback, useLayoutEffect, useMemo, useState } from "react";
-import { createLogger, useLiveQuery, useRealtime, type ResourceRealtimeEvent } from "@pablozaiden/webapp/web";
+import {
+  createLogger,
+  useLiveQuery,
+  useRealtime,
+  type RealtimeStatus,
+  type ResourceRealtimeEvent,
+} from "@pablozaiden/webapp/web";
 import { apiRequest } from "../lib/api-client";
 import type { Chat, ChatActivityUpdate } from "@/shared";
 import type {
@@ -47,6 +53,8 @@ function reconcileChat(chats: Chat[] | undefined, chat: Chat, allowInsert = fals
 export interface UseChatsResult {
   chats: Chat[];
   loading: boolean;
+  resyncing: boolean;
+  realtimeStatus: RealtimeStatus;
   error: string | null;
   refresh: () => Promise<void>;
   createChat: (request: CreateChatRequest) => Promise<Chat>;
@@ -225,7 +233,7 @@ export function useChats(includePrivatePullRequests: boolean): UseChatsResult {
     }
   }, [mutate]);
 
-  useRealtime<ResourceRealtimeEvent<ChatActivityUpdate>>({
+  const chatActivityRealtime = useRealtime<ResourceRealtimeEvent<ChatActivityUpdate>>({
     resources: ["chat-activity"],
     trackLastEvent: false,
     onEvent: (event) => {
@@ -236,6 +244,8 @@ export function useChats(includePrivatePullRequests: boolean): UseChatsResult {
   return {
     chats,
     loading: query.data === undefined && query.loading,
+    resyncing: query.data !== undefined && query.loading,
+    realtimeStatus: chatActivityRealtime.status,
     error: error ?? (query.error ? String(query.error) : null),
     refresh,
     createChat,

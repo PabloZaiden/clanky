@@ -75,7 +75,10 @@ export function buildServerSidebarNodes({
         pinnable: true,
         pinId: `execution-host:${host.ref.kind}:${hostId}`,
         children: sortSidebarNodesByActivity([
-          ...terminalSessions.map(({ session, title, badge, badgeVariant }) => ({
+          ...[...terminalSessions].sort((left, right) => (
+            getTerminalLastInteractionAt(right.session).localeCompare(getTerminalLastInteractionAt(left.session))
+              || `terminal-session:${left.session.config.id}`.localeCompare(`terminal-session:${right.session.config.id}`)
+          )).map(({ session, title, badge, badgeVariant }, index) => ({
             lastActivityAt: getTerminalLastInteractionAt(session),
             node: createTerminalSessionSidebarNode({
               session,
@@ -88,11 +91,16 @@ export function buildServerSidebarNodes({
               render: renderActiveWorkSidebarItem(
                 "Terminal",
                 getTerminalLastInteractionAt(session),
+                undefined,
+                index,
               ),
               ancestors: [host],
             }, context.terminal),
           })),
-          ...[...chats, ...historyChats].map((chatNode) => ({
+          ...[...chats].sort((left, right) => (
+            getWorkItemLastInteractionAt(right.chat).localeCompare(getWorkItemLastInteractionAt(left.chat))
+              || `chat:${left.chat.config.id}`.localeCompare(`chat:${right.chat.config.id}`)
+          )).map((chatNode, index) => ({
             lastActivityAt: getWorkItemLastInteractionAt(chatNode.chat),
             node: createChatSidebarNode({
               chatNode,
@@ -101,6 +109,26 @@ export function buildServerSidebarNodes({
               render: renderActiveWorkSidebarItem(
                 "Chat",
                 getWorkItemLastInteractionAt(chatNode.chat),
+                undefined,
+                index,
+              ),
+              ancestors: [host],
+            }, context.chat),
+          })),
+          ...[...historyChats].sort((left, right) => (
+            getWorkItemLastInteractionAt(right.chat).localeCompare(getWorkItemLastInteractionAt(left.chat))
+              || `chat:${left.chat.config.id}`.localeCompare(`chat:${right.chat.config.id}`)
+          )).map((chatNode, index) => ({
+            lastActivityAt: getWorkItemLastInteractionAt(chatNode.chat),
+            node: createChatSidebarNode({
+              chatNode,
+              subtitle: host.name,
+              ...ACTIVE_WORK_ITEM_PRESENTATION,
+              render: renderActiveWorkSidebarItem(
+                "Chat",
+                getWorkItemLastInteractionAt(chatNode.chat),
+                undefined,
+                index,
               ),
               ancestors: [host],
             }, context.chat),

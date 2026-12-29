@@ -14,6 +14,7 @@ import {
   usePrivateItemsPreference,
   useProvisioningJob,
   useQuickChatSettings,
+  useRefreshOnForeground,
   useSchedulerTimezone,
   useTerminalSessions,
   useWorkerUpdateJobs,
@@ -36,6 +37,8 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
   const {
     chats,
     loading: chatsLoading,
+    resyncing: chatsResyncing,
+    realtimeStatus: chatsRealtimeStatus,
     error: chatsError,
     refresh: refreshChats,
     createChat,
@@ -50,6 +53,7 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
   const {
     sessions: terminalSessions,
     loading: terminalSessionsLoading,
+    resyncing: terminalSessionsResyncing,
     error: terminalSessionsError,
     refresh: refreshTerminalSessions,
     createSession: createTerminalSession,
@@ -60,6 +64,7 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
   const {
     workspaces: rawWorkspaces,
     loading: workspacesLoading,
+    resyncing: workspacesResyncing,
     saving: workspacesSaving,
     error: workspaceError,
     initialLoadError: workspacesInitialLoadError,
@@ -137,6 +142,31 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
     || executionHosts.loading
     || workspacesLoading
     || automations.loading;
+  const shellResyncing = !shellLoading && (
+    chatsRealtimeStatus === "connecting"
+    || chatsResyncing
+    || workspacesResyncing
+    || terminalSessionsResyncing
+    || executionHosts.resyncing
+    || automations.resyncing
+  );
+
+  useRefreshOnForeground(() => {
+    if (shellLoading) return;
+    const tasks: Array<Promise<unknown>> = [
+      refreshChats(),
+      refreshWorkspaces(),
+      refreshTerminalSessions(),
+      automations.refresh(),
+    ];
+    if (automations.scoped) {
+      tasks.push(automations.refreshContext());
+    }
+    if (capabilities.executionHosts) {
+      tasks.push(executionHosts.refresh());
+    }
+    return Promise.allSettled(tasks).then(() => undefined);
+  });
   const shellErrors = [
     chatsError,
     terminalSessionsError,
@@ -235,6 +265,7 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
     quickChatWorkspace,
     quickChatUnavailableReason,
     shellLoading,
+    shellResyncing,
     shellErrors,
     shellRouteResources,
     ...routeSelection,

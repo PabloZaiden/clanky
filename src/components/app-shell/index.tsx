@@ -30,6 +30,7 @@ import { useLiveVoice } from "../../hooks/useLiveVoice";
 import { buildVoiceLauncherActions, LiveCameraPreview, LiveVoiceControls } from "./live-voice-controls";
 import { useVoiceClientActions } from "./use-voice-client-actions";
 import { useChatTrash } from "../../hooks/useChatTrash";
+import { useForegroundPresentation } from "../../hooks/useForegroundPresentation";
 import { useAutomationHistory } from "../../hooks/useAutomations";
 import { useNotificationSettings } from "../../hooks/useNotificationSettings";
 import { useChatTrashActions } from "./use-chat-trash-actions";
@@ -103,6 +104,7 @@ export function AppShell() {
     quickChatWorkspace,
     quickChatUnavailableReason,
     shellLoading,
+    shellResyncing,
     shellErrors,
     shellRouteResources,
     chatId,
@@ -398,6 +400,7 @@ export function AppShell() {
     openChatInspection,
     closeChatInspection,
     shellLoading,
+    shellResyncing,
     shellErrors,
     shellRouteResources,
     navigateWithinShell,
@@ -471,6 +474,7 @@ export function AppShell() {
     executionHostNodes,
     shellErrors,
     shellLoading,
+    shellResyncing,
     shellRouteResources,
     sidebarWorkspaceGroups,
     terminalSessions,
@@ -522,16 +526,37 @@ export function AppShell() {
   ]);
 
   const sidebarSnapshotReady = !shellLoading && shellErrors.length === 0;
-  const sidebarComposition = useMemo(() => buildShellSidebarComposition({
-    trash,
-    trashActions,
+  const presentedSidebar = useForegroundPresentation(useMemo(() => ({
+    trashItems: trash.items,
     sidebarWorkspaceGroups,
     executionHostNodes,
-    remoteOnly: dashboardData.remoteOnly,
     chats,
     terminalSessions,
     workspaces,
     automations: automations.automations,
+  }), [
+    trash.items,
+    sidebarWorkspaceGroups,
+    executionHostNodes,
+    chats,
+    terminalSessions,
+    workspaces,
+    automations.automations,
+  ]));
+  const presentedTrash = useMemo(() => ({
+    ...trash,
+    items: presentedSidebar.trashItems,
+  }), [trash, presentedSidebar.trashItems]);
+  const sidebarComposition = useMemo(() => buildShellSidebarComposition({
+    trash: presentedTrash,
+    trashActions,
+    sidebarWorkspaceGroups: presentedSidebar.sidebarWorkspaceGroups,
+    executionHostNodes: presentedSidebar.executionHostNodes,
+    remoteOnly: dashboardData.remoteOnly,
+    chats: presentedSidebar.chats,
+    terminalSessions: presentedSidebar.terminalSessions,
+    workspaces: presentedSidebar.workspaces,
+    automations: presentedSidebar.automations,
     handlers: {
       navigateWithinShell,
       onError: (message) => toast.error(message),
@@ -558,7 +583,8 @@ export function AppShell() {
     voiceControls: liveVoice.busy && !liveVoiceExpanded
       ? <LiveVoiceControls voice={liveVoice} expanded={false} onToggleExpanded={expandLiveVoice} /> : null,
   }), [
-    trash,
+    presentedTrash,
+    presentedSidebar,
     trashActions,
     automations,
     dialogs.handleQuickChat,
@@ -571,19 +597,14 @@ export function AppShell() {
     privateItemsPreference.showPrivateItems,
     dialogs.quickChatCreating,
     quickChatUnavailableReason,
-    chats,
-    terminalSessions,
-    executionHostNodes,
     dashboardData.remoteOnly,
     sidebarSnapshotReady,
     dialogs.setPurgeAutomationTarget,
-    sidebarWorkspaceGroups,
     toast,
     toggleAutomationPrivate,
     toggleChatPrivate,
     getChatActions,
     toggleTerminalSessionPrivate,
-    workspaces,
     voiceActions,
     capabilities.controllerAdministration,
     notificationSettings,

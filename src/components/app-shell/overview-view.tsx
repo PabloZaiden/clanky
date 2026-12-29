@@ -34,9 +34,11 @@ import type {
   UseWorkerUpdateJobsResult,
 } from "../../hooks";
 import { useHomeDispatches } from "../../hooks/useHomeDispatches";
+import { useForegroundPresentation } from "../../hooks/useForegroundPresentation";
 import { apiRequest } from "../../lib/api-client";
 import { startChatMessageSubmission } from "../../lib/chat-message-submissions";
-import { Button, ChatIcon, StatusBadge, WorkspaceIconMark, WorkspaceIdentity } from "../common";
+import { Button, ChatIcon, StateText, StatusBadge, WorkspaceIconMark, WorkspaceIdentity } from "../common";
+import { SmoothDataList, SmoothSectionPresence } from "./smooth-list";
 import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 import { getProvisioningStatusBadgeVariant, getProvisioningStatusLabel } from "../common/status-variants";
 import {
@@ -194,6 +196,23 @@ export function OverviewView({
   const homeDispatches = useHomeDispatches();
   const seenRoutingIdsRef = useRef<Set<string>>(new Set());
   const autoOpenedIdsRef = useRef<Set<string>>(new Set());
+  const presented = useForegroundPresentation(useMemo(() => ({
+    workspaceGroups,
+    sidebarWorkspaceGroups,
+    executionHostNodes,
+    automations,
+    provisioningJobs,
+    workerUpdateJobs,
+    homeDispatches: homeDispatches.dispatches,
+  }), [
+    automations,
+    executionHostNodes,
+    homeDispatches.dispatches,
+    provisioningJobs,
+    sidebarWorkspaceGroups,
+    workerUpdateJobs,
+    workspaceGroups,
+  ]));
 
   useEffect(() => {
     mountedRef.current = true;
@@ -208,22 +227,22 @@ export function OverviewView({
   }, []);
 
   const workspaceSessionCounts = useMemo(
-    () => new Map(sidebarWorkspaceGroups.flatMap((group) => group.workspaces.map((node) => [
+    () => new Map(presented.sidebarWorkspaceGroups.flatMap((group) => group.workspaces.map((node) => [
       node.workspace.id,
       node.chats.length + node.historyChats.length,
     ] as const))),
-    [sidebarWorkspaceGroups],
+    [presented.sidebarWorkspaceGroups],
   );
   const chatsById = useMemo(
-    () => new Map(sidebarWorkspaceGroups.flatMap((group) => group.workspaces.flatMap((node) => [
+    () => new Map(presented.sidebarWorkspaceGroups.flatMap((group) => group.workspaces.flatMap((node) => [
       ...node.chats,
       ...node.historyChats,
     ].map((chatNode) => [chatNode.chat.config.id, chatNode.chat] as const)))),
-    [sidebarWorkspaceGroups],
+    [presented.sidebarWorkspaceGroups],
   );
   const visibleWorkspaces = useMemo(
-    () => workspaceGroups.map((group) => group.workspace),
-    [workspaceGroups],
+    () => presented.workspaceGroups.map((group) => group.workspace),
+    [presented.workspaceGroups],
   );
   const workspacesById = useMemo(
     () => new Map(visibleWorkspaces.map((workspace) => [workspace.id, workspace] as const)),
@@ -273,12 +292,12 @@ export function OverviewView({
   }, [showPrivateItems, workspaceFilter, writableWorkspaces]);
 
   const routingDispatches = useMemo(
-    () => homeDispatches.dispatches.filter((dispatch) => dispatch.status === "routing"),
-    [homeDispatches.dispatches],
+    () => presented.homeDispatches.filter((dispatch) => dispatch.status === "routing"),
+    [presented.homeDispatches],
   );
   const persistentResultDispatches = useMemo(
-    () => homeDispatches.dispatches.filter((dispatch) => hasPersistentHomeDispatchResult(dispatch)),
-    [homeDispatches.dispatches],
+    () => presented.homeDispatches.filter((dispatch) => hasPersistentHomeDispatchResult(dispatch)),
+    [presented.homeDispatches],
   );
 
   // Auto-open single-chat dispatches created from this tab when the user stayed on Home with no new draft.
@@ -434,7 +453,7 @@ export function OverviewView({
 
   const homeDispatchAttentionItems = useMemo(
     () => buildHomeDispatchAttentionNodes({
-      dispatches: homeDispatches.dispatches,
+      dispatches: presented.homeDispatches,
       workspaces: visibleWorkspaces,
       chatsById,
       showPrivateItems,
@@ -470,9 +489,9 @@ export function OverviewView({
       handleResolveWorkspaceChoice,
       handleRetryDispatch,
       homeDispatches.busyIds,
-      homeDispatches.dispatches,
       onNavigate,
       openWorkspacePicker,
+      presented.homeDispatches,
       quickChatConfigured,
       showPrivateItems,
       visibleWorkspaces,
@@ -502,12 +521,12 @@ export function OverviewView({
     [visibleWorkspaces],
   );
   const visibleAutomations = useMemo(
-    () => automations.filter((automation) => visibleWorkspaceIds.has(automation.config.workspaceId)),
-    [automations, visibleWorkspaceIds],
+    () => presented.automations.filter((automation) => visibleWorkspaceIds.has(automation.config.workspaceId)),
+    [presented.automations, visibleWorkspaceIds],
   );
-  const failedJobs = provisioningJobs.filter(({ state }) => state.status === "failed" || state.status === "connection_failed");
-  const otherJobs = provisioningJobs.filter((job) => !failedJobs.includes(job));
-  const dismissJobs = provisioningJobs.some((job) => isProvisioningJobTerminal(job.state.status)) ? (
+  const failedJobs = presented.provisioningJobs.filter(({ state }) => state.status === "failed" || state.status === "connection_failed");
+  const otherJobs = presented.provisioningJobs.filter((job) => !failedJobs.includes(job));
+  const dismissJobs = presented.provisioningJobs.some((job) => isProvisioningJobTerminal(job.state.status)) ? (
     <Button type="button" variant="ghost" size="xs" loading={dismissingAllProvisioningJobs}
       onClick={() => setDismissConfirmOpen(true)} data-testid="dismiss-all-provisioning-jobs">
       Dismiss all
@@ -569,8 +588,8 @@ export function OverviewView({
       ) : null}
 
       <OverviewWork
-        sidebarWorkspaceGroups={sidebarWorkspaceGroups}
-        executionHostNodes={executionHostNodes}
+        sidebarWorkspaceGroups={presented.sidebarWorkspaceGroups}
+        executionHostNodes={presented.executionHostNodes}
         remoteOnly={remoteOnly}
         automations={visibleAutomations}
         workspaces={visibleWorkspaces}
@@ -594,7 +613,7 @@ export function OverviewView({
                 privateHidden={hidden}
                 badge={<span className="flex items-center gap-3">
                   <StatusBadge variant={getProvisioningStatusBadgeVariant(job.state.status)}>
-                    {getProvisioningStatusLabel(job.state.status)}
+                    <StateText>{getProvisioningStatusLabel(job.state.status)}</StateText>
                   </StatusBadge>
                   <DestinationIcon name="next" className="!text-(--wapp-danger)" />
                 </span>}
@@ -610,7 +629,7 @@ export function OverviewView({
               onClick={() => onNavigate({ view: "compose", kind: "workspace" })}>New</Button>
           ) : null}>
           {visibleWorkspaces.length > 0 ? (
-            <DataList>
+            <SmoothDataList>
               {visibleWorkspaces.map((workspace) => {
                 const privateHidden = shouldObscurePrivateItem(isEffectivelyPrivate(workspace), showPrivateItems);
                 const sessionCount = workspaceSessionCounts.get(workspace.id) ?? 0;
@@ -618,14 +637,14 @@ export function OverviewView({
                   <ClankyListRow
                     key={workspace.id}
                     title={<WorkspaceIdentity workspace={workspace} iconSize="size-[23px]" className="!gap-3" showProviderIcon={false} />}
-                    meta={`${sessionCount} session${sessionCount === 1 ? "" : "s"}`}
+                    meta={<StateText>{`${sessionCount} session${sessionCount === 1 ? "" : "s"}`}</StateText>}
                     badge={<DestinationIcon name="next" />}
                     onClick={() => onNavigate({ view: "workspace", workspaceId: workspace.id })}
                     privateHidden={privateHidden}
                   />
                 );
               })}
-            </DataList>
+            </SmoothDataList>
           ) : workspacesLoadError ? (
             <ErrorState
               title="Could not load workspaces"
@@ -636,9 +655,9 @@ export function OverviewView({
         </DestinationSection>
       </OverviewWork>
 
-      {otherJobs.length > 0 ? (
+      <SmoothSectionPresence show={otherJobs.length > 0}>
         <DestinationSection title="Provisioning" icon={<DestinationIcon name="history" />} actions={dismissJobs}>
-          <DataList>
+          <SmoothDataList>
             {otherJobs.map((job) => (
               <JobListRow
                 key={job.config.id}
@@ -653,12 +672,12 @@ export function OverviewView({
                 })}
               />
             ))}
-          </DataList>
+          </SmoothDataList>
         </DestinationSection>
-      ) : null}
+      </SmoothSectionPresence>
 
       <WorkerUpdateJobsSection
-        jobs={workerUpdateJobs}
+        jobs={presented.workerUpdateJobs}
         onNavigate={onNavigate}
         onDismissAll={onDismissAllWorkerUpdateJobs}
         dismissingAll={dismissingAllWorkerUpdateJobs}

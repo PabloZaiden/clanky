@@ -14,7 +14,6 @@ import type { UseProvisioningJobResult } from "../../hooks/useProvisioningJob";
 import type { UseTerminalSessionsResult } from "../../hooks/useTerminalSessions";
 import { ActivityIcon, Badge, Button, EditIcon, SlidersIcon } from "../common";
 import {
-  DataList,
   EmptyState,
   ErrorState,
   LoadingState,
@@ -24,6 +23,8 @@ import {
   type ActionMenuItem,
   type WebAppRoute,
 } from "@pablozaiden/webapp/web";
+import { useForegroundPresentation } from "../../hooks/useForegroundPresentation";
+import { SmoothDataList, SmoothSectionPresence } from "./smooth-list";
 import { ConfiguredAutomationsSection } from "../ConfiguredAutomationsSection";
 import {
   isEffectivelyPrivate,
@@ -335,9 +336,14 @@ export function WorkspaceView({
   const [selectedRepository, setSelectedRepository] = useState("");
   const repository = repositoryQuery.data?.find(({ name }) => name === selectedRepository);
   const scratchpadPreview = useWorkspaceScratchpadPreview(workspace.id, !scratchpadPrivateHidden);
+  const presented = useForegroundPresentation(useMemo(() => ({
+    relatedChats,
+    relatedTerminalSessions,
+    relatedAutomations,
+  }), [relatedAutomations, relatedChats, relatedTerminalSessions]));
   const { activityItems, historyItems } = useMemo(
-    () => buildWorkspaceWorkItems(workspace, relatedChats, relatedTerminalSessions),
-    [relatedChats, relatedTerminalSessions, workspace],
+    () => buildWorkspaceWorkItems(workspace, presented.relatedChats, presented.relatedTerminalSessions),
+    [presented.relatedChats, presented.relatedTerminalSessions, workspace],
   );
   const standaloneSubscriptionSupported = !scratchpadPrivateHidden
     && supportsStandaloneSubscriptionLimits(workspace.serverSettings.agent.adapter);
@@ -454,14 +460,14 @@ export function WorkspaceView({
         <div className="min-w-0 space-y-5">
           <DestinationSection data-testid="workspace-activity-card" title="Activity" icon={<ActivityIcon />}>
             {activityItems.length > 0 ? (
-              <DataList>{activityItems.map((item) => renderWorkItem(item, { activity: true }))}</DataList>
+              <SmoothDataList>{activityItems.map((item) => renderWorkItem(item, { activity: true }))}</SmoothDataList>
             ) : <EmptyState title="No active items" />}
           </DestinationSection>
-          {historyItems.length > 0 ? (
+          <SmoothSectionPresence show={historyItems.length > 0}>
             <DestinationSection data-testid="workspace-done-card" title="Done" icon={<DestinationIcon name="check" />}>
-              <DataList>{historyItems.map((item) => renderWorkItem(item, { activity: true }))}</DataList>
+              <SmoothDataList>{historyItems.map((item) => renderWorkItem(item, { activity: true }))}</SmoothDataList>
             </DestinationSection>
-          ) : null}
+          </SmoothSectionPresence>
         </div>
         <DestinationSection
           title={scratchpadPrivateHidden ? "Scratchpad" : (
@@ -512,7 +518,7 @@ export function WorkspaceView({
 
       <ConfiguredAutomationsSection
         workspace={workspace}
-        automations={relatedAutomations}
+        automations={presented.relatedAutomations}
         loading={automationsLoading}
         error={automationsError}
         onNavigate={onNavigate}
