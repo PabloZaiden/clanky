@@ -116,6 +116,7 @@ export function LiveVoiceConversationPanel({
     ? "bottom-[calc(max(var(--wapp-safe-area-bottom,0px),0.375rem)+4.25rem)]"
     : "bottom-[max(var(--wapp-safe-area-bottom,0px),0.75rem)]";
   const actionsDisabled = voice.status !== "active" || voice.restarting || promoting;
+  const promoteDisabled = actionsDisabled || voice.processing;
 
   return (
     <section
@@ -134,7 +135,7 @@ export function LiveVoiceConversationPanel({
             type="button"
             size="sm"
             variant="ghost"
-            disabled={actionsDisabled}
+            disabled={promoteDisabled}
             onClick={onPromoteToQuickChat}
           >
             {promoting ? "Opening…" : "Continue in chat"}

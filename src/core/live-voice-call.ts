@@ -79,6 +79,7 @@ export class LiveVoiceCall {
   private delegationIntention: string | null = null;
   chatDeleted = false;
   started = false;
+  private promoting = false;
   lastHeartbeat = Date.now();
   closePromise?: Promise<LiveVoiceCallState>;
   replacement?: { controller: AbortController; settled: Promise<void>; callId?: string };
@@ -163,9 +164,30 @@ export class LiveVoiceCall {
     return [...this.operations, ...(this.chatBridge ? this.chatBridge.operations : [])];
   }
 
+  hasPendingWork(): boolean {
+    return this.state.processing
+      || this.delegations.size > 0
+      || this.operations.size > 0
+      || Boolean(this.chatBridge?.hasPendingWork());
+  }
+
+  beginPromotion(): void {
+    if (this.promoting) {
+      throw new DomainError("voice_live_busy", "This Live conversation is already being moved to chat.");
+    }
+    if (this.hasPendingWork()) {
+      throw new DomainError("voice_live_busy", "Wait for the current Live Voice turn to finish before continuing in chat.");
+    }
+    this.promoting = true;
+  }
+
+  cancelPromotion(): void {
+    this.promoting = false;
+  }
+
   private receive(event: LiveVoiceEvent): void {
     if (event.type === "session.input_transcript.delta" || event.type === "session.output_transcript.delta") {
-      if (!["closed", "failed"].includes(this.state.status)) {
+      if (!this.promoting && !["closed", "failed"].includes(this.state.status)) {
         this.conversation.transcript(event);
         this.chatBridge?.handleLiveEvent(event);
       }
@@ -188,6 +210,7 @@ export class LiveVoiceCall {
       this.fail("Live reported a session error. Check Voice settings.", providerFailureDetails(event, this.scope.credentials.apiKey));
       return;
     }
+    if (this.promoting) return;
     if (this.state.status !== "active" && this.state.status !== "connecting") return;
     if (this.chatBridge) {
       if (!this.chatRedactorMode) {

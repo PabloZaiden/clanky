@@ -126,6 +126,9 @@ function mediaStateKey(media: DesiredMediaState): string {
 interface BrowserCall {
   browser: LiveVoiceBrowser;
   controller: AbortController;
+  promoteController?: AbortController;
+  promoting?: boolean;
+  providerClosedDuringPromotion?: boolean;
   activityGeneration: number;
   desiredMedia: DesiredMediaState;
   acknowledgedMediaKey: string | null;
@@ -410,8 +413,21 @@ export function useLiveVoice(options: {
         cameraError: (message) => {
           if (active.current === call && !call.ending && mounted.current) toast.error(message);
         },
-        failure: (message) => { if (active.current) active.current.failed = message; void endRef.current(); },
-        closed: () => { void endRef.current(); },
+        failure: (message) => {
+          if (active.current === call && call.promoting) {
+            call.providerClosedDuringPromotion = true;
+            return;
+          }
+          if (active.current) active.current.failed = message;
+          void endRef.current();
+        },
+        closed: () => {
+          if (active.current === call && call.promoting) {
+            call.providerClosedDuringPromotion = true;
+            return;
+          }
+          void endRef.current();
+        },
       });
       call = {
         browser,
@@ -540,8 +556,12 @@ export function useLiveVoice(options: {
 
   const promoteToQuickChat = useCallback(async (): Promise<{ chatId: string; workspaceId: string; chat: Chat } | null> => {
     const call = active.current;
-    if (!call || call.starting || call.ending || !call.browser.callId) return null;
+    if (!call || call.starting || call.ending || call.promoting || !call.browser.callId) return null;
     const targetCallId = call.browser.callId;
+    const promoteController = new AbortController();
+    call.promoting = true;
+    call.providerClosedDuringPromotion = false;
+    call.promoteController = promoteController;
     clearTimeout(call.timer);
     clearTimeout(call.mediaSyncRetryTimer);
     call.mediaSyncRetryTimer = undefined;
@@ -550,20 +570,28 @@ export function useLiveVoice(options: {
         `/api/voice/live/${encodeURIComponent(targetCallId)}/promote`,
         {
           method: "POST",
-          signal: AbortSignal.any([call.controller.signal, AbortSignal.timeout(30_000)]),
+          signal: AbortSignal.any([promoteController.signal, AbortSignal.timeout(30_000)]),
           body: JSON.stringify({ clientId: getClankyClientId() }),
           headers: { "Content-Type": "application/json" },
           action: "Continue Live conversation in chat",
           fallbackMessage: "Could not continue this Live conversation in chat.",
         },
       );
+      call.promoting = false;
+      call.promoteController = undefined;
       await endSession({ playCue: false, skipServerClose: true });
       return promoted;
     } catch (error) {
-      if (mounted.current && !call.controller.signal.aborted) {
+      const providerClosed = Boolean(call.providerClosedDuringPromotion);
+      call.promoting = false;
+      call.promoteController = undefined;
+      call.providerClosedDuringPromotion = false;
+      if (mounted.current && !promoteController.signal.aborted) {
         toast.error(String(error));
       }
-      if (!call.ending && !call.starting && active.current === call) {
+      if (providerClosed) {
+        await endSession({ playCue: false });
+      } else if (!call.ending && !call.starting && active.current === call) {
         call.timer = setTimeout(() => void call.heartbeat?.(), 10_000);
       }
       return null;
@@ -573,11 +601,15 @@ export function useLiveVoice(options: {
   useEffect(() => { void active.current?.heartbeat?.(); }, [routeJson]);
   useEffect(() => {
     mounted.current = true;
-    const pagehide = (): void => { void endRef.current({ playCue: false }); };
+    const pagehide = (): void => {
+      active.current?.promoteController?.abort();
+      void endRef.current({ playCue: false });
+    };
     window.addEventListener("pagehide", pagehide);
     return () => {
       mounted.current = false;
       window.removeEventListener("pagehide", pagehide);
+      active.current?.promoteController?.abort();
       void endRef.current({ playCue: false });
     };
   }, []);

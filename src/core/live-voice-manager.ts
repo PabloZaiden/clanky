@@ -346,7 +346,17 @@ export class LiveVoiceManager {
     }
     const ephemeralChatId = call.state.chatId;
     const userId = call.scope.user.id;
-    const promotedChat = await liveVoiceContextService.promoteEphemeralChatToQuickChat(ephemeralChatId);
+    call.beginPromotion();
+    let promotedChat: Chat;
+    try {
+      const voiceHistory = call.conversation.peekHistory();
+      promotedChat = await liveVoiceContextService.promoteEphemeralChatToQuickChat(ephemeralChatId, {
+        voiceHistory,
+      });
+    } catch (error) {
+      call.cancelPromotion();
+      throw error;
+    }
     await this.closeCall(call);
     this.memory.deleteChat(userId, ephemeralChatId);
     await liveVoiceContextService.retireAndPurgeByChatId(ephemeralChatId);

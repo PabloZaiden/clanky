@@ -537,6 +537,15 @@ export class LiveVoiceChatBridge {
     }
   }
 
+  hasPendingWork(): boolean {
+    return this.chatActive
+      || this.pendingDelegation !== null
+      || this.sendingDelegation !== null
+      || this.pendingSettlement !== null
+      || this.delegationBusy
+      || this.inFlightOperations.size > 0;
+  }
+
   getContinuitySnapshot(): {
     seenMessageIds: string[];
   } {

@@ -34,6 +34,8 @@ export const CONTROL_INTERACTION_TAG = "clanky-control-interaction";
 const WORKSPACE_RESOURCES = new Set(["chat", "workspace"]);
 const EPHEMERAL_BLOCKED_TAGS = new Set(["files", "execution", "terminal"]);
 const EPHEMERAL_BLOCKED_PATH_RE = /\/(?:files|filesystem|exec|terminal|diff|plan|status-file|attachments\/upload)(?:\/|$)/;
+const LIVE_VOICE_BLOCKED_TAGS = new Set(["secrets"]);
+const LIVE_VOICE_BLOCKED_PATH_RE = /\/(?:secrets|credentials|api-key|live-api-key|webhook-url)(?:\/|$)/;
 const HOME_DISPATCH_BLOCKED_POST_PATHS = new Set([
   "/api/chats",
   "/api/chats/import-cli-session",
@@ -56,7 +58,10 @@ function isAllowedForHomeDispatch(entry: RouteCatalogEntry, method: HttpMethod):
 }
 
 function isAllowedForLiveVoice(entry: RouteCatalogEntry): boolean {
-  return isAllowedForEphemeralBase(entry);
+  if (!isAllowedForEphemeralBase(entry)) return false;
+  if (entry.tags.some((tag) => LIVE_VOICE_BLOCKED_TAGS.has(tag))) return false;
+  if (LIVE_VOICE_BLOCKED_PATH_RE.test(entry.path)) return false;
+  return true;
 }
 
 export interface ControlGrant {

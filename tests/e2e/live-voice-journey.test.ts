@@ -766,6 +766,48 @@ test("Live Voice runs chat-bound and Quick Chat-backed ephemeral global sessions
       body: JSON.stringify({ clientId: thirdClientId }),
     });
 
+    // Promoting while a Live Voice delegation is still unsettled returns 409 and preserves the active call.
+    await application.json(`/api/voice/live/${resetSession.call.id}/promote`, {
+      method: "POST",
+      body: JSON.stringify({ clientId }),
+    }, 409);
+
+    // Finish the delegated response continuation and add a voice-only spoken exchange before promoting.
+    await pollUntil(
+      () => fakeLive.sidebandEvents.filter((entry) => entry.callId === resetProviderCallId),
+      (events) => events.some((entry) => entry.event.type === "response.create"),
+      { description: "delegation continuation response.create sent", timeoutMs: LIFECYCLE_TIMEOUT_MS },
+    );
+    fakeLive.sendToSideband(resetProviderCallId, {
+      type: "response.event",
+      delegation_id: "del-global-promote-1",
+      event: { type: "response.created", response: { id: "resp-global-promote-2" } },
+    });
+    fakeLive.sendToSideband(resetProviderCallId, {
+      type: "response.event",
+      delegation_id: "del-global-promote-1",
+      event: { type: "response.completed", response: { id: "resp-global-promote-2" } },
+    });
+    fakeLive.sendToSideband(resetProviderCallId, {
+      type: "session.input_transcript.delta",
+      event_id: "evt-global-voice-only-in",
+      delta: "And remember invoice INV-9042.",
+      start_ms: 4000,
+      end_ms: 4300,
+    });
+    fakeLive.sendToSideband(resetProviderCallId, {
+      type: "session.output_transcript.delta",
+      event_id: "evt-global-voice-only-out",
+      delta: "Got it, keeping INV-9042 in mind.",
+      start_ms: 4350,
+      end_ms: 4700,
+    });
+    await pollUntil(
+      async () => (await application.json<Chat>(`/api/chats/${newEphemeralChatId}`)).data.state.status,
+      (status) => status === "idle",
+      { description: "ephemeral Live Voice chat settled to idle before promotion", timeoutMs: LIFECYCLE_TIMEOUT_MS },
+    );
+
     // Promoting the active Global Live Voice conversation creates a standalone Quick Chat, closes the call, and hard-deletes the ephemeral context.
     const promoted = (await application.json<{
       chatId: string;
@@ -788,8 +830,10 @@ test("Live Voice runs chat-bound and Quick Chat-backed ephemeral global sessions
     await pollUntil(
       async () => (await application.json<Snapshot>(`/api/chats/${promoted.chatId}/snapshot?full=1`)).data,
       (snapshot) => snapshot.transcript.messages.some((message) =>
-        message.role === "user" && message.content.includes("billing fix")),
-      { description: "promoted Quick Chat received Live Voice handoff", timeoutMs: LIFECYCLE_TIMEOUT_MS },
+        message.role === "user"
+        && message.content.includes("billing fix")
+        && message.content.includes("INV-9042")),
+      { description: "promoted Quick Chat received Live Voice handoff including voice-only exchanges", timeoutMs: LIFECYCLE_TIMEOUT_MS },
     );
 
     const promotedCallHeartbeat = (await application.json<{ status: string }>(`/api/voice/live/${resetSession.call.id}/heartbeat`, {

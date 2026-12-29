@@ -33,12 +33,14 @@ import {
   getActiveLiveVoiceContextForUser,
   getLiveVoiceContextByEphemeralChatId,
   insertLiveVoiceContext,
+  listAllLiveVoiceContexts,
   listExpiredOrRetiringLiveVoiceContexts,
   listOrphanedLiveVoiceChatIds,
   markLiveVoiceContextRetiring,
   touchLiveVoiceContextActivity,
   type StoredLiveVoiceContext,
 } from "../persistence/live-voice-contexts";
+import type { LiveVoiceHistoryMessage } from "./live-voice-memory";
 import {
   registerLiveVoiceAgent,
   unregisterLiveVoiceAgent,
@@ -205,31 +207,97 @@ async function cleanupEphemeralTempDirectory(
   }
 }
 
-function derivePromotedChatName(messages: readonly PersistedMessage[]): string {
-  const firstUser = messages.find((msg) => msg.role === "user" && msg.content.trim().length > 0);
+interface PromotionDialogueTurn {
+  role: "user" | "assistant";
+  text: string;
+}
+
+function normalizeDialogueText(text: string): string {
+  return text.replace(/\s+/gu, " ").trim().toLowerCase();
+}
+
+function collectPromotionDialogue(
+  messages: readonly PersistedMessage[],
+  voiceHistory: readonly LiveVoiceHistoryMessage[],
+): {
+  primary: PromotionDialogueTurn[];
+  extraVoice: PromotionDialogueTurn[];
+} {
+  const primary: PromotionDialogueTurn[] = [];
+  const primarySeen = new Set<string>();
+  for (const msg of messages) {
+    if (msg.role !== "user" && msg.role !== "assistant") continue;
+    const text = msg.content.trim();
+    if (!text) continue;
+    primary.push({ role: msg.role, text });
+    primarySeen.add(`${msg.role}:${normalizeDialogueText(text)}`);
+  }
+
+  const voiceTurns: PromotionDialogueTurn[] = [];
+  for (const entry of voiceHistory) {
+    if (entry.role !== "user" && entry.role !== "assistant") continue;
+    const text = entry.content[0]?.text?.trim() ?? "";
+    if (!text) continue;
+    voiceTurns.push({ role: entry.role, text });
+  }
+
+  if (primary.length === 0) {
+    return { primary: voiceTurns, extraVoice: [] };
+  }
+
+  const extraVoice = voiceTurns.filter(
+    (turn) => !primarySeen.has(`${turn.role}:${normalizeDialogueText(turn.text)}`),
+  );
+  return { primary, extraVoice };
+}
+
+function derivePromotedChatName(
+  messages: readonly PersistedMessage[],
+  voiceHistory: readonly LiveVoiceHistoryMessage[] = [],
+): string {
+  const { primary, extraVoice } = collectPromotionDialogue(messages, voiceHistory);
+  const firstUser = primary.find((turn) => turn.role === "user")
+    ?? extraVoice.find((turn) => turn.role === "user");
   if (!firstUser) return "Live Voice";
-  const cleaned = firstUser.content.replace(/\s+/gu, " ").trim();
+  const cleaned = firstUser.text.replace(/\s+/gu, " ").trim();
   if (!cleaned) return "Live Voice";
   if (cleaned.length <= MAX_PROMOTED_CHAT_NAME_CHARS) return cleaned;
   return `${cleaned.slice(0, MAX_PROMOTED_CHAT_NAME_CHARS - 1).trimEnd()}…`;
 }
 
-function buildPromotionHandoffPrompt(messages: readonly PersistedMessage[]): string | null {
-  const dialogue = messages
-    .filter((msg) => (msg.role === "user" || msg.role === "assistant") && msg.content.trim().length > 0);
-  if (dialogue.length === 0) return null;
+function buildPromotionHandoffPrompt(
+  messages: readonly PersistedMessage[],
+  voiceHistory: readonly LiveVoiceHistoryMessage[] = [],
+): string | null {
+  const { primary, extraVoice } = collectPromotionDialogue(messages, voiceHistory);
+  const combined: Array<{ prefix?: string; line: string }> = [
+    ...primary.map((turn) => ({
+      line: `${turn.role === "user" ? "User" : "Assistant"}: ${turn.text}`,
+    })),
+    ...(extraVoice.length > 0
+      ? [
+          { prefix: "", line: "Additional spoken voice exchanges:" },
+          ...extraVoice.map((turn) => ({
+            line: `${turn.role === "user" ? "User" : "Assistant"}: ${turn.text}`,
+          })),
+        ]
+      : []),
+  ];
+  if (combined.length === 0) return null;
 
   const lines: string[] = [];
   let totalChars = 0;
-  for (let i = dialogue.length - 1; i >= 0; i--) {
-    const msg = dialogue[i]!;
-    const label = msg.role === "user" ? "User" : "Assistant";
-    const entry = `${label}: ${msg.content.trim()}`;
-    if (totalChars + entry.length + 2 > MAX_PROMOTION_HANDOFF_CHARS && lines.length > 0) {
+  for (let i = combined.length - 1; i >= 0; i--) {
+    const item = combined[i]!;
+    const entryLen = item.line.length + (item.prefix !== undefined ? 2 : 0) + 2;
+    if (totalChars + entryLen > MAX_PROMOTION_HANDOFF_CHARS && lines.length > 0) {
       break;
     }
-    lines.push(entry);
-    totalChars += entry.length + 2;
+    lines.push(item.line);
+    if (item.prefix !== undefined) {
+      lines.push(item.prefix);
+    }
+    totalChars += entryLen;
   }
   lines.reverse();
 
@@ -466,19 +534,43 @@ export class LiveVoiceContextService {
       });
       return created;
     } catch (error) {
-      // Clean up partial provisioning resources best-effort.
+      // Clean up partial provisioning resources; retain a retiring tracking row if cleanup fails so maintenance retries.
+      let chatCleaned = !ephemeralChatId;
+      let tempCleaned = !tempDir;
       if (ephemeralChatId) {
         unregisterLiveVoiceAgent(ephemeralChatId);
-        await chatManager.deleteChat(ephemeralChatId).catch(() => {});
+        try {
+          await chatManager.deleteChat(ephemeralChatId);
+          chatCleaned = true;
+        } catch (cleanupError) {
+          if (isDomainError(cleanupError) && (cleanupError.code === "chat_not_found" || cleanupError.code === "not_found")) {
+            chatCleaned = true;
+          } else {
+            log.warn("Failed to clean up partial Global Live Voice chat; retaining retiring row for retry", {
+              contextId,
+              chatId: ephemeralChatId,
+              error: String(cleanupError),
+            });
+          }
+        }
       }
       if (tempDir) {
-        await cleanupEphemeralTempDirectory(
+        tempCleaned = await cleanupEphemeralTempDirectory(
           target.workspace.executionHostBinding,
           target.workspace.directory,
           tempDir,
-        ).catch(() => {});
+        ).catch(() => false);
       }
-      await deleteLiveVoiceContextRow(contextId).catch(() => {});
+      if (chatCleaned && tempCleaned) {
+        await deleteLiveVoiceContextRow(contextId).catch(() => {});
+      } else {
+        await markLiveVoiceContextRetiring(contextId).catch(() => {});
+        await clearLiveVoiceContextResources(contextId, {
+          clearChat: chatCleaned && Boolean(ephemeralChatId),
+          clearTempDir: tempCleaned && Boolean(tempDir),
+        }).catch(() => {});
+        this.startMaintenance();
+      }
       throw error;
     }
   }
@@ -535,14 +627,27 @@ export class LiveVoiceContextService {
    * Promotes an ephemeral Global Live Voice conversation into a new standalone chat
    * inside the Quick Chat workspace, seeded with the conversation transcript.
    */
-  async promoteEphemeralChatToQuickChat(ephemeralChatId: string): Promise<Chat> {
+  async promoteEphemeralChatToQuickChat(
+    ephemeralChatId: string,
+    options: { voiceHistory?: readonly LiveVoiceHistoryMessage[] } = {},
+  ): Promise<Chat> {
     const target = await this.requireQuickChatTarget();
     const ephemeralChat = await chatManager.getChat(ephemeralChatId);
     if (!ephemeralChat || ephemeralChat.config.scope !== "live_voice" || ephemeralChat.config.deletedAt) {
       throw new DomainError("chat_not_found", "The Global Live Voice conversation is no longer available.");
     }
+    if (
+      ACTIVE_CHAT_STATUSES.has(ephemeralChat.state.status)
+      || (ephemeralChat.state.queuedMessages?.length ?? 0) > 0
+    ) {
+      throw new DomainError(
+        "voice_live_busy",
+        "Wait for the current Live Voice turn to finish before continuing in chat.",
+      );
+    }
 
     const messages = ephemeralChat.state.messages;
+    const voiceHistory = options.voiceHistory ?? [];
     const useWorktree = target.workspace.workspaceType === "multi-git"
       ? true
       : target.workspace.workspaceType === "git"
@@ -551,24 +656,26 @@ export class LiveVoiceContextService {
 
     const promotedChat = await chatManager.createChat({
       workspaceId: target.workspace.id,
-      name: derivePromotedChatName(messages),
+      name: derivePromotedChatName(messages, voiceHistory),
       modelProviderID: target.model.providerID,
       modelID: target.model.modelID,
       modelVariant: target.model.variant,
       useWorktree,
     });
 
-    const handoffPrompt = buildPromotionHandoffPrompt(messages);
+    const handoffPrompt = buildPromotionHandoffPrompt(messages, voiceHistory);
     if (handoffPrompt) {
       try {
         await chatManager.sendMessage(promotedChat.config.id, {
           message: handoffPrompt,
         });
       } catch (error) {
-        log.warn("Promoted Quick Chat was created but handoff message failed", {
+        log.warn("Promoted Quick Chat handoff failed; cleaning up empty destination chat", {
           promotedChatId: promotedChat.config.id,
           error: String(error),
         });
+        await chatManager.deleteChat(promotedChat.config.id).catch(() => {});
+        throw error;
       }
     }
 
@@ -656,6 +763,7 @@ export class LiveVoiceContextService {
         clearChat: chatCleaned && Boolean(chatId),
         clearTempDir: tempCleaned && Boolean(stored.tempDir),
       });
+      this.startMaintenance();
       return false;
     } finally {
       this.purgingIds.delete(stored.id);
@@ -727,8 +835,9 @@ export class LiveVoiceContextService {
       }
     }
 
-    const active = await getActiveLiveVoiceContextForUser(userId);
-    if (active) {
+    const remainingForUser = (await listAllLiveVoiceContexts())
+      .some((entry) => entry.userId === userId);
+    if (remainingForUser) {
       this.startMaintenance();
     }
 

@@ -82,6 +82,9 @@ async function prepareHtml(context: ControlToolContext, source: HtmlSource) {
   if (!(authority instanceof ControlOperationAuthority)) throw new DomainError("html_chat_unavailable", "HTML tools require an execution-owned control session.");
   const grant = await authority.revalidate();
   if (grant.htmlArtifacts !== 1) throw new DomainError("html_host_unsupported", "Update the execution host to support native HTML artifacts.");
+  if (grant.liveVoice && source.path !== undefined) {
+    throw new DomainError("html_source_invalid", "Live Voice HTML visuals must pass inline html rather than a host file path.");
+  }
   const chatId = origin?.current.chat;
   if (!chatId || !grant.executionHostBinding) throw new DomainError("html_chat_unavailable", "HTML tools require an active chat execution.");
   await requireControlChat(grant, chatId);
@@ -129,8 +132,10 @@ async function prepareHtml(context: ControlToolContext, source: HtmlSource) {
       if (!href) continue;
       externalBase = isExternal(href.value);
       if (!externalBase) {
-        const base = new URL(href.value, pathToFileURL(`${baseDirectory}/`));
-        baseDirectory = fileURLToPath(new URL(".", base));
+        if (!grant.liveVoice) {
+          const base = new URL(href.value, pathToFileURL(`${baseDirectory}/`));
+          baseDirectory = fileURLToPath(new URL(".", base));
+        }
         node.attrs = node.attrs.filter((attribute) => attribute.name !== "href");
       }
       break;
@@ -170,6 +175,9 @@ async function prepareHtml(context: ControlToolContext, source: HtmlSource) {
             bytes = loaded.bytes;
           }
         } else {
+          if (grant.liveVoice) {
+            throw new DomainError("html_resource_unavailable", `Host filesystem references are not permitted in Live Voice HTML visuals: ${reference}`);
+          }
           const file = reference.startsWith("file:") ? fileURLToPath(reference) : decodeURIComponent(reference.split(/[?#]/, 1)[0]!);
           bytes = await readFile(executor, posix.resolve(baseDirectory, file), HTML_IMAGE_MAX_BYTES, signal);
         }
