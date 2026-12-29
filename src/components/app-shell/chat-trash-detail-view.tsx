@@ -28,24 +28,23 @@ export function ChatTrashDetailView({
   onLoaded: (chat: TrashedChat | null) => void;
 }) {
   const resource = useTrashedChatSnapshot(chatId);
-  const trashedChat = useMemo<TrashedChat | null>(() => {
-    if (resource.snapshot) {
-      return {
-        id: resource.snapshot.config.id,
-        name: resource.snapshot.config.name,
-        workspaceId: resource.snapshot.config.workspaceId ?? null,
-        origin: resource.snapshot.origin,
-        isPrivate: resource.snapshot.isPrivate,
-        deletedAt: resource.snapshot.deletedAt,
-        expiresAt: resource.snapshot.expiresAt,
-      };
-    }
-    return resource.notFound ? null : initialChat;
-  }, [initialChat, resource.notFound, resource.snapshot]);
+  const loadedChat = useMemo<TrashedChat | null>(() => {
+    if (!resource.snapshot) return null;
+    return {
+      id: resource.snapshot.config.id,
+      name: resource.snapshot.config.name,
+      workspaceId: resource.snapshot.config.workspaceId ?? null,
+      origin: resource.snapshot.origin,
+      isPrivate: resource.snapshot.isPrivate,
+      deletedAt: resource.snapshot.deletedAt,
+      expiresAt: resource.snapshot.expiresAt,
+    };
+  }, [resource.snapshot]);
+  const trashedChat = loadedChat ?? (resource.notFound ? null : initialChat);
 
   useEffect(() => {
-    onLoaded(trashedChat);
-  }, [onLoaded, trashedChat]);
+    onLoaded(loadedChat);
+  }, [loadedChat, onLoaded]);
 
   useEffect(() => () => {
     onLoaded(null);

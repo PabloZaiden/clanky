@@ -35,6 +35,8 @@ export function useTrashedChatSnapshot(chatId: string) {
   const etagRef = useRef<string | null>(null);
   const snapshotControllerRef = useRef<AbortController | null>(null);
   const historyControllerRef = useRef<AbortController | null>(null);
+  const initialLoadSettledRef = useRef(false);
+  const subscribedGenerationRef = useRef<number | null>(null);
 
   const setTranscript = useCallback(
     (next: ChatTranscript | ((current: ChatTranscript) => ChatTranscript)) => {
@@ -106,6 +108,7 @@ export function useTrashedChatSnapshot(chatId: string) {
     } finally {
       if (snapshotControllerRef.current === controller) {
         snapshotControllerRef.current = null;
+        initialLoadSettledRef.current = true;
         setLoading(false);
         if (options.full) setLoadingTranscript(false);
       }
@@ -114,6 +117,7 @@ export function useTrashedChatSnapshot(chatId: string) {
 
   useEffect(() => {
     etagRef.current = null;
+    initialLoadSettledRef.current = false;
     historyControllerRef.current?.abort();
     historyControllerRef.current = null;
     setSnapshot(null);
@@ -131,6 +135,13 @@ export function useTrashedChatSnapshot(chatId: string) {
   useRealtime({
     resources: ["trash"],
     trackLastEvent: false,
+    onSubscribed: (activation) => {
+      const reconnected = subscribedGenerationRef.current !== null;
+      subscribedGenerationRef.current = activation.generation;
+      if (reconnected || initialLoadSettledRef.current) {
+        void loadSnapshot({ revalidate: true });
+      }
+    },
     onEvent: () => {
       void loadSnapshot({ revalidate: true });
     },
