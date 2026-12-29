@@ -51,8 +51,9 @@ export function buildServerSidebarNodes({
         [],
         context.showPrivateItems,
       );
+      const relayName = host.meshRelayName?.trim();
       const subtitle = host.ref.kind === "mesh" && host.meshRouteKind === "relay"
-        ? "Connected via relay"
+        ? (relayName ? `Connected via ${relayName}` : "Connected via relay")
         : host.endpoint ?? (
             host.ref.kind === "local" ? "This server" : "Endpoint unavailable"
           );

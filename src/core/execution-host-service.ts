@@ -32,6 +32,10 @@ import {
   listActiveWorkerRegistrations,
   listGloballyDiscoverableWorkerRegistrations,
 } from "../persistence/mesh";
+import {
+  listControllerRelayPairings,
+  type ControllerRelayPairing,
+} from "../persistence/controller-relay-pairing";
 import { getMeshWorkerDisplayName, type MeshWorkerRegistration } from "@/shared/mesh";
 import { HARNESS_ADAPTER_IDS } from "@/shared/harness-events";
 import { meshWorkerRouteVersion } from "./mesh-route-version";
@@ -178,6 +182,11 @@ export class ExecutionHostService {
     const includeGlobal = scope === "all" || scope === "global";
     const includePrivate = scope === "all" || scope === "private";
     const descriptors: ExecutionHostDescriptor[] = [];
+    let relayPairingsPromise: Promise<ControllerRelayPairing[]> | null = null;
+    const getRelayPairings = (): Promise<ControllerRelayPairing[]> => {
+      relayPairingsPromise ??= listControllerRelayPairings();
+      return relayPairingsPromise;
+    };
     const identity = await ensureLocalMeshNodeIdentity();
     const localRuntime = createExecutionHostRuntimeSnapshot(
       process.platform,
@@ -196,6 +205,7 @@ export class ExecutionHostService {
         name: identity.execution?.name || identity.instanceName || "Local",
         endpoint: identity.execution?.endpoint ?? identity.meshEndpoint,
         meshRouteKind: null,
+        meshRelayName: null,
         repositoriesBasePath: identity.execution?.repositoriesBasePath ?? null,
         preferredModel: identity.execution?.preferredModel ?? null,
         configurationRevision: identity.execution?.revision ?? 1,
@@ -213,7 +223,7 @@ export class ExecutionHostService {
         if (worker.workerNodeId === identity.nodeId || !worker.workerAcceptRemoteExecution) {
           continue;
         }
-        descriptors.push(await this.describeMeshWorker(worker, userId));
+        descriptors.push(await this.describeMeshWorker(worker, userId, getRelayPairings));
       }
     }
 
@@ -231,7 +241,7 @@ export class ExecutionHostService {
         if (!persisted || persisted.revokedAt) {
           continue;
         }
-        descriptors.push(await this.describeMeshWorker(worker, userId, persisted));
+        descriptors.push(await this.describeMeshWorker(worker, userId, getRelayPairings, persisted));
       }
     }
 
@@ -244,7 +254,7 @@ export class ExecutionHostService {
       if (!worker || !executionHostRefsEqual(getWorkerRegistrationExecutionHostRef(worker), additionalHost)) {
         throw new DomainError("execution_host_unavailable", "The workspace worker execution host is unavailable.");
       }
-      descriptors.push(await this.describeMeshWorker(worker, userId));
+      descriptors.push(await this.describeMeshWorker(worker, userId, getRelayPairings));
     }
 
     return descriptors;
@@ -253,6 +263,7 @@ export class ExecutionHostService {
   private async describeMeshWorker(
     worker: MeshWorkerRegistration,
     userId: string,
+    getRelayPairings: () => Promise<ControllerRelayPairing[]>,
     privateHost?: PersistedExecutionHost,
   ): Promise<ExecutionHostDescriptor> {
     const ref = getWorkerRegistrationExecutionHostRef(worker);
@@ -280,6 +291,15 @@ export class ExecutionHostService {
         log.warn("Harness adapter availability could not be verified", { workerNodeId: worker.workerNodeId, code: error.code });
       }
     }
+    let meshRelayName: string | null = null;
+    if (worker.route.kind === "relay") {
+      const relayRoute = worker.route;
+      const pairing = (await getRelayPairings()).find(
+        (candidate) => candidate.relayUrl === relayRoute.relayUrl
+          && candidate.relayFingerprint === relayRoute.relayFingerprint,
+      );
+      meshRelayName = pairing?.name ?? null;
+    }
     return {
       ref: host.ref,
       targetKey: host.targetKey,
@@ -288,6 +308,7 @@ export class ExecutionHostService {
       reportedName: worker.workerInstanceName,
       endpoint: worker.workerEndpoint,
       meshRouteKind: worker.route.kind,
+      meshRelayName,
       repositoriesBasePath: worker.workerDirectory,
       preferredModel: null,
       configurationRevision: worker.workerConfigRevision,
