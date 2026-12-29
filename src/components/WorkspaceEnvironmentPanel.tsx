@@ -1,64 +1,145 @@
-import { useState } from "react";
-import { ConfirmDialog, ErrorState, LoadingState, Panel, useLiveQuery } from "@pablozaiden/webapp/web";
-import { CLANKY_REALTIME_RESOURCES } from "@/shared/realtime";
-import type { WorkspaceEnvironmentStatus } from "@/contracts";
-import { apiRequest } from "../lib/api-client";
+import { ErrorState, Panel, type WebAppRoute } from "@pablozaiden/webapp/web";
+import type { ExecutionHostDescriptor, Workspace } from "@/shared";
+import type { UseProvisioningJobResult } from "../hooks/useProvisioningJob";
 import { Button, StatusBadge } from "./common";
+import {
+  getEnvironmentBadge,
+  useWorkspaceEnvironment,
+  WorkspaceEnvironmentConfirmModal,
+} from "./workspace-environment";
 
-export function WorkspaceEnvironmentPanel({ workspaceId, name }: { workspaceId: string; name: string }) {
-  const path = `/api/workspaces/${encodeURIComponent(workspaceId)}/environment`;
-  const query = useLiveQuery<WorkspaceEnvironmentStatus>({
-    load: async (signal) => await apiRequest<WorkspaceEnvironmentStatus>(path, {
-      signal, action: "Read workspace environment", fallbackMessage: "Cannot inspect the environment on its provisioning host.",
-    }),
-    realtime: { resources: [CLANKY_REALTIME_RESOURCES.workspaces, CLANKY_REALTIME_RESOURCES.provisioningJobs, CLANKY_REALTIME_RESOURCES.mesh] },
-    deps: [workspaceId],
+export interface WorkspaceEnvironmentPanelProps {
+  workspace: Workspace;
+  executionHosts?: readonly ExecutionHostDescriptor[];
+  provisioning?: Pick<UseProvisioningJobResult, "jobs" | "starting" | "error" | "startJob">;
+  onNavigate?: (route: WebAppRoute) => void;
+}
+
+export function WorkspaceEnvironmentPanel({
+  workspace,
+  executionHosts,
+  provisioning,
+  onNavigate,
+}: WorkspaceEnvironmentPanelProps) {
+  const env = useWorkspaceEnvironment({
+    workspace,
+    executionHosts,
+    provisioning,
+    onNavigate,
+    returnView: "workspace",
   });
-  const [confirm, setConfirm] = useState<"stop" | "remove" | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  async function mutate() {
-    if (!confirm) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await apiRequest(confirm === "stop" ? `${path}/stop` : path, {
-        method: confirm === "stop" ? "POST" : "DELETE",
-        headers: { "Content-Type": "application/json" },
-        ...(confirm === "remove" ? { body: JSON.stringify({ resetCredentials: false }) } : {}),
-        action: confirm === "stop" ? "Stop workspace environment" : "Remove workspace container",
-        fallbackMessage: "The environment operation could not be confirmed. Inspect the provisioning host before retrying.",
-      });
-      setConfirm(null);
-      await query.refresh();
-    } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
-    finally { setBusy(false); }
-  }
+
+  if (!env.managed) return null;
+
+  const { viewState } = env;
+  if (viewState.kind === "loading") return null;
+  if (viewState.kind === "running" && !env.actionError) return null;
+
+  const badge = getEnvironmentBadge(viewState);
+  const remoteUser = "status" in viewState ? viewState.status.remoteUser : null;
+
+  const headerActions = (() => {
+    switch (viewState.kind) {
+      case "busy":
+        return env.canNavigate ? (
+          <Button variant="primary" onClick={env.openLogs}>View logs</Button>
+        ) : null;
+      case "unavailable":
+        return (
+          <Button variant="primary" disabled={env.busy} onClick={() => void env.refresh()}>
+            Retry
+          </Button>
+        );
+      case "update_pending":
+        return (
+          <>
+            {env.canProvision ? (
+              <Button variant="primary" disabled={env.busy} onClick={env.requestRestart}>
+                Restart
+              </Button>
+            ) : null}
+            <Button disabled={env.busy} onClick={() => void env.refresh()}>Refresh</Button>
+          </>
+        );
+      case "stopped":
+        return (
+          <>
+            {env.canProvision ? (
+              <Button
+                variant="primary"
+                disabled={env.busy}
+                loading={env.startingJob}
+                onClick={() => void env.startOrRecreate()}
+              >
+                Start
+              </Button>
+            ) : null}
+            {env.canProvision && env.canNavigate ? (
+              <Button disabled={env.busy} onClick={env.openRebuild}>Rebuild</Button>
+            ) : null}
+            <Button disabled={env.busy} onClick={() => void env.refresh()}>Refresh</Button>
+          </>
+        );
+      case "removed":
+        return (
+          <>
+            {env.canProvision ? (
+              <Button
+                variant="primary"
+                disabled={env.busy}
+                loading={env.startingJob}
+                onClick={() => void env.startOrRecreate()}
+              >
+                Recreate
+              </Button>
+            ) : null}
+            {env.canProvision && env.canNavigate ? (
+              <Button disabled={env.busy} onClick={env.openRebuild}>Rebuild</Button>
+            ) : null}
+            <Button disabled={env.busy} onClick={() => void env.refresh()}>Refresh</Button>
+          </>
+        );
+      case "running":
+        return <Button disabled={env.busy} onClick={() => void env.refresh()}>Refresh</Button>;
+    }
+  })();
+
   return (
-    <Panel title="Environment" actions={<Button onClick={() => void query.refresh()} disabled={busy}>Refresh</Button>}>
-      {!query.data && !query.error ? <LoadingState title="Reading environment" /> : null}
-      {query.error || error ? <ErrorState title="Environment unavailable" description={error ?? String(query.error)} /> : null}
-      {query.data ? (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <StatusBadge variant={query.data.running ? "completed" : "warning"}>{query.data.running ? "Running" : "Stopped"}</StatusBadge>
-            {query.data.remoteUser ? <span className="text-sm">Tooling user: {query.data.remoteUser}</span> : null}
+    <>
+      <Panel title="Environment" actions={headerActions} data-testid="workspace-environment-panel">
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+            <StatusBadge variant={badge.variant}>{badge.label}</StatusBadge>
+            {viewState.kind === "busy" ? (
+              <span className="text-(--wapp-muted)">{viewState.stepLabel}</span>
+            ) : (
+              <>
+                {env.hostName ? <span className="text-(--wapp-muted)">{env.hostName}</span> : null}
+                {remoteUser ? <span className="text-(--wapp-muted)">Tooling user: {remoteUser}</span> : null}
+              </>
+            )}
           </div>
-          {query.data.updateWarning ? <p role="status" className="text-sm text-amber-700 dark:text-amber-300">{query.data.updateWarning}</p> : null}
-          <div className="flex flex-wrap justify-end gap-2">
-            <Button onClick={() => setConfirm("stop")} disabled={busy || !query.data.running}>Stop</Button>
-            <Button onClick={() => setConfirm("remove")} disabled={busy}>Remove container</Button>
-          </div>
+          {viewState.kind === "update_pending" ? (
+            <p role="status" className="text-sm text-amber-700 dark:text-amber-300">
+              {viewState.warning}
+            </p>
+          ) : null}
+          {viewState.kind === "unavailable" ? (
+            <ErrorState title="Environment unavailable" description={viewState.message} />
+          ) : null}
+          {env.actionError ? (
+            <ErrorState title="Environment operation failed" description={env.actionError} />
+          ) : null}
         </div>
-      ) : null}
-      <ConfirmDialog
-        open={confirm !== null} loading={busy} title={confirm === "remove" ? `Remove ${name}'s container?` : `Stop ${name}'s environment?`}
-        message={confirm === "remove"
-          ? "Active agents and terminals will stop. Source and private credentials are preserved; restart or rebuild can recreate the container."
-          : "Active agents and terminals in this environment will stop."}
-        confirmLabel={confirm === "remove" ? "Remove container" : "Stop"}
-        danger={confirm === "remove"} onCancel={() => setConfirm(null)} onConfirm={() => void mutate()}
+      </Panel>
+
+      <WorkspaceEnvironmentConfirmModal
+        workspaceName={workspace.name}
+        action={env.confirm}
+        loading={env.busy}
+        onCancel={env.cancelConfirm}
+        onConfirm={() => void env.confirmPendingAction()}
       />
-    </Panel>
+    </>
   );
 }

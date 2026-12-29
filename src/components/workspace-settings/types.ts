@@ -1,11 +1,16 @@
+import type { WebAppRoute } from "@pablozaiden/webapp/web";
 import type { ServerSettings, ConnectionStatus } from "@/shared/settings";
 import type { Workspace } from "@/shared/workspace";
-import type { ExecutionHostRef } from "@/shared";
+import type { ExecutionHostDescriptor, ExecutionHostRef } from "@/shared";
 import type { DeleteWorkspaceRequest, UpdateWorkspaceRequest } from "@/contracts/schemas/workspace";
+import type { UseProvisioningJobResult } from "../../hooks/useProvisioningJob";
 
 export interface WorkspaceSettingsFormProps {
   workspace: Workspace;
   status: ConnectionStatus | null;
+  executionHosts?: readonly ExecutionHostDescriptor[];
+  provisioning?: Pick<UseProvisioningJobResult, "jobs" | "starting" | "error" | "startJob">;
+  onNavigate?: (route: WebAppRoute) => void;
   onSave: (request: UpdateWorkspaceRequest) => Promise<boolean>;
   /** Refresh workspace surfaces after its icon changes */
   onWorkspaceIconChanged?: () => Promise<void>;

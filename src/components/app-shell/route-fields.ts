@@ -29,6 +29,9 @@ export function getProvisioningReturnRoute(route: WebAppRoute): WebAppRoute {
   if (returnView === "workspace" && returnId) {
     return { view: "workspace", workspaceId: returnId };
   }
+  if (returnView === "workspace-settings" && returnId) {
+    return { view: "workspace-settings", workspaceId: returnId };
+  }
   const returnKind = getRouteString(route, "returnKind");
   if (
     returnView === "execution-host"

@@ -1,11 +1,14 @@
-import type { Workspace } from "@/shared";
+import type { ExecutionHostDescriptor, Workspace } from "@/shared";
 import type { UseDashboardDataResult } from "../../hooks/useDashboardData";
+import type { UseProvisioningJobResult } from "../../hooks/useProvisioningJob";
 import { WorkspaceSettingsForm } from "../workspace-settings";
 import { ErrorState, LoadingState, log, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
 import type { UseWorkspaceSettingsShellResult } from "./use-workspace-settings-shell";
 
 interface WorkspaceSettingsViewProps {
   selectedWorkspace: Workspace;
+  executionHosts: ExecutionHostDescriptor[];
+  provisioning: UseProvisioningJobResult;
   workspaceSettings: UseWorkspaceSettingsShellResult;
   dashboardData: UseDashboardDataResult;
   refreshWorkspaces: () => Promise<void>;
@@ -15,6 +18,8 @@ interface WorkspaceSettingsViewProps {
 
 export function WorkspaceSettingsView({
   selectedWorkspace,
+  executionHosts,
+  provisioning,
   workspaceSettings,
   dashboardData,
   refreshWorkspaces,
@@ -48,6 +53,9 @@ export function WorkspaceSettingsView({
             key={loadedWorkspace.id}
             workspace={loadedWorkspace}
             status={workspaceStatus}
+            executionHosts={executionHosts}
+            provisioning={provisioning}
+            onNavigate={navigateWithinShell}
             onSave={async (request) => {
               const success = await updateWorkspaceSettings(request);
               if (success) {
