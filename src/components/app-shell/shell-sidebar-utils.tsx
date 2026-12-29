@@ -217,6 +217,8 @@ export function getSidebarNodePrimaryAction(node: SidebarNode) {
       return node.actions?.find((action) => action.id === "new-chat");
     case "automation":
       return node.actions?.find((action) => action.id === "run-automation");
+    case "trash":
+      return node.actions?.find((action) => action.id === "restore");
     default:
       return undefined;
   }
@@ -228,6 +230,10 @@ export function getHeaderOwnerRoute(route: WebAppRoute): WebAppRoute | null {
     case "chat-transcript":
       return getRouteString(route, "chatId")
         ? { view: "chat", chatId: getRouteString(route, "chatId")! }
+        : null;
+    case "trash":
+      return getRouteString(route, "chatId")
+        ? { view: "trash", chatId: getRouteString(route, "chatId")! }
         : null;
     case "terminal":
       return getRouteString(route, "terminalSessionId")

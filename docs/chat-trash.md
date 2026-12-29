@@ -11,8 +11,10 @@ chats in the same workspace. Restoring or permanently deleting the chat waits
 for its cleanup. A retained Mesh session still requires
 [confirmation that remote work stopped](mesh-worker.md#controller-reconnection) before the move.
 
-Trash entries have a uniform, borderless presentation, including when opened
-from an individual deleted chat's sidebar entry.
+Opening a trashed chat from the Trash list or sidebar shows its full
+conversation in read-only mode (messages, expandable tool details, attachments
+and HTML renders) without a composer, with **Restore** and **Delete
+permanently** available when the user has write access.
 
 ## Recover and delete
 
@@ -74,6 +76,10 @@ was installed cannot be recovered.
 | --- | --- |
 | Move a chat to Trash | `DELETE /api/chats/:id` |
 | List Trash | `GET /api/trash` |
+| Read-only chat snapshot | `GET /api/trash/:id/snapshot` |
+| Read-only tool-call details | `GET /api/trash/:id/tool-calls/:toolCallId` |
+| Read-only original attachment | `GET /api/trash/:id/messages/:messageId/attachments/:attachmentId` |
+| Read-only HTML render artifact | `GET /api/trash/:id/html-renders/:artifactId` |
 | Restore | `POST /api/trash/:id/restore` |
 | Delete permanently | `DELETE /api/trash/:id` |
 | Empty Trash | `DELETE /api/trash` |

@@ -82,6 +82,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
   toolPathDisplayRoot,
   fileLinkContext,
   githubReferenceScope,
+  htmlRenderBaseUrl,
   onLoadToolDetails,
   hasOlderTranscript = false,
   onLoadMoreTranscript,
@@ -458,6 +459,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
                     spacingClass={spacingClass}
                     markdownEnabled={markdownEnabled}
                     fileLinkContext={resolvedFileLinkContext}
+                    htmlRenderBaseUrl={htmlRenderBaseUrl}
                   />
                 );
               }

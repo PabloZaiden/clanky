@@ -24,6 +24,7 @@ import type {
   ExecutionHostDescriptor,
   Workspace,
 } from "@/shared";
+import type { TrashedChat } from "@/contracts/schemas/chat-trash";
 import { Badge, getAutomationStatusBadgeVariant, StateText, StatusBadge, WorkspaceIconMark } from "../common";
 import { automationStatusLabel } from "./shell-sidebar-automation";
 
@@ -44,6 +45,7 @@ interface UseShellHeaderOptions {
   chatId: string | undefined;
   composeKind: string | undefined;
   selectedChat: Chat | null;
+  selectedTrashedChat: TrashedChat | null;
   selectedWorkspace: Workspace | null;
   composeWorkspace: Workspace | null;
   composeExecutionHost: ExecutionHostDescriptor | null;
@@ -215,6 +217,7 @@ export function useShellHeader({
   chatId,
   composeKind,
   selectedChat,
+  selectedTrashedChat,
   selectedWorkspace,
   composeWorkspace,
   composeExecutionHost,
@@ -298,8 +301,23 @@ export function useShellHeader({
           : { title: "Workspace settings" };
       case "scratchpad":
         return { title: "Scratchpad", scopeSubtitle };
-      case "trash":
+      case "trash": {
+        const trashedChatId = getRouteString(route, "chatId");
+        if (trashedChatId) {
+          const trashedWorkspace = selectedTrashedChat?.workspaceId
+            ? workspaces.find((item) => item.id === selectedTrashedChat.workspaceId)
+            : undefined;
+          return {
+            title: selectedTrashedChat?.name ?? nodeModel?.title ?? "Trash",
+            scopeSubtitle: selectedTrashedChat?.origin
+              ?? (trashedWorkspace ? getWorkspaceDisplayName(trashedWorkspace) : undefined),
+            scopeWorkspace: trashedWorkspace,
+            badge: "In Trash",
+            badgeVariant: "disabled",
+          };
+        }
         return { title: "Trash" };
+      }
       case "execution-host":
         return nodeModel ?? { title: "Execution server" };
       case "execution-host-files":
@@ -392,6 +410,7 @@ export function useShellHeader({
     route,
     selectedAutomation,
     selectedChat,
+    selectedTrashedChat,
     selectedWorkspace,
     terminalSessions,
     workspaces,

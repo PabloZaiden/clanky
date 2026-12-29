@@ -327,6 +327,35 @@ test("parent-linked subagent chats stay out of standalone listings, appear in pa
     const trashPage = (await application.json<{ items: Array<{ id: string }> }>("/api/trash")).data;
     expect(trashPage.items.map((item) => item.id)).toEqual([parent.config.id]);
 
+    // Trashed standalone chats expose a read-only Trash snapshot while staying unavailable via ordinary chat reads.
+    const trashedSnapshotRes = await application.request(`/api/trash/${parent.config.id}/snapshot`);
+    expect(trashedSnapshotRes.status).toBe(200);
+    const trashedEtag = trashedSnapshotRes.headers.get("ETag");
+    expect(trashedEtag).toBeTruthy();
+    const trashedSnapshot = await trashedSnapshotRes.json() as {
+      config: { id: string; name: string };
+      origin: string;
+      deletedAt: string;
+      expiresAt: string;
+      transcript: { messages: Array<{ id: string }> };
+    };
+    expect(trashedSnapshot.config.id).toBe(parent.config.id);
+    expect(trashedSnapshot.origin).toBeTruthy();
+    expect(trashedSnapshot.deletedAt).toBeTruthy();
+    expect(trashedSnapshot.expiresAt).toBeTruthy();
+    expect(Array.isArray(trashedSnapshot.transcript.messages)).toBe(true);
+    const trashedNotModified = await application.request(`/api/trash/${parent.config.id}/snapshot`, {
+      headers: { "If-None-Match": trashedEtag! },
+    });
+    expect(trashedNotModified.status).toBe(304);
+    await trashedNotModified.body?.cancel().catch(() => {});
+    const ordinarySnapshotWhileTrashed = await application.request(`/api/chats/${parent.config.id}/snapshot`);
+    expect(ordinarySnapshotWhileTrashed.status).toBe(404);
+    await ordinarySnapshotWhileTrashed.body?.cancel().catch(() => {});
+    const trashedChildSnapshot = await application.request(`/api/trash/${childAId!}/snapshot`);
+    expect(trashedChildSnapshot.status).toBe(404);
+    await trashedChildSnapshot.body?.cancel().catch(() => {});
+
     // Creating a subagent chat under a trashed parent is rejected.
     const trashedParentSpawn = await application.request("/api/chats", {
       method: "POST",
@@ -346,6 +375,9 @@ test("parent-linked subagent chats stay out of standalone listings, appear in pa
       method: "POST",
       body: JSON.stringify({}),
     });
+    const trashedSnapshotAfterRestore = await application.request(`/api/trash/${parent.config.id}/snapshot`);
+    expect(trashedSnapshotAfterRestore.status).toBe(404);
+    await trashedSnapshotAfterRestore.body?.cancel().catch(() => {});
     const restoredChild = (await application.json<ChatSummary>(`/api/chats/${childAId!}`)).data;
     expect(restoredChild.config.parentChatId).toBe(parent.config.id);
     const restoredSubagents = (await application.json<SubagentListResponse>(

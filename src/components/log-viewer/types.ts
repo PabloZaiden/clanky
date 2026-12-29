@@ -56,6 +56,8 @@ export interface ConversationViewerProps {
   fileLinkContext?: TranscriptFileLinkContext;
   /** Chat scope used to asynchronously resolve GitHub PR/issue references. */
   githubReferenceScope?: { chatId: string; workspaceId?: string };
+  /** Optional base URL for persisted HTML render artifacts (defaults to /api/chats/:id/html-renders). */
+  htmlRenderBaseUrl?: string;
   /** Fetches one full tool-call payload for expanded details. */
   onLoadToolDetails?: (toolCallId: string, signal?: AbortSignal) => Promise<ToolCallData | null>;
   hasOlderTranscript?: boolean;

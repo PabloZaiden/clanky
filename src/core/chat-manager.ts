@@ -468,6 +468,21 @@ export class ChatManager {
   listUsageStats(options: StatsQuery) { return listUsageStats(options); }
   listChatTotals(options: ChatTotalsQuery) { return listChatTotals(options); }
   listTrash(options: ChatTrashQuery) { return this.services.trash.list(options); }
+  getTrashedChatSnapshotHeaderRevision(chatId: string, options?: TranscriptSnapshotOptions) {
+    return this.services.trash.getSnapshotHeaderRevision(chatId, options);
+  }
+  getTrashedChatSnapshot(chatId: string, options?: TranscriptSnapshotOptions) {
+    return this.services.trash.getSnapshot(chatId, options);
+  }
+  getTrashedChatToolCall(chatId: string, toolCallId: string) {
+    return this.services.trash.getToolCall(chatId, toolCallId);
+  }
+  getTrashedChatMessage(chatId: string, messageId: string) {
+    return this.services.trash.getMessage(chatId, messageId);
+  }
+  getTrashedChatHtmlRender(chatId: string, artifactId: string) {
+    return this.services.trash.getHtmlRender(chatId, artifactId);
+  }
   trashChat(chatId: string) { return this.services.trash.move(chatId); }
   restoreChat(chatId: string) { return this.services.trash.restore(chatId); }
   purgeTrashedChat(chatId: string, options: Parameters<ChatTrashService["purge"]>[1] = {}) {
