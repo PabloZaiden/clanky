@@ -32,17 +32,101 @@ export function controlResult(input: z.ZodType) {
   return results.get(input);
 }
 
+const knownSchemaKeysCache = new WeakMap<z.ZodType, ReadonlySet<string>>();
+
+function collectJsonSchemaKeys(node: unknown, keys: Set<string>): void {
+  if (!node || typeof node !== "object") return;
+  const schema = node as Record<string, unknown>;
+  if (schema["properties"] && typeof schema["properties"] === "object") {
+    for (const [key, propSchema] of Object.entries(schema["properties"] as Record<string, unknown>)) {
+      keys.add(key);
+      collectJsonSchemaKeys(propSchema, keys);
+    }
+  }
+  if (schema["items"]) collectJsonSchemaKeys(schema["items"], keys);
+  for (const branchKey of ["anyOf", "oneOf", "allOf", "prefixItems"] as const) {
+    const branches = schema[branchKey];
+    if (Array.isArray(branches)) {
+      for (const branch of branches) collectJsonSchemaKeys(branch, keys);
+    }
+  }
+}
+
+function getKnownSchemaKeys(schema?: z.ZodType): ReadonlySet<string> | null {
+  if (!schema) return null;
+  const cached = knownSchemaKeysCache.get(schema);
+  if (cached) return cached;
+  const keys = new Set<string>();
+  collectJsonSchemaKeys(z.toJSONSchema(schema), keys);
+  knownSchemaKeysCache.set(schema, keys);
+  return keys;
+}
+
+function formatSafeIssuePath(path: PropertyKey[], knownKeys: ReadonlySet<string> | null): string {
+  if (path.length === 0 || !knownKeys) return "";
+  const segments: string[] = [];
+  for (const segment of path) {
+    if (typeof segment === "number") {
+      segments.push(String(segment));
+    } else if (typeof segment === "string" && knownKeys.has(segment)) {
+      segments.push(segment);
+    } else {
+      segments.push("<field>");
+    }
+  }
+  return segments.length > 0 ? `${segments.join(".")}: ` : "";
+}
+
+function formatZodIssueCodeMessage(issue: z.core.$ZodIssue): string {
+  switch (issue.code) {
+    case "invalid_type":
+      return `expected ${issue.expected}`;
+    case "unrecognized_keys":
+      return "contains unrecognized parameter(s)";
+    case "invalid_value": {
+      const allowed = issue.values;
+      if (
+        Array.isArray(allowed)
+        && allowed.length > 0
+        && allowed.length <= 8
+        && allowed.every((value) => (
+          value === null
+          || typeof value === "string"
+          || typeof value === "number"
+          || typeof value === "boolean"
+        ))
+      ) {
+        return `expected one of ${allowed.map((value) => JSON.stringify(value)).join(", ")}`;
+      }
+      return "invalid value";
+    }
+    case "invalid_union":
+      return "does not match an allowed type or shape";
+    case "too_small":
+      return typeof issue.minimum === "number" ? `must be at least ${issue.minimum}` : "value is too small";
+    case "too_big":
+      return typeof issue.maximum === "number" ? `must be at most ${issue.maximum}` : "value is too large";
+    case "invalid_format":
+      return "invalid format";
+    case "not_multiple_of":
+      return "must be a valid multiple";
+    default:
+      return "failed validation constraint";
+  }
+}
+
 /**
- * Format safe, field-level validation feedback without echoing raw input values.
+ * Format safe, field-level validation feedback from issue codes and schema-known
+ * paths without echoing raw submitted values or unrecognized key names.
  */
-export function formatToolValidationError(error: z.ZodError | SyntaxError): string {
+export function formatToolValidationError(error: z.ZodError | SyntaxError, schema?: z.ZodType): string {
   if (error instanceof SyntaxError) {
     return "Invalid JSON arguments. Pass a valid JSON object containing every required parameter explicitly.";
   }
-  const issues = error.issues.slice(0, 5).map((issue) => {
-    const path = issue.path.length > 0 ? `${issue.path.join(".")}: ` : "";
-    return `${path}${issue.message}`;
-  });
+  const knownKeys = getKnownSchemaKeys(schema);
+  const issues = error.issues.slice(0, 5).map((issue) => (
+    `${formatSafeIssuePath(issue.path, knownKeys)}${formatZodIssueCodeMessage(issue)}`
+  ));
   const suffix = error.issues.length > 5 ? ` (+${error.issues.length - 5} more)` : "";
   const summary = `Invalid arguments: ${issues.join("; ")}${suffix}. Pass every required parameter explicitly (use null for unset nullable fields).`;
   return summary.length > 500 ? `${summary.slice(0, 497)}...` : summary;
@@ -94,7 +178,7 @@ const ToolRepositoryBasesSchema = z.array(z.object({
   repository: RepositoryNameSchema.describe("Direct child repository directory name inside the multi-git workspace."),
   ref: BaseRefSchema.describe("Full Git ref for the base branch, matching refs/heads/... or refs/remotes/...."),
   identity: z.string().min(1).max(256).nullable().describe("Repository identity string to match. Pass null unless disambiguating by identity."),
-  useSelectedBranch: z.boolean().nullable().describe("Pass true to reuse the repository's currently selected branch, false to branch from ref, or null for default behavior."),
+  useSelectedBranch: z.boolean().nullable().describe("Pass true to reuse the branch named by ref directly, false to create a new branch from ref, or null for the default behavior."),
 }).strict()).max(512).refine(
   (values) => new Set(values.map(({ repository }) => repository)).size === values.length,
   "A repository can have only one base branch.",

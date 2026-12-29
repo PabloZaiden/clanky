@@ -194,7 +194,7 @@ export class ControlSessionService {
             return {
               ok: false,
               code: "invalid_arguments",
-              message: formatToolValidationError(error),
+              message: formatToolValidationError(error, controlToolSchemas.clanky_read_tool_result),
               completion: "not_executed",
             };
           }

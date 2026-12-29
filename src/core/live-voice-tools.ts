@@ -97,10 +97,13 @@ export async function executeLiveVoiceChatRedactorTool(options: {
   } catch (error) {
     if (error instanceof z.ZodError || error instanceof SyntaxError) {
       log.warn("Invalid chat redactor voice tool input", { tool: options.name });
+      const toolSchema = Object.hasOwn(chatRedactorSchemas, options.name)
+        ? chatRedactorSchemas[options.name as keyof typeof chatRedactorSchemas]
+        : undefined;
       return {
         ok: false,
         code: "invalid_arguments",
-        message: formatToolValidationError(error),
+        message: formatToolValidationError(error, toolSchema),
         completion: "not_executed",
       };
     }

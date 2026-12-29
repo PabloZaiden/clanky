@@ -495,8 +495,10 @@ test("a general-access workspace chat discovers dedicated secret endpoints, pass
     }, 201)).data;
 
     const inlineToken = "ghp_inline_allowed_secret_789";
+    const secretKeyProbe = "ghp_unrecognized_secret_key_999";
     const requests = [
       { name: "clanky_list_chats", input: {} },
+      { name: "clanky_list_workspaces", input: { cursor: null, limit: null, [secretKeyProbe]: true } },
       { name: "clanky_list_operations", input: {} },
       { name: "clanky_describe_operation", input: { operationId: "POST /api/workspaces/:id/mcp-servers", section: null, cursor: null } },
       {
@@ -594,10 +596,13 @@ test("a general-access workspace chat discovers dedicated secret endpoints, pass
       });
     }
 
-    const [missingArgs, index, describedMcp, excluded, generalVoice, readVoiceKey, pendingCreate] =
+    const [missingArgs, unrecognizedKey, index, describedMcp, excluded, generalVoice, readVoiceKey, pendingCreate] =
       await runControlTurn(requests, "Configure workspace MCP and read secrets.");
     expect(missingArgs).toMatchObject({ ok: false, code: "invalid_arguments" });
     expect(String(missingArgs?.["message"] ?? "")).toContain("workspace");
+    expect(unrecognizedKey).toMatchObject({ ok: false, code: "invalid_arguments" });
+    expect(String(unrecognizedKey?.["message"] ?? "")).toContain("unrecognized parameter");
+    expect(String(unrecognizedKey?.["message"] ?? "")).not.toContain(secretKeyProbe);
     const operations = index!["operations"] as Array<[string, string, string]>;
     const opById = new Map(operations.map(([id, policy]) => [id, policy]));
     expect(opById.get("POST /api/workspaces/:id/mcp-servers")).toBe("confirm");
