@@ -338,7 +338,7 @@ export class WorkspaceManager {
       const host = await executionHostService.validateBinding(workspace.executionHostBinding, userId);
       return [{
         ref: host.ref, targetKey: host.targetKey, name: workspace.name,
-        endpoint: null, meshRouteKind: null, repositoriesBasePath: null, preferredModel: null,
+        endpoint: null, meshRouteKind: null, meshRelayName: null, repositoriesBasePath: null, preferredModel: null,
         configurationRevision: host.revision, revision: host.revision,
         accessRequirement: { kind: "none" }, acceptRemoteExecution: true,
         platform: host.runtime.platform, capabilities: host.runtime.capabilities,

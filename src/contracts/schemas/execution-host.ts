@@ -85,6 +85,7 @@ export const ExecutionHostDescriptorSchema = z.object({
   reportedName: z.string().nullable().optional(),
   endpoint: z.string().nullable(),
   meshRouteKind: z.enum(["direct", "relay"]).nullable().optional().default(null),
+  meshRelayName: z.string().trim().min(1).nullable().optional().default(null),
   repositoriesBasePath: z.string().nullable(),
   preferredModel: ExecutionHostPreferredModelSchema.nullable(),
   configurationRevision: z.number().int().min(1),

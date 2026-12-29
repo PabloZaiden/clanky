@@ -15,7 +15,7 @@ export const DEMO_MODELS: ModelInfo[] = [{
 }];
 export const DEMO_HOST: ExecutionHostDescriptor = {
   ref: { kind: "local", nodeId: "demo-host" }, targetKey: "demo-host", name: "Demo imaginary server",
-  endpoint: null, meshRouteKind: null, repositoriesBasePath: DEMO_DIRECTORY,
+  endpoint: null, meshRouteKind: null, meshRelayName: null, repositoriesBasePath: DEMO_DIRECTORY,
   preferredModel: DEMO_MODEL, configurationRevision: 1, accessRequirement: { kind: "none" },
   acceptRemoteExecution: true, platform: { os: "linux", architecture: "arm64" },
   capabilities: { commandExecution: 1, claudeHarness: 1, fileOperations: 2, directoryTree: 1, git: 2, managedWorktrees: 3 },
