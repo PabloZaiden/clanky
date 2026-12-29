@@ -7,6 +7,7 @@ export * from "./harness-control";
 export * from "./harness-usage";
 export * from "./harness-history";
 export * from "./harness-questions";
+export * from "./home-dispatch";
 export * from "./question-transcript";
 export * from "./automation-workflow";
 export * from "./chat";

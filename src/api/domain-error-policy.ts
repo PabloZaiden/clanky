@@ -18,6 +18,7 @@ export type DomainErrorPolicyName =
   | "chats"
   | "execution-hosts"
   | "file-explorer"
+  | "home-dispatches"
   | "mesh"
   | "mesh-internal"
   | "mesh-relay"
@@ -108,6 +109,13 @@ const API_DOMAIN_ERROR_CODES = {
   harness_input_not_found: true,
   harness_input_unresolved: true,
   harness_question_invalid: true,
+  home_dispatch_conflict: true,
+  home_dispatch_invalid: true,
+  home_dispatch_invalid_state: true,
+  home_dispatch_not_found: true,
+  home_dispatch_quick_chat_unconfigured: true,
+  home_dispatch_quick_chat_unavailable: true,
+  home_dispatch_temp_dir_failed: true,
   harness_question_not_found: true,
   harness_question_closed: true,
   harness_question_unconfirmed: true,
@@ -799,6 +807,37 @@ const POLICY_PROFILES = {
       mesh_execution_result_too_large: {
         status: 413,
         message: "Execution output exceeded the allowed limit.",
+      },
+    },
+  },
+  "home-dispatches": {
+    mappings: {
+      ...COMMON_MAPPINGS,
+      ...CHAT_EXECUTION_HOST_MAPPINGS,
+      home_dispatch_not_found: {
+        status: 404,
+      },
+      home_dispatch_invalid: {
+        status: 400,
+      },
+      home_dispatch_invalid_state: {
+        status: 409,
+      },
+      home_dispatch_conflict: {
+        status: 409,
+      },
+      home_dispatch_quick_chat_unconfigured: {
+        status: 400,
+      },
+      home_dispatch_quick_chat_unavailable: {
+        status: 409,
+      },
+      home_dispatch_temp_dir_failed: {
+        status: 500,
+      },
+      workspace_not_found: {
+        status: 404,
+        message: "Workspace not found.",
       },
     },
   },

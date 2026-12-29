@@ -82,6 +82,7 @@ export function QuickChatModelRowContent({
       useWorktree: workspace?.workspaceType === "git" && workspace.allowWorktrees !== false
         ? settings.useWorktree
         : false,
+      homeRoutingGuidance: settings.homeRoutingGuidance,
     });
   }
 

@@ -15,6 +15,7 @@ import { isIntrospectableTableName } from "../schema-inventory";
 import { chatRetentionSchema } from "../chat-retention-schema";
 import { automationWorkflowSchema } from "../automations/schema";
 import { chatAgentProfileSchema } from "../chat-agent-bundles";
+import { migrateHomeDispatchesSqlite } from "../home-dispatches";
 import { repairConsolidatedSchema } from "./consolidated-schema-repair";
 import { getMessageAttachmentKind } from "@/shared/message-attachments";
 import { isPersistedMessage } from "../transcripts/codec";
@@ -1234,6 +1235,14 @@ export const migrations: Migration[] = [
       for (const statement of chatAgentProfileSchema("sqlite", (table) => getTableColumns(db, table))) {
         db.run(statement);
       }
+    },
+  },
+  {
+    version: 127,
+    name: "add_home_dispatches",
+    transactional: false,
+    up(db) {
+      migrateHomeDispatchesSqlite(db);
     },
   },
 ];

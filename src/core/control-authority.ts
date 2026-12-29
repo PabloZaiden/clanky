@@ -17,7 +17,11 @@ import { getWorkspace } from "../persistence/workspaces";
 import { getWorkerRegistration } from "../persistence/mesh";
 import { managedContextIdentityResolver } from "./managed-context-identity";
 import type { ExecutionControlIdentity } from "./control-tool-transport";
-import { resolveChatAgentCatalog, type AgentCatalog } from "./automation-agent-tools";
+import {
+  isHomeDispatchAgentChat,
+  resolveChatAgentCatalog,
+  type AgentCatalog,
+} from "./automation-agent-tools";
 import { collaborationService } from "./collaboration-service";
 import { requireBoundWorkspaceResource } from "./workspace-operation-authority";
 import { executionAutomationFor, type OperationAuthority, type OperationRequest, type OperationResult, type PreparedOperation } from "./clanky-operation-service";
@@ -103,10 +107,11 @@ export async function resolveExecutionControlGrant(
     || !executionHostBindingsEqual(admitted.executionHostBinding, workspace.executionHostBinding))) {
     throw new DomainError("control_context_unavailable", "The originating execution host binding has changed.");
   }
-  const general = workspace.allowClankyContext === true;
+  const isHomeDispatch = identity.contextType === "chat" && isHomeDispatchAgentChat(identity.contextId);
+  const general = isHomeDispatch || workspace.allowClankyContext === true;
   const host = workspace.executionHostBinding.host;
-  const htmlArtifacts = host.kind === "local"
-    || ((await getExecutionHostByRef(user.id, host))?.runtime.capabilities["htmlArtifacts"] ?? 0) >= 1;
+  const htmlArtifacts = !isHomeDispatch && (host.kind === "local"
+    || ((await getExecutionHostByRef(user.id, host))?.runtime.capabilities["htmlArtifacts"] ?? 0) >= 1);
   const automationAgent = await resolveChatAgentCatalog(identity);
   if (admitted && admitted.automationAgent?.id !== automationAgent?.id) {
     throw new DomainError("control_context_unavailable", "The agent binding has changed.");

@@ -29,6 +29,7 @@ import { chatPullRequestCache, chatPullRequestEvents } from "./core/chat-pull-re
 import { startChatPullRequestRefresh } from "./core/chat-pull-request-refresh";
 import { chatProviderRecovery } from "./core/chat-provider-recovery";
 import { remoteChatRecovery } from "./core/remote-chat-recovery";
+import { homeDispatchService } from "./core/home-dispatch-service";
 import { automationRunner } from "./core/automation-runner";
 import type {
   MacWorkerPermissionPreflightRequest,
@@ -54,6 +55,7 @@ import {
   workerUpdateEventEmitter,
   workspaceMcpEventEmitter,
   workspaceSecretEventEmitter,
+  homeDispatchEventEmitter,
 } from "./core/event-emitter";
 import type { EventContext } from "./core/event-emitter";
 import {
@@ -204,6 +206,7 @@ function registerClankyRealtimeBridge(appServer: WebAppServer<ClankyRealtimeEven
     workerUpdateEventEmitter.subscribe(publishEvent),
     workspaceMcpEventEmitter.subscribe(publishEvent),
     workspaceSecretEventEmitter.subscribe(publishEvent),
+    homeDispatchEventEmitter.subscribe(publishEvent),
   ];
 }
 
@@ -220,6 +223,10 @@ async function reconcileStartupState(): Promise<void> {
     await meshManager.reconcileWorkspaceWorkerEnrollments(user.id);
     await provisioningManager.reconcileDedicatedWorkerStartupState();
     await workerUpdateManager.reconcileStartupState();
+    const orphanedDispatches = await homeDispatchService.reconcileStartupState();
+    if (orphanedDispatches > 0) {
+      log.info("Reconciled orphaned Home dispatches during startup", { count: orphanedDispatches });
+    }
     await previewSessionManager.initialize();
   });
   if (staleChatsReset > 0) {

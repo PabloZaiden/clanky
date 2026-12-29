@@ -102,6 +102,7 @@ export interface ShellMainContentProps {
   dashboardData: UseDashboardDataResult;
   automations: UseAutomationsResult;
   automationHistory: AutomationHistory;
+  quickChatSettings: import("@/shared").QuickChatSettings;
 
   // Compose state
   createChat: (request: import("@/contracts").CreateChatRequest) => Promise<import("@/shared").Chat>;
@@ -794,6 +795,8 @@ function renderMainContent(props: ShellMainContentProps) {
       workspacesLoadError={props.workspacesInitialLoadError}
       onRetryWorkspaces={props.refreshWorkspaces}
       onNavigate={navigateWithinShell}
+      quickChatSettings={props.quickChatSettings}
+      createChat={createChat}
       provisioningJobs={props.provisioning.jobs}
       onDismissAllProvisioningJobs={props.provisioning.dismissAllJobs}
       dismissingAllProvisioningJobs={props.provisioning.dismissingAllJobs}

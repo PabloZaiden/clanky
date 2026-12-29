@@ -14,7 +14,7 @@ import { preferencesManager } from "./preferences-manager";
 import { controlToolDefinitions, controlToolSchemas, isControlToolName } from "./control-tool-contracts";
 import { controlUiToolDefinitions, isControlUiToolName } from "./control-ui-tools";
 import { executeControlTool } from "./control-tools";
-import { callAutomationTool } from "./automation-agent-tools";
+import { callAutomationTool, recordHomeDispatchMutation } from "./automation-agent-tools";
 import { permitsTool, referencedTools } from "@/shared/automation-workflow";
 import { LIST_SECRETS_TOOL_NAME, SECRET_TOOL_NAME } from "@/shared/harness-secrets";
 import { requireControlChat, resolveControlOrigin } from "./control-origin";
@@ -255,6 +255,11 @@ export class ControlSessionService {
       confirmationTtlMs: CONFIRMATION_TTL_MS,
       requiresConfirmation: () => preferencesManager.getControlApprovalRequired(),
       notificationOrigin: access.grant.managedContext,
+      onMutation: (event) => {
+        if (access.grant.managedContext?.contextType === "chat") {
+          recordHomeDispatchMutation(access.grant.managedContext.contextId, event);
+        }
+      },
       interact: async (action, _requestId, signal) => await this.interact(action, signal),
     });
     session = {

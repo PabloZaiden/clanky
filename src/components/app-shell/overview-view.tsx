@@ -1,12 +1,19 @@
-import { useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { usePerformanceContent } from "@/platform/web/use-performance-content";
 import {
+  hasPersistentHomeDispatchResult,
   isProvisioningJobTerminal,
+  isSingleChatHomeDispatch,
   type Automation,
   type Chat,
+  type ComposerAttachment,
+  type ModelConfig,
   type PublicProvisioningJob,
+  type QuickChatSettings,
   type WorkerUpdateJob,
+  type Workspace,
 } from "@/shared";
+import type { CreateChatRequest, ModelInfo } from "@/contracts";
 import { isWorkspaceReadOnly } from "@/shared/workspace";
 import {
   ConfirmModal,
@@ -22,8 +29,12 @@ import {
 } from "@pablozaiden/webapp/web";
 import type {
   DismissAllProvisioningJobsResult,
+  UseChatsResult,
   UseWorkerUpdateJobsResult,
 } from "../../hooks";
+import { useHomeDispatches } from "../../hooks/useHomeDispatches";
+import { apiRequest } from "../../lib/api-client";
+import { startChatMessageSubmission } from "../../lib/chat-message-submissions";
 import { Button, ChatIcon, StatusBadge, WorkspaceIconMark, WorkspaceIdentity } from "../common";
 import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 import { getProvisioningStatusBadgeVariant, getProvisioningStatusLabel } from "../common/status-variants";
@@ -38,6 +49,59 @@ import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
 import { DestinationIcon, DestinationSection } from "./destination-section";
 import { OverviewWork } from "./overview-work";
 import { JobListRow } from "../job-list-row";
+import { HomeComposer, type HomeComposerTarget } from "./home-composer";
+import {
+  buildHomeDispatchAttentionNodes,
+  HomeDispatchResultList,
+  HomeDispatchRoutingList,
+} from "./home-dispatch-items";
+
+type WorkspacePickerMode =
+  | { kind: "new-chat" }
+  | { kind: "composer-workspace" }
+  | { kind: "dispatch-other-workspace"; dispatchId: string; choiceId: string; multiple: boolean };
+
+async function resolveDirectWorkspaceModel(
+  workspace: Workspace,
+  quickChatSettings: QuickChatSettings,
+): Promise<ModelConfig> {
+  if (workspace.id === quickChatSettings.workspaceId && quickChatSettings.model) {
+    return quickChatSettings.model;
+  }
+
+  const encoded = encodeURIComponent(workspace.id);
+  const [models, recentResult] = await Promise.all([
+    apiRequest<ModelInfo[]>(`/api/models?workspaceId=${encoded}`, {
+      action: "Load workspace models",
+      fallbackMessage: "Failed to load workspace models",
+    }),
+    apiRequest<{ recent: { model: ModelConfig } | null }>(`/api/models/recent?workspaceId=${encoded}`, {
+      action: "Load recent workspace model",
+      fallbackMessage: "Failed to load recent workspace model",
+    }).catch(() => ({ recent: null })),
+  ]);
+
+  const connectedModels = models.filter((model) => model.connected);
+  const recentModel = recentResult.recent?.model;
+  if (recentModel) {
+    const stillConnected = connectedModels.some(
+      (model) => model.providerID === recentModel.providerID && model.modelID === recentModel.modelID,
+    );
+    if (stillConnected || connectedModels.length === 0) {
+      return recentModel;
+    }
+  }
+
+  const preferred = connectedModels[0] ?? models[0];
+  if (!preferred) {
+    throw new Error(`No connected models are available for ${workspace.name}.`);
+  }
+  return {
+    providerID: preferred.providerID,
+    modelID: preferred.modelID,
+    variant: "",
+  };
+}
 
 function getProvisioningJobModeLabel(job: PublicProvisioningJob): string {
   switch (job.config.mode) {
@@ -82,6 +146,8 @@ export function OverviewView({
   workspacesLoadError,
   onRetryWorkspaces,
   onNavigate,
+  quickChatSettings,
+  createChat,
   provisioningJobs,
   onDismissAllProvisioningJobs,
   dismissingAllProvisioningJobs,
@@ -94,12 +160,14 @@ export function OverviewView({
   measurePerformance: boolean;
   executionHostNodes: SidebarExecutionHostNode[];
   automations: Automation[];
-  workspaceGroups: { workspace: import("@/shared").Workspace }[];
+  workspaceGroups: { workspace: Workspace }[];
   sidebarWorkspaceGroups: SidebarWorkspaceGroupNode[];
   workspacesLoading: boolean;
   workspacesLoadError: string | null;
   onRetryWorkspaces: () => Promise<void>;
   onNavigate: (route: WebAppRoute) => void;
+  quickChatSettings: QuickChatSettings;
+  createChat: UseChatsResult["createChat"];
   provisioningJobs: PublicProvisioningJob[];
   onDismissAllProvisioningJobs: () => Promise<DismissAllProvisioningJobsResult>;
   dismissingAllProvisioningJobs: boolean;
@@ -113,8 +181,15 @@ export function OverviewView({
   usePerformanceContent("home", measurePerformance, view, readHomePresentation, { observe: view });
   const toast = useToast();
   const [dismissConfirmOpen, setDismissConfirmOpen] = useState(false);
-  const [newChatModalOpen, setNewChatModalOpen] = useState(false);
+  const [workspacePickerMode, setWorkspacePickerMode] = useState<WorkspacePickerMode | null>(null);
   const [workspaceFilter, setWorkspaceFilter] = useState("");
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
+  const [hasComposerDraft, setHasComposerDraft] = useState(false);
+  const [extraWorkspaceIdsByChoice, setExtraWorkspaceIdsByChoice] = useState<Record<string, string[]>>({});
+  const homeDispatches = useHomeDispatches();
+  const seenRoutingIdsRef = useRef<Set<string>>(new Set());
+  const autoOpenedIdsRef = useRef<Set<string>>(new Set());
+
   const workspaceSessionCounts = useMemo(
     () => new Map(sidebarWorkspaceGroups.flatMap((group) => group.workspaces.map((node) => [
       node.workspace.id,
@@ -130,6 +205,27 @@ export function OverviewView({
     () => visibleWorkspaces.filter((workspace) => !isWorkspaceReadOnly(workspace)),
     [visibleWorkspaces],
   );
+  const quickChatWorkspace = useMemo(
+    () => writableWorkspaces.find((workspace) => workspace.id === quickChatSettings.workspaceId) ?? null,
+    [quickChatSettings.workspaceId, writableWorkspaces],
+  );
+  const quickChatConfigured = Boolean(quickChatWorkspace && quickChatSettings.model);
+  const selectedComposerWorkspace = useMemo(
+    () => (selectedWorkspaceId
+      ? writableWorkspaces.find((workspace) => workspace.id === selectedWorkspaceId) ?? null
+      : null),
+    [selectedWorkspaceId, writableWorkspaces],
+  );
+  const composerTarget = useMemo<HomeComposerTarget | null>(() => {
+    if (selectedComposerWorkspace) {
+      return { kind: "workspace", workspace: selectedComposerWorkspace };
+    }
+    if (quickChatConfigured) {
+      return { kind: "auto" };
+    }
+    return null;
+  }, [quickChatConfigured, selectedComposerWorkspace]);
+
   const filteredWritableWorkspaces = useMemo(() => {
     const query = workspaceFilter.trim().toLowerCase();
     if (!query) return writableWorkspaces;
@@ -140,6 +236,202 @@ export function OverviewView({
       return getWorkspaceDisplayName(workspace).toLowerCase().includes(query);
     });
   }, [showPrivateItems, workspaceFilter, writableWorkspaces]);
+
+  const routingDispatches = useMemo(
+    () => homeDispatches.dispatches.filter((dispatch) => dispatch.status === "routing"),
+    [homeDispatches.dispatches],
+  );
+  const persistentResultDispatches = useMemo(
+    () => homeDispatches.dispatches.filter((dispatch) => hasPersistentHomeDispatchResult(dispatch)),
+    [homeDispatches.dispatches],
+  );
+
+  // Auto-open single-chat dispatches created from this tab when the user stayed on Home with no new draft.
+  useEffect(() => {
+    for (const dispatch of homeDispatches.dispatches) {
+      if (dispatch.status === "routing" && dispatch.originClientId === homeDispatches.originClientId) {
+        seenRoutingIdsRef.current.add(dispatch.id);
+      }
+    }
+
+    if (hasComposerDraft) return;
+    for (const dispatch of homeDispatches.dispatches) {
+      if (
+        isSingleChatHomeDispatch(dispatch)
+        && dispatch.originClientId === homeDispatches.originClientId
+        && seenRoutingIdsRef.current.has(dispatch.id)
+        && !autoOpenedIdsRef.current.has(dispatch.id)
+      ) {
+        const targetChat = dispatch.delegatedChats[0];
+        if (!targetChat) continue;
+        autoOpenedIdsRef.current.add(dispatch.id);
+        onNavigate({ view: "chat", chatId: targetChat.chatId });
+        break;
+      }
+    }
+  }, [hasComposerDraft, homeDispatches.dispatches, homeDispatches.originClientId, onNavigate]);
+
+  const openWorkspacePicker = useCallback((mode: WorkspacePickerMode) => {
+    setWorkspaceFilter("");
+    setWorkspacePickerMode(mode);
+  }, []);
+
+  const handleSubmitAuto = useCallback(async ({
+    prompt,
+    attachments,
+    onUploadProgress,
+  }: {
+    prompt: string;
+    attachments: ComposerAttachment[];
+    onUploadProgress: (progress: import("../../lib/image-attachments").AttachmentUploadProgress) => void;
+  }) => {
+    const created = await homeDispatches.createDispatch({
+      prompt,
+      attachments,
+      onUploadProgress,
+    });
+    seenRoutingIdsRef.current.add(created.id);
+  }, [homeDispatches]);
+
+  const handleSubmitWorkspace = useCallback(async ({
+    workspace,
+    prompt,
+    attachments,
+  }: {
+    workspace: Workspace;
+    prompt: string;
+    attachments: ComposerAttachment[];
+  }) => {
+    const isQuickChatWorkspace = workspace.id === quickChatSettings.workspaceId && Boolean(quickChatSettings.model);
+    const model = await resolveDirectWorkspaceModel(workspace, quickChatSettings);
+    const useWorktree = workspace.workspaceType === "multi-git"
+      || (workspace.workspaceType === "git"
+        && workspace.allowWorktrees !== false
+        && (isQuickChatWorkspace ? quickChatSettings.useWorktree : true));
+    const chat = await createChat({
+      workspaceId: workspace.id,
+      model,
+      useWorktree,
+      quick: isQuickChatWorkspace,
+    } satisfies CreateChatRequest);
+    startChatMessageSubmission({
+      chatId: chat.config.id,
+      message: prompt || null,
+      model: null,
+      attachments,
+      isActive: false,
+      onBackgroundFailure: (error) => toast.error(error),
+    });
+    onNavigate({ view: "chat", chatId: chat.config.id });
+  }, [createChat, onNavigate, quickChatSettings, toast]);
+
+  const handleResolveWorkspaceChoice = useCallback(async (
+    dispatchId: string,
+    workspaceIds: string[],
+    choiceId: string,
+  ) => {
+    try {
+      const updated = await homeDispatches.resolveWorkspaceChoice(dispatchId, workspaceIds, choiceId);
+      setExtraWorkspaceIdsByChoice((current) => {
+        const key = `${dispatchId}:${choiceId}`;
+        if (!(key in current)) return current;
+        const next = { ...current };
+        delete next[key];
+        return next;
+      });
+      if (isSingleChatHomeDispatch(updated) && !hasComposerDraft) {
+        const targetChat = updated.delegatedChats[0];
+        if (targetChat) {
+          autoOpenedIdsRef.current.add(updated.id);
+          onNavigate({ view: "chat", chatId: targetChat.chatId });
+        }
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
+  }, [hasComposerDraft, homeDispatches, onNavigate, toast]);
+
+  const handleRetryDispatch = useCallback(async (dispatchId: string) => {
+    try {
+      seenRoutingIdsRef.current.add(dispatchId);
+      await homeDispatches.retryDispatch(dispatchId);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
+  }, [homeDispatches, toast]);
+
+  const handleFallbackQuickChat = useCallback(async (dispatchId: string) => {
+    try {
+      const updated = await homeDispatches.fallbackToQuickChat(dispatchId);
+      const targetChat = updated.delegatedChats[0];
+      if (targetChat) {
+        autoOpenedIdsRef.current.add(updated.id);
+        onNavigate({ view: "chat", chatId: targetChat.chatId });
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
+  }, [homeDispatches, onNavigate, toast]);
+
+  const handleCancelDispatch = useCallback(async (dispatchId: string) => {
+    try {
+      await homeDispatches.cancelDispatch(dispatchId);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
+  }, [homeDispatches, toast]);
+
+  const handleDismissDispatch = useCallback(async (dispatchId: string) => {
+    try {
+      await homeDispatches.dismissDispatch(dispatchId);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
+  }, [homeDispatches, toast]);
+
+  const homeDispatchAttentionItems = useMemo(
+    () => buildHomeDispatchAttentionNodes({
+      dispatches: homeDispatches.dispatches,
+      workspaces: writableWorkspaces,
+      showPrivateItems,
+      busyIds: homeDispatches.busyIds,
+      quickChatConfigured,
+      extraWorkspaceIdsByChoice,
+      onSelectWorkspaces: (dispatchId, workspaceIds, choiceId) => {
+        void handleResolveWorkspaceChoice(dispatchId, workspaceIds, choiceId);
+      },
+      onOpenOtherWorkspace: (dispatchId, choiceId, multiple) => {
+        openWorkspacePicker({ kind: "dispatch-other-workspace", dispatchId, choiceId, multiple });
+      },
+      onRetry: (dispatchId) => {
+        void handleRetryDispatch(dispatchId);
+      },
+      onFallbackQuickChat: (dispatchId) => {
+        void handleFallbackQuickChat(dispatchId);
+      },
+      onCancel: (dispatchId) => {
+        void handleCancelDispatch(dispatchId);
+      },
+      onDismiss: (dispatchId) => {
+        void handleDismissDispatch(dispatchId);
+      },
+    }),
+    [
+      extraWorkspaceIdsByChoice,
+      handleCancelDispatch,
+      handleDismissDispatch,
+      handleFallbackQuickChat,
+      handleResolveWorkspaceChoice,
+      handleRetryDispatch,
+      homeDispatches.busyIds,
+      homeDispatches.dispatches,
+      openWorkspacePicker,
+      quickChatConfigured,
+      showPrivateItems,
+      writableWorkspaces,
+    ],
+  );
+
   const newChatAction = useMemo(() => writableWorkspaces.length > 0 ? [{
     id: "new-chat",
     label: "New Chat",
@@ -154,10 +446,9 @@ export function OverviewView({
         onNavigate({ view: "compose", kind: "chat", scopeId: singleWorkspace.id, returnView: "home" });
         return;
       }
-      setWorkspaceFilter("");
-      setNewChatModalOpen(true);
+      openWorkspacePicker({ kind: "new-chat" });
     },
-  }] : [], [onNavigate, showPrivateItems, writableWorkspaces]);
+  }] : [], [onNavigate, openWorkspacePicker, showPrivateItems, writableWorkspaces]);
   useHeaderActions({ primary: newChatAction });
   const visibleWorkspaceIds = useMemo(
     () => new Set(visibleWorkspaces.map((workspace) => workspace.id)),
@@ -200,6 +491,31 @@ export function OverviewView({
 
   return (
     <div ref={view} className="@container mx-auto max-w-[960px] space-y-5">
+      {writableWorkspaces.length > 0 || quickChatConfigured ? (
+        <div className="space-y-2.5">
+          <HomeComposer
+            target={composerTarget}
+            quickChatConfigured={quickChatConfigured}
+            hasWritableWorkspaces={writableWorkspaces.length > 0}
+            onOpenWorkspacePicker={() => openWorkspacePicker({ kind: "composer-workspace" })}
+            onDraftChange={setHasComposerDraft}
+            onSubmitAuto={handleSubmitAuto}
+            onSubmitWorkspace={handleSubmitWorkspace}
+          />
+          <HomeDispatchRoutingList
+            dispatches={routingDispatches}
+            busyIds={homeDispatches.busyIds}
+            onCancel={(dispatchId) => void handleCancelDispatch(dispatchId)}
+          />
+          <HomeDispatchResultList
+            dispatches={persistentResultDispatches}
+            busyIds={homeDispatches.busyIds}
+            onNavigate={onNavigate}
+            onDismiss={(dispatchId) => void handleDismissDispatch(dispatchId)}
+          />
+        </div>
+      ) : null}
+
       <OverviewWork
         sidebarWorkspaceGroups={sidebarWorkspaceGroups}
         executionHostNodes={executionHostNodes}
@@ -208,6 +524,7 @@ export function OverviewView({
         onNavigate={onNavigate}
         getChatActions={getChatActions}
         showPrivateItems={showPrivateItems}
+        homeDispatchAttentionItems={homeDispatchAttentionItems}
         attentionAction={otherJobs.length === 0 ? dismissJobs : null}
         failedJobs={failedJobs.map((job) => {
           const workspace = visibleWorkspaces.find((item) => item.id === job.config.workspaceId);
@@ -295,8 +612,8 @@ export function OverviewView({
       />
 
       <Modal
-        isOpen={newChatModalOpen}
-        onClose={() => setNewChatModalOpen(false)}
+        isOpen={workspacePickerMode !== null}
+        onClose={() => setWorkspacePickerMode(null)}
         title="Choose workspace"
         size="sm"
       >
@@ -311,20 +628,60 @@ export function OverviewView({
               aria-label="Filter workspaces"
             />
           ) : null}
-          {filteredWritableWorkspaces.length > 0 ? (
+          {(workspacePickerMode?.kind === "composer-workspace" && quickChatConfigured && !workspaceFilter.trim())
+            || filteredWritableWorkspaces.length > 0 ? (
             <DataList>
+              {workspacePickerMode?.kind === "composer-workspace"
+                && quickChatConfigured
+                && !workspaceFilter.trim() ? (
+                <ClankyListRow
+                  key="__auto__"
+                  title="Auto"
+                  badge={composerTarget?.kind === "auto"
+                    ? <StatusBadge variant="info">Selected</StatusBadge>
+                    : <DestinationIcon name="next" />}
+                  onClick={() => {
+                    setSelectedWorkspaceId(null);
+                    setWorkspacePickerMode(null);
+                  }}
+                />
+              ) : null}
               {filteredWritableWorkspaces.map((workspace) => {
                 const privateHidden = shouldObscurePrivateItem(isEffectivelyPrivate(workspace), showPrivateItems);
                 const sessionCount = workspaceSessionCounts.get(workspace.id) ?? 0;
+                const isSelectedComposer = workspacePickerMode?.kind === "composer-workspace"
+                  && selectedComposerWorkspace?.id === workspace.id;
                 return (
                   <ClankyListRow
                     key={workspace.id}
                     title={<WorkspaceIdentity workspace={workspace} iconSize="size-[23px]" className="!gap-3" showProviderIcon={false} />}
                     meta={`${sessionCount} session${sessionCount === 1 ? "" : "s"}`}
-                    badge={<DestinationIcon name="next" />}
+                    badge={isSelectedComposer
+                      ? <StatusBadge variant="info">Selected</StatusBadge>
+                      : <DestinationIcon name="next" />}
                     onClick={() => {
-                      setNewChatModalOpen(false);
-                      onNavigate({ view: "compose", kind: "chat", scopeId: workspace.id, returnView: "home" });
+                      const mode = workspacePickerMode;
+                      setWorkspacePickerMode(null);
+                      if (!mode) return;
+                      if (mode.kind === "new-chat") {
+                        onNavigate({ view: "compose", kind: "chat", scopeId: workspace.id, returnView: "home" });
+                        return;
+                      }
+                      if (mode.kind === "composer-workspace") {
+                        setSelectedWorkspaceId(workspace.id);
+                        return;
+                      }
+                      if (mode.multiple) {
+                        const key = `${mode.dispatchId}:${mode.choiceId}`;
+                        setExtraWorkspaceIdsByChoice((current) => {
+                          const existing = current[key] ?? [];
+                          return existing.includes(workspace.id)
+                            ? current
+                            : { ...current, [key]: [...existing, workspace.id] };
+                        });
+                        return;
+                      }
+                      void handleResolveWorkspaceChoice(mode.dispatchId, [workspace.id], mode.choiceId);
                     }}
                     privateHidden={privateHidden}
                   />

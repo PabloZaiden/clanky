@@ -9,6 +9,7 @@ import {
   AGENT_INSTRUCTIONS_MAX_LENGTH,
   AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE,
   DEFAULT_QUICK_CHAT_SETTINGS,
+  HOME_ROUTING_GUIDANCE_MAX_LENGTH,
   isValidIanaTimeZone,
   PROMPT_TEMPLATE_LIMITS,
   VOICE_TRANSLATION_LANGUAGES,
@@ -81,6 +82,7 @@ export const QuickChatSettingsSchema = z.object({
   workspaceId: z.string().trim().default(""),
   model: ModelConfigSchema.nullable().default(null),
   useWorktree: z.boolean({ error: "useWorktree must be a boolean" }).default(false),
+  homeRoutingGuidance: z.string().max(HOME_ROUTING_GUIDANCE_MAX_LENGTH).default(""),
 });
 
 export const SetQuickChatSettingsRequestSchema = QuickChatSettingsSchema;
