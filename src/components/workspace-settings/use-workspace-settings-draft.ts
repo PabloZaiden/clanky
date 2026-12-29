@@ -7,6 +7,7 @@ import type { RepositoryBaseSelection } from "@/shared/repository-group";
 
 export interface WorkspaceSettingsDraft {
   name: string;
+  description: string;
   archived: boolean;
   isPrivate: boolean;
   allowClankyContext: boolean;
@@ -21,6 +22,7 @@ export interface WorkspaceSettingsDraft {
 function readDraft(workspace: Workspace): WorkspaceSettingsDraft {
   return {
     name: workspace.name,
+    description: workspace.description ?? "",
     archived: workspace.archived === true,
     isPrivate: workspace.isPrivate === true,
     allowClankyContext: workspace.allowClankyContext === true,
@@ -83,6 +85,7 @@ export function useWorkspaceSettingsDraft(workspace: Workspace) {
     const clean = {
       ...submitted,
       name: submitted.name.trim(),
+      description: submitted.description.trim(),
     };
     replace(clean);
     if (!iconChange) releaseGuard();

@@ -248,6 +248,7 @@ export class ProvisioningWorkflows {
       await setStep(record, this.maxLogEntries, "create_workspace", "Creating workspace record");
       const workspace = await workspaceManager.createWorkspace({
         name: record.job.config.name,
+        ...(record.job.config.description !== undefined ? { description: record.job.config.description } : {}),
         directory: resolvedDirectory,
         workspaceType: "git",
         serverSettings,

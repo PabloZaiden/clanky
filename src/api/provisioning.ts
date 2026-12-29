@@ -70,6 +70,7 @@ export const provisioningRoutes = defineRoutes({
       try {
         const snapshot = await provisioningManager.startJob({
           name: validation.data.name,
+          ...(validation.data.description !== undefined ? { description: validation.data.description } : {}),
           executionHost: validation.data.executionHost,
           ...(validation.data.workerEnrollmentRoute
             ? { workerEnrollmentRoute: validation.data.workerEnrollmentRoute }

@@ -2,7 +2,7 @@ import { SelectField } from "@pablozaiden/webapp/web";
 import type { ControlGrantSelection } from "@/contracts/schemas/control";
 
 export interface ControlConsentOptions {
-  workspaces: Array<{ id: string; name: string }>;
+  workspaces: Array<{ id: string; name: string; description?: string }>;
   generalAllowed: boolean;
 }
 

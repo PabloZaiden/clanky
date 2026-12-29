@@ -9,6 +9,10 @@ import {
   type WorkspaceType,
 } from "@/shared";
 import {
+  WORKSPACE_DESCRIPTION_MAX_LENGTH,
+  WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE,
+} from "@/shared/workspace";
+import {
   createAgentSettings,
   getCreateWorkspaceDefaultServerSettings,
   getHarnessAdapterForProvider,
@@ -44,6 +48,8 @@ export interface UseWorkspaceCreateResult {
   setWorkspaceCreateMode: (mode: "manual" | "automatic") => void;
   workspaceName: string;
   setWorkspaceName: (name: string) => void;
+  workspaceDescription: string;
+  setWorkspaceDescription: (description: string) => void;
   workspaceDirectory: string;
   setWorkspaceDirectory: (dir: string) => void;
   workspaceType: WorkspaceType;
@@ -160,6 +166,7 @@ export function useWorkspaceCreate({
   ) ?? [];
   const [workspaceCreateMode, setWorkspaceCreateMode] = useState<"manual" | "automatic">("manual");
   const [workspaceName, setWorkspaceName] = useState("");
+  const [workspaceDescription, setWorkspaceDescription] = useState("");
   const [workspaceDirectory, setWorkspaceDirectory] = useState("");
   const [workspaceType, setWorkspaceType] = useState<WorkspaceType>("git");
   const [workspaceServerSettings, setWorkspaceServerSettings] = useState<ServerSettings>(() =>
@@ -245,6 +252,7 @@ export function useWorkspaceCreate({
         const config = retrySnapshot.job.config;
         setWorkspaceCreateMode("automatic");
         setWorkspaceName(config.name);
+        setWorkspaceDescription(config.description ?? "");
         setWorkspaceWorkerEnrollment(null);
         setWorkspaceWorkerEnrollmentSelected(false);
         setAutomaticExecutionHost(
@@ -304,6 +312,7 @@ export function useWorkspaceCreate({
     wasOnComposeWorkspaceRef.current = true;
     setWorkspaceCreateMode(requestedWorkspaceMode);
     setWorkspaceName("");
+    setWorkspaceDescription("");
     setWorkspaceDirectory("");
     setWorkspaceType("git");
     setWorkspaceServerSettings(getCreateWorkspaceDefaultServerSettings());
@@ -484,6 +493,11 @@ export function useWorkspaceCreate({
         toast.error("Workspace name is required.");
         return;
       }
+      const description = workspaceDescription.trim();
+      if (description.length > WORKSPACE_DESCRIPTION_MAX_LENGTH) {
+        toast.error(WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE);
+        return;
+      }
 
       if (workspaceCreateMode === "automatic") {
         if (
@@ -512,6 +526,7 @@ export function useWorkspaceCreate({
         }
         const snapshot = await provisioning.startJob({
           name,
+          ...(description ? { description } : {}),
           ...(automaticExecutionHost ? { executionHost: automaticExecutionHost } : {}),
           ...(workspaceWorkerEnrollmentSelected && workspaceWorkerEnrollment
             ? { workspaceWorkerEnrollmentId: workspaceWorkerEnrollment.enrollment.id }
@@ -569,6 +584,7 @@ export function useWorkspaceCreate({
       try {
         const request: CreateWorkspaceRequest = {
           name,
+          ...(description ? { description } : {}),
           directory,
           workspaceType,
           serverSettings: workspaceServerSettings,
@@ -596,6 +612,8 @@ export function useWorkspaceCreate({
     setWorkspaceCreateMode,
     workspaceName,
     setWorkspaceName,
+    workspaceDescription,
+    setWorkspaceDescription,
     workspaceDirectory,
     setWorkspaceDirectory,
     workspaceType,

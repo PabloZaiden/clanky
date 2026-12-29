@@ -1736,6 +1736,7 @@ The collection response omits `scratchpad` to avoid returning every note body. R
   {
     "id": "ws-uuid",
     "name": "My Project",
+    "description": "Billing API and webhook worker for customer subscriptions",
     "directory": "/path/to/project",
     "workspaceType": "git",
     "allowWorktrees": true,
@@ -1771,6 +1772,7 @@ any existing directory.
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `name` | string | Yes | Workspace display name |
+| `description` | string \| null | No | Optional short description of the workspace's purpose and scope (maximum 1,000 characters) |
 | `directory` | string | Yes | Path to the directory on the selected execution host |
 | `serverSettings` | object | Yes | Native adapter and matching provider, for example `{ "agent": { "adapter": "copilot", "provider": "copilot" } }` |
 | `executionHost` | object | Exactly one of `executionHost` or `workspaceWorkerEnrollmentId` | Registered local or Mesh execution-host reference |
@@ -1816,6 +1818,7 @@ Update a workspace.
 | Field | Type | Description |
 |-------|------|-------------|
 | `name` | string | Update display name |
+| `description` | string \| null | Update optional short description (maximum 1,000 characters); send an empty string or `null` to clear it |
 | `serverSettings` | object | Update the harness adapter and preset |
 | `executionHost` | object | Replace the registered execution host |
 | `isPrivate` | boolean | Hide the workspace when private items are hidden |
@@ -2385,6 +2388,7 @@ Create a provisioning job.
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `name` | string | Yes | Provisioning job name |
+| `description` | string \| null | No | Optional short workspace description for `provision` mode (maximum 1,000 characters after trimming) |
 | `executionHost` | object | Yes | Provisioning host reference, such as `{ "kind": "local", "nodeId": "..." }` or `{ "kind": "mesh", "nodeId": "..." }`; new workspaces require an automatic managed worker |
 | `channel` | string | No | `default`, `stable`, or `latest` for the dedicated worker. New workspaces inherit the saved global channel in Default; Restart/Rebuild preserve the workspace's channel. Explicit choices persist only for that workspace. |
 | `workerEnrollmentRoute` | string | No | `direct` or `relay` for a new worker; when omitted, the controller selects its configured default |

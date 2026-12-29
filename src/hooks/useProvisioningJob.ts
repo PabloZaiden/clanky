@@ -17,6 +17,7 @@ import type { WorkerUpdateMode } from "@/shared/worker-update";
 
 export interface StartProvisioningJobRequest {
   name: string;
+  description?: string | null;
   executionHost?: ExecutionHostRef;
   workspaceWorkerEnrollmentId?: string;
   workerEnrollmentRoute?: ProvisioningWorkerEnrollmentRoute;
@@ -184,6 +185,7 @@ export function useProvisioningJob({ enabled = true }: { enabled?: boolean } = {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: request.name.trim(),
+          ...(request.description?.trim() ? { description: request.description.trim() } : {}),
           ...(request.executionHost ? { executionHost: request.executionHost } : {}),
           ...(request.workspaceWorkerEnrollmentId
             ? { workspaceWorkerEnrollmentId: request.workspaceWorkerEnrollmentId }

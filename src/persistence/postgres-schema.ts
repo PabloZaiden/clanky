@@ -4,7 +4,7 @@ import { automationWorkflowSchema } from "./automations/schema";
 import { chatAgentProfileSchema } from "./chat-agent-bundles";
 import { homeDispatchesSchema, migrateHomeDispatchesPostgres } from "./home-dispatches";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 126;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 127;
 
 const attachmentSchemaV115 = (guard: "" | " IF NOT EXISTS") => ({
   blobs: `CREATE TABLE${guard} attachment_blobs (
@@ -594,6 +594,7 @@ const schema = [
     id TEXT COLLATE "C" PRIMARY KEY,
     user_id TEXT COLLATE "C" NOT NULL,
     name TEXT COLLATE "C" NOT NULL,
+    description TEXT COLLATE "C",
     directory TEXT COLLATE "C" NOT NULL,
     workspace_type TEXT COLLATE "C" NOT NULL DEFAULT 'git',
     execution_target_revision BIGINT NOT NULL DEFAULT 1,
@@ -1522,5 +1523,13 @@ export async function upgradeControllerPostgresFrom124(transaction: SqlExecutor)
 export async function upgradeControllerPostgresFrom125(transaction: SqlExecutor): Promise<void> {
   if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
   await migrateHomeDispatchesPostgres(transaction);
+  await recordPostgresUpgrade(transaction, 126);
+}
+
+export async function upgradeControllerPostgresFrom126(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  await transaction.run(
+    'ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS description TEXT COLLATE "C"',
+  );
   await recordPostgresUpgrade(transaction, CONTROLLER_POSTGRES_SCHEMA_VERSION);
 }

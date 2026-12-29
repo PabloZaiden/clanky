@@ -1245,6 +1245,16 @@ export const migrations: Migration[] = [
       migrateHomeDispatchesSqlite(db);
     },
   },
+  {
+    version: 128,
+    name: "add_workspace_description",
+    up(db) {
+      if (!tableExists(db, "workspaces")) return;
+      if (!getTableColumns(db, "workspaces").includes("description")) {
+        db.run("ALTER TABLE workspaces ADD COLUMN description TEXT");
+      }
+    },
+  },
 ];
 
 const MESH_PROTOCOL_PREFIXES = {

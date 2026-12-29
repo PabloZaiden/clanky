@@ -1,5 +1,6 @@
 import {
   DEFAULT_WORKSPACE_TYPE,
+  normalizeWorkspaceDescription,
   type Workspace,
 } from "@/shared/workspace";
 import { parseServerSettings } from "@/shared/settings";
@@ -23,6 +24,7 @@ export async function workspaceToRow(workspace: Workspace, db: SqlExecutor): Pro
     id: workspace.id,
     user_id: userId,
     name: workspace.name,
+    description: normalizeWorkspaceDescription(workspace.description) ?? null,
     directory: workspace.directory,
     scratchpad: workspace.scratchpad,
     agent_instructions: workspace.agentInstructions,
@@ -53,9 +55,13 @@ export async function workspaceToRow(workspace: Workspace, db: SqlExecutor): Pro
 export function rowToWorkspace(row: Record<string, unknown>): Workspace {
   const workspaceIcon = rowToWorkspaceIcon(row);
   const provisioningHostBinding = executionHostBindingFromRow(row, "provisioning_host");
+  const description = typeof row["description"] === "string"
+    ? normalizeWorkspaceDescription(row["description"])
+    : undefined;
   return {
     id: row["id"] as string,
     name: row["name"] as string,
+    ...(description !== undefined ? { description } : {}),
     directory: row["directory"] as string,
     scratchpad: typeof row["scratchpad"] === "string" ? row["scratchpad"] : "",
     agentInstructions: typeof row["agent_instructions"] === "string" ? row["agent_instructions"] : "",

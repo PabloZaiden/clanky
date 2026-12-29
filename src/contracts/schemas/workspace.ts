@@ -14,6 +14,8 @@ import {
   AGENT_PROVIDER_IDS,
   HARNESS_ADAPTER_IDS,
   isAgentSettings,
+  WORKSPACE_DESCRIPTION_MAX_LENGTH,
+  WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE,
   WORKSPACE_SCRATCHPAD_MAX_LENGTH,
   WORKSPACE_SCRATCHPAD_TOO_LONG_MESSAGE,
 } from "@/shared";
@@ -87,6 +89,10 @@ const workspaceTargetError = {
   path: ["executionHost"],
 };
 
+export const WorkspaceDescriptionSchema = z.string()
+  .trim()
+  .max(WORKSPACE_DESCRIPTION_MAX_LENGTH, WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE);
+
 /**
  * Schema for CreateWorkspaceRequest - POST /api/workspaces
  *
@@ -94,6 +100,7 @@ const workspaceTargetError = {
  */
 export const CreateWorkspaceRequestSchema = z.object({
   name: z.string().min(1, "name is required"),
+  description: WorkspaceDescriptionSchema.nullable().optional(),
   directory: z.string().min(1, "directory is required"),
   serverSettings: ServerSettingsSchema,
   ...workspaceTarget.shape,
@@ -117,6 +124,7 @@ export const WorkspaceControllerQuerySchema = z.object({
  */
 export const UpdateWorkspaceRequestSchema = z.object({
   name: z.string().optional(),
+  description: WorkspaceDescriptionSchema.nullable().optional(),
   serverSettings: ServerSettingsSchema.optional(),
   executionHost: ExecutionHostRefSchema.optional(),
   isPrivate: z.boolean().optional(),
@@ -135,10 +143,11 @@ export const UpdateWorkspaceRequestSchema = z.object({
 
 export const UpdateWorkspacePresentationRequestSchema = z.object({
   name: z.string().trim().min(1).optional(),
+  description: WorkspaceDescriptionSchema.nullable().optional(),
   archived: z.boolean().optional(),
 }).strict().refine(
-  (value) => value.name !== undefined || value.archived !== undefined,
-  { message: "Provide a workspace name or archive state." },
+  (value) => value.name !== undefined || value.description !== undefined || value.archived !== undefined,
+  { message: "Provide a workspace name, description, or archive state." },
 );
 
 /**
