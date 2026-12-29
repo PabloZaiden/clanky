@@ -194,13 +194,15 @@ test("Home auto-routing delegates, disambiguates, runs direct actions, and falls
         method: "POST",
         body: JSON.stringify({
           prompt: `Fix Alpha bug.\nControl request: ${JSON.stringify([
-            { name: "clanky_list_workspaces", input: {} },
+            { name: "clanky_list_workspaces", input: { cursor: null, limit: null } },
             {
               name: "custom_home_delegate_new_chat",
               input: {
                 workspaceId: alphaWorkspace.id,
                 message: "Fix the billing bug in Project Alpha.",
                 name: "Alpha billing fix",
+                useWorktree: null,
+                baseBranch: null,
               },
             },
           ])}`,
@@ -251,6 +253,8 @@ test("Home auto-routing delegates, disambiguates, runs direct actions, and falls
                 workspaceId: alphaWorkspace.id,
                 message: "Update dependencies in Project Alpha.",
                 name: "Alpha deps",
+                useWorktree: null,
+                baseBranch: null,
               },
             },
             {
@@ -259,6 +263,8 @@ test("Home auto-routing delegates, disambiguates, runs direct actions, and falls
                 workspaceId: betaWorkspace.id,
                 message: "Update dependencies in Project Beta.",
                 name: "Beta deps",
+                useWorktree: null,
+                baseBranch: null,
               },
             },
           ])}`,
@@ -453,6 +459,9 @@ test("Home auto-routing delegates, disambiguates, runs direct actions, and falls
                 parameters: [],
                 query: [],
                 bodyJson: JSON.stringify({ workspaceId: alphaWorkspace.id }),
+                bodyFile: null,
+                headersFile: null,
+                responseFile: null,
                 confirmationDescription: null,
               },
             },

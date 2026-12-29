@@ -143,7 +143,7 @@ async function runWorkspaceListTool(
     id: callId,
     namespace: null,
     tool: TOOL_NAME,
-    arguments: {},
+    arguments: { cursor: null, limit: null },
     status: "inProgress",
     contentItems: null,
     success: null,
@@ -162,7 +162,7 @@ async function runWorkspaceListTool(
     callId,
     namespace: null,
     tool: TOOL_NAME,
-    arguments: {},
+    arguments: { cursor: null, limit: null },
   });
   const toolResult = readToolText(response.result);
   const completedToolItem = {

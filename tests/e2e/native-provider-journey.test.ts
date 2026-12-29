@@ -137,7 +137,7 @@ for (const provider of providers) {
       await application.json(`${path}/messages`, {
         method: "POST",
         body: JSON.stringify({
-          message: 'List this project.\nControl request: [{"name":"clanky_list_workspaces","input":{}}]',
+          message: 'List this project.\nControl request: [{"name":"clanky_list_workspaces","input":{"cursor":null,"limit":null}}]',
         }),
       });
       const listWorkspacesSnapshot = await idle();
@@ -308,7 +308,7 @@ test("opencode2 reconnects and recovers history via paginated message.list when 
 
     // Cold restart forces resumeSession + readSessionHistory via paginated message.list.
     await application.restart({ env: { ...emptyLogEnv, OPENCODE_E2E_UNAVAILABLE_HISTORY: "1" } });
-    const secondPrompt = 'List this project after restart.\nControl request: [{"name":"clanky_list_workspaces","input":{}}]';
+    const secondPrompt = 'List this project after restart.\nControl request: [{"name":"clanky_list_workspaces","input":{"cursor":null,"limit":null}}]';
     await application.json(`${path}/messages`, {
       method: "POST",
       body: JSON.stringify({ message: secondPrompt }),

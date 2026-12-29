@@ -14,11 +14,14 @@ import { directCreateChat, directCreateWorkspace } from "./control-direct-creati
 export const ControlNavigationIntentSchema = z.discriminatedUnion("type", [
   ...ControlNavigationActionSchema.options,
   z.object({
-    type: z.literal("open_named"), kind: z.enum(["chat", "workspace", "host"]),
-    target: z.string().trim().min(1).max(500),
-    workspace: z.string().trim().min(1).max(500).nullable().default(null),
-  }).strict(),
-]);
+    type: z.literal("open_named").describe("Resolve and open a chat, workspace, or host by exact name or ID."),
+    kind: z.enum(["chat", "workspace", "host"]).describe("Entity kind to resolve: 'chat', 'workspace', or 'host'."),
+    target: z.string().trim().min(1).max(500).describe("Entity ID, exact name, or 'current'."),
+    workspace: z.string().trim().min(1).max(500).nullable().describe("Workspace ID or exact name to disambiguate a chat target. Pass null when not filtering by workspace or when kind is not 'chat'."),
+  }).strict().describe("Resolve and open a named chat, workspace, or host."),
+]).describe(
+  "Navigation or sidebar action object discriminated by 'type': open_named, open_chat, open_workspace, open_workspace_file, open_automation, open_terminal, open_execution_host, open_home, open_settings, or sidebar. Supply every field defined for the chosen type.",
+);
 
 export function isDirectToolName(name: string): name is DirectToolName {
   return Object.hasOwn(controlDirectSchemas, name);

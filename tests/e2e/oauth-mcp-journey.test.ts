@@ -85,7 +85,7 @@ test("an unknown OAuth MCP client obtains project consent and reconnects after r
       await client.connect(new StreamableHTTPClientTransport(serverUrl, {
         authProvider: provider, fetch: boundedFetch,
       }), { timeout: OPERATION_TIMEOUT_MS });
-      const result = await client.callTool({ name: "clanky_list_workspaces", arguments: {} }, undefined, {
+      const result = await client.callTool({ name: "clanky_list_workspaces", arguments: { cursor: null, limit: null } }, undefined, {
         timeout: OPERATION_TIMEOUT_MS,
       });
       const text = (result.content as Array<{ type: string; text?: string }>).find(entry => entry.type === "text")?.text;

@@ -408,7 +408,7 @@ test.concurrent("an existing private Mesh chat picks up a worker-only MCP server
     const folder = join(worker.dataDir, ".clanky", "automations", "inventory");
     await mkdir(folder, { recursive: true });
     await writeFile(join(folder, "quote.ts"), `export default async function quote(ctx, { tickets }) {
-      const chats = await ctx.clanky.listChats({ limit: 1 });
+      const chats = await ctx.clanky.listChats({ workspace: null, status: null, name: null, parentChat: null, cursor: null, limit: 1 });
       if (!("items" in chats)) throw new Error(chats.completion);
       return ctx.stepKey + ": " + tickets * 10;
     }`);

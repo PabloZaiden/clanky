@@ -247,7 +247,7 @@ async function execute(frame: Record<string, unknown>): Promise<void> {
     const missingOutcome = await consumeSecretFile(await call(SECRET_TOOL, {
       identifier: spec.missing, label: "Missing", reason: "Subagent missing secret check",
     }, { agentId }));
-    const controlAttempt = await call("clanky_list_workspaces", {}, { agentId, allowDenied: true });
+    const controlAttempt = await call("clanky_list_workspaces", { cursor: null, limit: null }, { agentId, allowDenied: true });
     for (const hook of subagentStopHooks) for (const callback_id of hook.hookCallbackIds) {
       await request({
         subtype: "hook_callback", callback_id,

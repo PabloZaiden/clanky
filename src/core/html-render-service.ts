@@ -73,8 +73,8 @@ async function rewriteSrcset(value: string, rewrite: (value: string) => Promise<
 }
 
 async function prepareHtml(context: ControlToolContext, source: HtmlSource) {
-  if ((source.html === undefined) === (source.path === undefined)) {
-    throw new DomainError("html_source_invalid", "Supply exactly one of html or path.");
+  if ((source.html === null) === (source.path === null)) {
+    throw new DomainError("html_source_invalid", "Supply exactly one of html or path and pass null for the other.");
   }
   const { actions, origin } = context.options;
   const signal = actions.signal;
@@ -82,8 +82,8 @@ async function prepareHtml(context: ControlToolContext, source: HtmlSource) {
   if (!(authority instanceof ControlOperationAuthority)) throw new DomainError("html_chat_unavailable", "HTML tools require an execution-owned control session.");
   const grant = await authority.revalidate();
   if (grant.htmlArtifacts !== 1) throw new DomainError("html_host_unsupported", "Update the execution host to support native HTML artifacts.");
-  if (grant.liveVoice && source.path !== undefined) {
-    throw new DomainError("html_source_invalid", "Live Voice HTML visuals must pass inline html rather than a host file path.");
+  if (grant.liveVoice && source.path !== null) {
+    throw new DomainError("html_source_invalid", "Live Voice HTML visuals must pass inline html with path set to null.");
   }
   const chatId = origin?.current.chat;
   if (!chatId || !grant.executionHostBinding) throw new DomainError("html_chat_unavailable", "HTML tools require an active chat execution.");
