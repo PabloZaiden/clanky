@@ -1,6 +1,6 @@
 import { useId, useState, type FormEvent } from "react";
 import {
-  Button, createLogger, FormActions, LoadingState, SettingsFieldRow, TextAreaField, useHeaderActions, useToast, useUnsavedChanges,
+  Button, createLogger, FormActions, LoadingState, SettingsFieldRow, TextAreaField, useHeaderActions, useUnsavedChanges,
 } from "@pablozaiden/webapp/web";
 import {
   NotificationPayloadSchema, NotificationWebhookUrlSchema,
@@ -17,7 +17,6 @@ const log = createLogger("notification-settings");
 
 export function NotificationSettingsContent({ settings: query }: { settings: NotificationSettings }) {
   const formId = useId();
-  const { success } = useToast();
   const [url, setUrl] = useState("");
   const [payloadMode, setPayloadMode] = useState<NotificationPayload["mode"] | null>(null);
   const [templateDraft, setTemplateDraft] = useState<string | null>(null);
@@ -77,7 +76,6 @@ export function NotificationSettingsContent({ settings: query }: { settings: Not
     try {
       await query.update("webhook", input);
       reset();
-      success("Webhook settings saved.");
     } catch {
       log.error("Could not save notification webhook settings.");
       setError("Could not save webhook settings. Try again.");
@@ -90,7 +88,6 @@ export function NotificationSettingsContent({ settings: query }: { settings: Not
     try {
       await query.update("webhook", { webhookUrl: null });
       setUrl("");
-      success("Webhook cleared.");
     } catch {
       log.error("Could not clear the notification webhook.");
       setError("Could not clear the webhook. Try again.");

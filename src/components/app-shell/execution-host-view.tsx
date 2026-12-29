@@ -10,7 +10,6 @@ import {
   TextField,
   useHeaderActions,
   type WebAppRoute,
-  useToast,
 } from "@pablozaiden/webapp/web";
 import type {
   Chat,
@@ -76,7 +75,6 @@ export function ExecutionHostView({
   getChatActions,
   showPrivateItems = false,
 }: ExecutionHostViewProps) {
-  const toast = useToast();
   const { chats: allChats } = useChatActivityState();
   const sessionCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -246,7 +244,6 @@ export function ExecutionHostView({
       setDiscoveryDirectory(updated.repositoriesBasePath);
     }
     await onRefresh();
-    toast.success("Server defaults saved");
   }
 
   async function runArise() {

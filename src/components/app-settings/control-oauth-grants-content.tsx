@@ -1,7 +1,7 @@
 import { useState } from "react";
 import {
   appJson, ConfirmModal, DataList, DataListRow, EmptyState, ErrorState,
-  FormActions, LoadingState, useLiveQuery, useToast,
+  FormActions, LoadingState, useLiveQuery,
 } from "@pablozaiden/webapp/web";
 import { ControlGrantSelectionSchema } from "@/contracts/schemas/control";
 import { apiRequest } from "../../lib/api-client";
@@ -34,7 +34,6 @@ function accessLabel(grant: OAuthGrantSummary, options: ControlConsentOptions): 
 }
 
 export function ControlOAuthGrantsContent() {
-  const { success } = useToast();
   const query = useLiveQuery({ load: loadGrants, realtime: false });
   const [revoke, setRevoke] = useState<OAuthGrantSummary | null>(null);
   const [saving, setSaving] = useState(false);
@@ -50,7 +49,6 @@ export function ControlOAuthGrantsContent() {
         method: "DELETE", signal,
       }));
       setRevoke(null);
-      success("Integration access revoked.");
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally { setSaving(false); }

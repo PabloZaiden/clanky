@@ -66,7 +66,6 @@ export function BrowserCollaborationContent() {
       }
       setDialog(null);
       setInvitationFile(null);
-      toast.success("Controller connected.");
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {

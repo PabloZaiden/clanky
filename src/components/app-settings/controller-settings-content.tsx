@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { Button, FormActions, FormGroup, SettingsFieldRow, TextField, useHeaderActions, useToast, useUnsavedChanges } from "@pablozaiden/webapp/web";
+import { Button, FormActions, FormGroup, SettingsFieldRow, TextField, useHeaderActions, useUnsavedChanges } from "@pablozaiden/webapp/web";
 import type { MeshNodeIdentity } from "@/shared/mesh";
 import type { UseMeshResult } from "../../hooks";
 import { SettingsError } from "./settings-row-controls";
@@ -10,7 +10,6 @@ function controllerSnapshot(node: MeshNodeIdentity): string {
 
 export function ControllerSettingsContent({ mesh }: { mesh: UseMeshResult }) {
   const formId = useId();
-  const toast = useToast();
   const [instanceName, setInstanceName] = useState("");
   const [meshEndpoint, setMeshEndpoint] = useState("");
   const identity = useRef({ instanceName, meshEndpoint });
@@ -50,7 +49,6 @@ export function ControllerSettingsContent({ mesh }: { mesh: UseMeshResult }) {
       setInstanceName(next.node.instanceName ?? "");
       setMeshEndpoint(next.node.meshEndpoint ?? "");
       setSynced(controllerSnapshot(next.node));
-      toast.success("Controller saved.");
     }
   }
   return <div className="space-y-5">

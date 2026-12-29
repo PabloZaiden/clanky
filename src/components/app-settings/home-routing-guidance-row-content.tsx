@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Button, FormActions, TextAreaField, useToast } from "@pablozaiden/webapp/web";
+import { Button, FormActions, TextAreaField } from "@pablozaiden/webapp/web";
 import {
   HOME_ROUTING_GUIDANCE_MAX_LENGTH,
   type QuickChatSettings,
@@ -18,7 +18,6 @@ export function HomeRoutingGuidanceRowContent({
   saving,
   onUpdate,
 }: HomeRoutingGuidanceRowContentProps) {
-  const toast = useToast();
   const saved = settings.homeRoutingGuidance ?? "";
   const [draft, setDraft] = useState<string | null>(null);
 
@@ -40,7 +39,6 @@ export function HomeRoutingGuidanceRowContent({
     });
     if (savedResult) {
       setDraft(null);
-      toast.success("Home routing guidance saved.");
     }
   }
 

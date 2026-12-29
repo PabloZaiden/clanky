@@ -132,12 +132,8 @@ export function useShellActions({
   }, [pullLatestChanges, refreshBranchDataIfCurrent, toast]);
 
   const handleMarkChatDone = useCallback(async (chat: Chat): Promise<Chat | null> => {
-    const updated = await markChatDone(chat.config.id);
-    if (updated) {
-      toast.success("Chat marked as done.");
-    }
-    return updated;
-  }, [markChatDone, toast]);
+    return await markChatDone(chat.config.id);
+  }, [markChatDone]);
   const createChatInCurrentDirectory = useCallback(async (
     sourceChat: Chat,
     directory: string,

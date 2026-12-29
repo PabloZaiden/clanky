@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import {
   CodeValue, ConfirmModal, DataList, DataListRow, EmptyState, ErrorState,
-  FormActions, FormGroup, LoadingState, Modal, TextField, useLiveQuery, useToast,
+  FormActions, FormGroup, LoadingState, Modal, TextField, useLiveQuery,
 } from "@pablozaiden/webapp/web";
 import type { ControlCredentialSummary, ControlGrantSelection } from "@/contracts/schemas/control";
 import { apiRequest } from "../../lib/api-client";
@@ -17,7 +17,6 @@ async function loadCredentials(signal: AbortSignal) {
 }
 
 export function ControlCredentialsContent() {
-  const { success } = useToast();
   const query = useLiveQuery({ load: loadCredentials, realtime: { resources: ["control-credentials"] } });
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
@@ -52,7 +51,6 @@ export function ControlCredentialsContent() {
         });
         if (!signal.aborted) {
           setCreated(result);
-          success("Service credential created.");
         }
       });
     } catch (failure) {
@@ -68,7 +66,6 @@ export function ControlCredentialsContent() {
         method: "DELETE", signal, action: "Revoke control service credential",
       }));
       setRevoke(null);
-      success("Service credential revoked.");
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally { setSaving(false); }

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CodeValue, ConfirmModal, DataList, DataListRow, EmptyState, FormActions, LoadingState, Modal, SettingsFieldRow, TextField, useToast, useUnsavedChanges } from "@pablozaiden/webapp/web";
+import { CodeValue, ConfirmModal, DataList, DataListRow, EmptyState, FormActions, LoadingState, Modal, SettingsFieldRow, TextField, useUnsavedChanges } from "@pablozaiden/webapp/web";
 import type { ControllerRelayPairingStatus } from "@/contracts/relay";
 import { useLiveQuery } from "@pablozaiden/webapp/web";
 import { apiRequest } from "../../lib/api-client";
@@ -7,7 +7,6 @@ import { Button, StatusBadge } from "../common";
 import { SettingsError } from "./settings-row-controls";
 
 export function RelaySettingsContent() {
-  const toast = useToast();
   const [relayName, setRelayName] = useState("");
   const [relayUrl, setRelayUrl] = useState("");
   const [saving, setSaving] = useState(false);
@@ -53,7 +52,6 @@ export function RelaySettingsContent() {
         },
       ), (_previous, next) => next);
       resetPairing();
-      toast.success("Mesh relay paired.");
     } catch (pairError) {
       setPairingError(pairError instanceof Error ? pairError.message : String(pairError));
     } finally {
@@ -77,7 +75,6 @@ export function RelaySettingsContent() {
           fallbackMessage: "Failed to select primary Mesh relay",
         },
       ), (_previous, next) => next);
-      toast.success("Primary Mesh relay updated.");
     } catch (error) {
       setActionError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -101,7 +98,6 @@ export function RelaySettingsContent() {
         },
       ), (_previous, next) => next);
       setConfirmUnpair(null);
-      toast.success("Mesh relay unpaired.");
     } catch (error) {
       setActionError(error instanceof Error ? error.message : String(error));
     } finally {

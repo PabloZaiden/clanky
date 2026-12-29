@@ -13,7 +13,6 @@ import {
   Modal,
   SelectField,
   TextField,
-  useToast,
 } from "@pablozaiden/webapp/web";
 import {
   getExecutionHostSourceId,
@@ -52,7 +51,6 @@ export function ProviderSignInModal({
   onClose,
   onCompleted,
 }: ProviderSignInModalProps) {
-  const toast = useToast();
   const [method, setMethod] = useState<ProviderAuthSignInMethod | null>(null);
   const [starting, setStarting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -123,7 +121,6 @@ export function ProviderSignInModal({
     completedRef.current = true;
     activeSessionIdRef.current = null;
     setSnapshot(next);
-    toast.success(`${getAgentProviderLabel(next.providerID)} signed in.`);
     onCompleted(next.providerID);
     onClose();
   }

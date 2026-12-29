@@ -1,12 +1,11 @@
 import { useState, type FormEvent } from "react";
-import { CodeValue, FormActions, SelectField, TextField, useToast } from "@pablozaiden/webapp/web";
+import { CodeValue, FormActions, SelectField, TextField } from "@pablozaiden/webapp/web";
 import type { MeshEnrollmentRoute } from "@/contracts/schemas/mesh";
 import type { UseMeshResult } from "../../hooks";
 import { Button } from "../common";
 import { SettingsError } from "./settings-row-controls";
 
 export function MeshEnrollmentForm({ mesh, onClose }: { mesh: UseMeshResult; onClose: () => void }) {
-  const toast = useToast();
   const [name, setName] = useState("Mesh worker");
   const [route, setRoute] = useState<MeshEnrollmentRoute>("direct");
   const [relayName, setRelayName] = useState("");
@@ -26,7 +25,6 @@ export function MeshEnrollmentForm({ mesh, onClose }: { mesh: UseMeshResult; onC
     );
     if (!result) return;
     setCreated(result);
-    toast.success("Worker enrollment token created.");
   }
 
   return (

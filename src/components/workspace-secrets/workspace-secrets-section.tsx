@@ -48,7 +48,6 @@ export function WorkspaceSecretsSection({ workspaceId }: WorkspaceSecretsSection
     setDeleting(true);
     try {
       await deleteWorkspaceSecret(workspaceId, deleteTarget.id);
-      toast.success(`${deleteTarget.name} deleted.`);
       setDeleteTarget(null);
       await query.refresh();
     } catch (failure) {

@@ -117,7 +117,6 @@ export function useChatLifecycle(chatId: string, performanceDiagnostics: boolean
         },
       );
       applyChatSnapshot(recoveredChat);
-      toast.success("Chat continued in a new agent session.");
       return true;
     } catch (recoveryError) {
       toast.error(String(recoveryError));

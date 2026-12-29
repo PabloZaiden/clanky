@@ -400,9 +400,16 @@ flashing initial-loading states. Use shared request/action helpers instead of
 duplicating request/error handling.
 
 Transient feedback uses framework notifications, not an app-owned toast
-provider or wrapper. Persistent failures stay in inline `ErrorState`/validation;
-do not report one failure twice. Effects depend on stable notification methods,
-not the reactive notification-list service object.
+provider or wrapper. Reserve success notifications for genuinely useful
+outcomes that are not otherwise obvious on screen (such as clipboard copies,
+started downloads, or non-obvious remote/background results like pulled branch
+names, verified tool counts, or started worker jobs). Do not show success
+toasts merely to confirm routine user-initiated actions whose result is already
+reflected in the UI (saving settings, adding/editing/deleting items, marking
+done, restoring, dismissing, signing in, or connecting/disconnecting).
+Persistent failures stay in inline `ErrorState`/validation; do not report one
+failure twice. Effects depend on stable notification methods, not the reactive
+notification-list service object.
 
 ## Upstream framework changes
 

@@ -76,7 +76,6 @@ export function useHarnessActivity({
         { method: "POST", action: "Stop owned activity" },
       );
       if (mountedRef.current) setUnconfirmedId(result.status === "unknown" ? activityId : undefined);
-      if (result.status === "stopped") toast.success("Activity stopped.");
       if (result.status === "stopping") toast.info("Stop requested; waiting for termination.");
       await refresh();
     } catch (stopError) {
