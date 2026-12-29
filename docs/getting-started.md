@@ -166,7 +166,7 @@ Select the Clanky logo to open the dashboard and return to the main chat list.
 To return to that list without leaving the current page, select the current
 workspace shortcut again or press the pin button again while its panel is open.
 
-Dashboard **History** uses the same detailed rows as the sidebar: workspace
+Dashboard **Done** uses the same detailed rows as the sidebar: workspace
 identity or server name, status, time since the last interaction, and item type.
 Workspace chats also show their harness provider icon. Private entries remain
 blurred when private items are hidden. Hover to reveal them on devices with a

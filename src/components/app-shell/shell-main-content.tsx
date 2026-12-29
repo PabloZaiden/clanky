@@ -788,6 +788,7 @@ function renderMainContent(props: ShellMainContentProps) {
     <OverviewView
       measurePerformance={route.view === "home" && props.shellErrors.length === 0}
       executionHostNodes={executionHostNodes}
+      remoteOnly={dashboardData.remoteOnly}
       automations={automations.automations}
       workspaceGroups={workspaceGroups}
       sidebarWorkspaceGroups={sidebarWorkspaceGroups}

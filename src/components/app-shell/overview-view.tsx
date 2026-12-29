@@ -140,6 +140,7 @@ function readHomePresentation(view: RefObject<HTMLDivElement | null>): string | 
 export function OverviewView({
   measurePerformance,
   executionHostNodes,
+  remoteOnly = false,
   automations,
   workspaceGroups,
   sidebarWorkspaceGroups,
@@ -160,6 +161,7 @@ export function OverviewView({
 }: {
   measurePerformance: boolean;
   executionHostNodes: SidebarExecutionHostNode[];
+  remoteOnly?: boolean;
   automations: Automation[];
   workspaceGroups: { workspace: Workspace }[];
   sidebarWorkspaceGroups: SidebarWorkspaceGroupNode[];
@@ -575,6 +577,7 @@ export function OverviewView({
       <OverviewWork
         sidebarWorkspaceGroups={sidebarWorkspaceGroups}
         executionHostNodes={executionHostNodes}
+        remoteOnly={remoteOnly}
         automations={visibleAutomations}
         workspaces={visibleWorkspaces}
         onNavigate={onNavigate}
