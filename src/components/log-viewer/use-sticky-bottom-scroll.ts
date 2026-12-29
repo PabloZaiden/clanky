@@ -222,8 +222,12 @@ export function useStickyBottomScroll(
     const interruptSmoothScroll = () => {
       if (!smoothScrollRef.current) return;
       cancelSmoothScroll();
-      isPinnedToBottomRef.current = container.scrollHeight - container.clientHeight - container.scrollTop <= 1;
+      const remaining = container.scrollHeight - container.clientHeight - container.scrollTop;
+      isPinnedToBottomRef.current = remaining <= 1;
       lastVisibleScrollTopRef.current = container.scrollTop;
+      if (remaining > JUMP_BUTTON_THRESHOLD_PX) {
+        setShowJumpToLatest(true);
+      }
     };
     const startScrollingUp = () => {
       if (container.scrollHeight > container.clientHeight) releaseBottomPin();

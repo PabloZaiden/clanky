@@ -39,7 +39,6 @@ export interface TranscriptResourceSnapshot<TResource> {
 interface TranscriptSyncSnapshot<TResource> extends TranscriptResourceSnapshot<TResource> {
   replacesHistory: boolean;
   expandedWindow: boolean;
-  fromResync?: boolean;
   requestStarted?: number;
   requestFinished?: number;
 }
@@ -248,7 +247,6 @@ function reduceContent<T>(
   return {
     ...snapshot,
     replacesHistory: false,
-    fromResync: false,
     transcript: {
       ...transcript,
       position: event.streamPosition!,
@@ -563,70 +561,14 @@ export function useTranscriptResource<TResource, TSnapshot>(
     // with realtime reconnection so updated messages do not wait for subscribe round-trips.
     let foregroundPrefetchController: AbortController | null = null;
     let pendingForegroundPrefetch: { url: string; promise: Promise<void> } | null = null;
-    const triggerForegroundResync = () => {
-      if (disposed || !hasBaselineRef.current || syncTranscriptCacheScope() !== effectScope) return;
-      expectResyncLoadRef.current = true;
-      foregroundPrefetchController?.abort();
-      const window = resolveCurrentWindow();
-      const url = buildSnapshotUrl(baseUrl, window);
-      const controller = new AbortController();
-      foregroundPrefetchController = controller;
-      foregroundPrefetchActive = true;
-      syncResyncInFlight();
-      const promise = fetchSnapshotRequest(url, window, controller.signal)
-        .then((result) => {
-          if (disposed || controller.signal.aborted || syncTranscriptCacheScope() !== effectScope) return;
-          if (result.status !== 200) return;
-          const prefetched = result.snapshot;
-          const prevPos = committedTranscript?.position;
-          const nextPos = prefetched.transcript.position;
-          if (prevPos && prevPos.epoch === nextPos.epoch && nextPos.revision <= prevPos.revision) {
-            return;
-          }
-          const positionChanged = Boolean(
-            prevPos && (prevPos.epoch !== nextPos.epoch || prevPos.revision !== nextPos.revision),
-          );
-          hasBaselineRef.current = true;
-          setHasBaseline(true);
-          committedResource = prefetched.resource;
-          committedTranscript = prefetched.transcript;
-          setLoading(false);
-          setError(null);
-          setDismissedMetadataError(metadataErrorRef.current);
-          setResource((current) => settings.current.mergeResource?.(current, prefetched.resource) ?? prefetched.resource);
-          const latest = prefetched.transcript;
-          if (prefetched.replacesHistory) historyRef.current = latest;
-          const nextTranscript = withToolDetails(historyRef.current && !prefetched.replacesHistory
-            ? mergeTranscriptSnapshot(latest, historyRef.current)
-            : latest);
-          setTranscript(nextTranscript);
-          if (positionChanged) {
-            setResyncVersion((current) => current + 1);
-          }
-        })
-        .catch(() => {
-          // Authoritative versioned sync load handles errors and retries after subscribe.
-        })
-        .finally(() => {
-          if (foregroundPrefetchController === controller) {
-            foregroundPrefetchController = null;
-            foregroundPrefetchActive = false;
-            syncResyncInFlight();
-          }
-          if (pendingForegroundPrefetch?.promise === promise) {
-            pendingForegroundPrefetch = null;
-          }
-        });
-      pendingForegroundPrefetch = { url, promise };
-    };
-    triggerForegroundResyncRef.current = triggerForegroundResync;
-
+    let pendingResyncCommit = false;
     let resumeRetries = 0;
     const owner = createVersionedSyncController<TranscriptSyncSnapshot<TResource> | null, ContentEvent>({
       load: async ({ signal }) => {
         const window = resolveCurrentWindow();
         const url = buildSnapshotUrl(baseUrl, window);
         const isResyncLoad = expectResyncLoadRef.current;
+        pendingResyncCommit = false;
         if (isResyncLoad) {
           ownerResyncActive = true;
           syncResyncInFlight();
@@ -662,9 +604,10 @@ export function useTranscriptResource<TResource, TSnapshot>(
           }
           resumeRetries = 0;
           if (result.status === 404) return { epoch: `deleted:${resourceId}`, revision: 0, data: null };
+          pendingResyncCommit = isResyncLoad;
           return {
             ...result.snapshot.transcript.position,
-            data: isResyncLoad ? { ...result.snapshot, fromResync: true } : result.snapshot,
+            data: result.snapshot,
           };
         } finally {
           if (isResyncLoad) {
@@ -678,11 +621,20 @@ export function useTranscriptResource<TResource, TSnapshot>(
       onChange: (state) => {
         if (state.status === "idle") {
           resumeRetries = 0;
-          if (!ownerResyncActive && !foregroundPrefetchActive && realtimeStatusRef.current === "open") {
-            expectResyncLoadRef.current = false;
+          pendingResyncCommit = false;
+          return;
+        }
+        if (state.status === "loading") {
+          if (expectResyncLoadRef.current) {
+            ownerResyncActive = true;
+            syncResyncInFlight();
           }
+          return;
         }
         if (state.error) {
+          pendingResyncCommit = false;
+          ownerResyncActive = false;
+          syncResyncInFlight();
           if (!committedTranscript && settings.current.performanceDiagnostics) {
             notePerformanceChatOpenFailure(resourceId, performanceFailure(state.error));
           }
@@ -693,6 +645,14 @@ export function useTranscriptResource<TResource, TSnapshot>(
           setLoading(false);
           return;
         }
+        if (state.status !== "live") return;
+        const fromResync = pendingResyncCommit;
+        pendingResyncCommit = false;
+        ownerResyncActive = false;
+        if (!foregroundPrefetchActive) {
+          expectResyncLoadRef.current = false;
+        }
+        syncResyncInFlight();
         setError(null);
         if (state.data === undefined) return;
         if (state.data === null) {
@@ -701,6 +661,13 @@ export function useTranscriptResource<TResource, TSnapshot>(
           return;
         }
         const snapshot = state.data;
+        const prevPos = committedTranscript?.position;
+        const nextPos = snapshot.transcript.position;
+        // Never regress a newer baseline (e.g. from an earlier foreground prefetch)
+        // when an older same-epoch delta arrives before owner.refresh() catches up.
+        if (prevPos && prevPos.epoch === nextPos.epoch && nextPos.revision < prevPos.revision) {
+          return;
+        }
         hasBaselineRef.current = true;
         setHasBaseline(true);
         setLoading(false);
@@ -728,7 +695,7 @@ export function useTranscriptResource<TResource, TSnapshot>(
             : latest);
           setTranscript(nextTranscript);
           if (
-            snapshot.fromResync
+            fromResync
             && previousTranscript
             && (
               previousTranscript.position.epoch !== latest.position.epoch
@@ -752,6 +719,77 @@ export function useTranscriptResource<TResource, TSnapshot>(
         }
       },
     });
+    const triggerForegroundResync = () => {
+      if (disposed || !hasBaselineRef.current || syncTranscriptCacheScope() !== effectScope) return;
+      expectResyncLoadRef.current = true;
+      foregroundPrefetchController?.abort();
+      const window = resolveCurrentWindow();
+      const url = buildSnapshotUrl(baseUrl, window);
+      const controller = new AbortController();
+      foregroundPrefetchController = controller;
+      foregroundPrefetchActive = true;
+      syncResyncInFlight();
+      let refreshTriggered = false;
+      const promise = fetchSnapshotRequest(url, window, controller.signal)
+        .then((result) => {
+          if (disposed || controller.signal.aborted || syncTranscriptCacheScope() !== effectScope) return;
+          if (result.status !== 200) return;
+          const prefetched = result.snapshot;
+          const prevPos = committedTranscript?.position;
+          const nextPos = prefetched.transcript.position;
+          if (prevPos && prevPos.epoch === nextPos.epoch && nextPos.revision <= prevPos.revision) {
+            return;
+          }
+          const positionChanged = Boolean(
+            prevPos && (prevPos.epoch !== nextPos.epoch || prevPos.revision !== nextPos.revision),
+          );
+          hasBaselineRef.current = true;
+          setHasBaseline(true);
+          committedResource = prefetched.resource;
+          committedTranscript = prefetched.transcript;
+          setLoading(false);
+          setError(null);
+          setDismissedMetadataError(metadataErrorRef.current);
+          setResource((current) => settings.current.mergeResource?.(current, prefetched.resource) ?? prefetched.resource);
+          const latest = prefetched.transcript;
+          if (prefetched.replacesHistory) historyRef.current = latest;
+          const nextTranscript = withToolDetails(historyRef.current && !prefetched.replacesHistory
+            ? mergeTranscriptSnapshot(latest, historyRef.current)
+            : latest);
+          setTranscript(nextTranscript);
+          if (positionChanged) {
+            setResyncVersion((current) => current + 1);
+          }
+          // Advance the live sync controller baseline in lockstep (hits 304 via cached ETag)
+          // so subsequent realtime deltas extend the newly displayed revision instead of lagging.
+          const ownerState = owner.getState();
+          if (
+            ownerState.status === "live"
+            && (ownerState.epoch !== nextPos.epoch || (ownerState.revision ?? -1) < nextPos.revision)
+          ) {
+            refreshTriggered = true;
+            void owner.refresh();
+          }
+        })
+        .catch(() => {
+          // Authoritative versioned sync load handles errors and retries after subscribe.
+        })
+        .finally(() => {
+          if (foregroundPrefetchController === controller) {
+            foregroundPrefetchController = null;
+            foregroundPrefetchActive = false;
+            if (!refreshTriggered && !ownerResyncActive && realtimeStatusRef.current === "open" && owner.getState().status === "live") {
+              expectResyncLoadRef.current = false;
+            }
+            syncResyncInFlight();
+          }
+          if (pendingForegroundPrefetch?.promise === promise) {
+            pendingForegroundPrefetch = null;
+          }
+        });
+      pendingForegroundPrefetch = { url, promise };
+    };
+    triggerForegroundResyncRef.current = triggerForegroundResync;
     sync.current = owner;
     return () => {
       disposed = true;

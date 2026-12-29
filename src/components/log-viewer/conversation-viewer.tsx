@@ -499,6 +499,13 @@ const ConversationPresentation = memo(function ConversationPresentation({
           {scrollContentFooter?.(renderMessage)}
         </div>
         </div>
+        <ConversationMinimap
+          messages={messages}
+          localDayKey={localDayKey}
+          containerRef={containerRef}
+          contentRef={contentRef}
+          onBeforeJump={releaseBottomPin}
+        />
         <button
           type="button"
           className="clanky-jump-latest"
@@ -512,13 +519,6 @@ const ConversationPresentation = memo(function ConversationPresentation({
         >
           <ArrowDownIcon className="h-4 w-4" />
         </button>
-        <ConversationMinimap
-          messages={messages}
-          localDayKey={localDayKey}
-          containerRef={containerRef}
-          contentRef={contentRef}
-          onBeforeJump={releaseBottomPin}
-        />
       </div>
       {fileLinkContext && (
         <ImageViewerModal
