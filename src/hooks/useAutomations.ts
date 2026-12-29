@@ -84,6 +84,7 @@ export function useAutomations(route: WebAppRoute) {
   const loadingStored = (data === undefined && loading) || Boolean(lookup && !extra && !referenced.error);
   return {
     automations, routeItems, historyOnly: Boolean(historyOnly),
+    scoped,
     issues: current?.issues ?? [],
     refreshContext: context.refresh,
     hasHistoryRecord: !scoped || data?.some(item => item.config.id === route["automationId"]) || route.view === "automation-run",

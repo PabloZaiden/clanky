@@ -38,6 +38,13 @@ export function useIsInsideSmoothList(): boolean {
   return useContext(SmoothListContext) !== null;
 }
 
+function getCurrentTranslateY(element: HTMLElement): number {
+  const transform = getComputedStyle(element).transform;
+  if (!transform || transform === "none") return 0;
+  const matrix = new DOMMatrixReadOnly(transform);
+  return Number.isFinite(matrix.m42) ? matrix.m42 : 0;
+}
+
 function isExitingRow(element: HTMLElement): boolean {
   return element.dataset["wappMotion"] === "exit" || element.classList.contains("wapp-motion-exit");
 }
@@ -107,15 +114,15 @@ export function SmoothDataList({
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const shouldAnimate = mountedOnceRef.current && !reducedMotion;
 
-    // Capture live visual positions before cancelling active transforms so rapid reorders stay continuous.
+    // Reconstruct each row's previous visual top from its stored layout top plus any active FLIP offset.
     const previousTops = previousTopsRef.current;
-    const containerVisualTop = listElement.getBoundingClientRect().top;
     const visualTops = new Map<HTMLElement, number>();
     for (const row of presentRows) {
-      if (shouldAnimate && previousTops.has(row)) {
+      const priorLayoutTop = previousTops.get(row);
+      if (shouldAnimate && priorLayoutTop !== undefined) {
         const runningFlip = row.getAnimations().some((animation) => animation.id === "clanky-list-flip");
         if (runningFlip) {
-          visualTops.set(row, row.getBoundingClientRect().top - containerVisualTop);
+          visualTops.set(row, priorLayoutTop + getCurrentTranslateY(row));
         }
       }
       cancelSmoothAnimations(row);
@@ -198,6 +205,18 @@ export function SmoothDataList({
     notifyCommit();
   }, [children, visible, notifyCommit]);
 
+  useEffect(() => {
+    const listElement = containerRef.current?.firstElementChild;
+    if (!(listElement instanceof HTMLElement)) {
+      return;
+    }
+    const observer = new MutationObserver(() => {
+      notifyCommit();
+    });
+    observer.observe(listElement, { childList: true });
+    return () => observer.disconnect();
+  }, [notifyCommit]);
+
   const contextValue = useMemo<SmoothListContextValue>(() => ({ notifyCommit }), [notifyCommit]);
 
   return (
@@ -214,17 +233,24 @@ export function SmoothDataList({
 export function SmoothSectionPresence({
   show,
   children,
+  onPresenceChange,
 }: {
   show: boolean;
   children: ReactNode;
+  onPresenceChange?: (rendered: boolean) => void;
 }) {
   const visible = useDocumentVisibility();
   const [rendered, setRendered] = useState(show);
   const [expanded, setExpanded] = useState(show);
+  const [settled, setSettled] = useState(show);
   const lastChildrenRef = useRef<ReactNode>(show ? children : null);
   if (show) {
     lastChildrenRef.current = children;
   }
+
+  useEffect(() => {
+    onPresenceChange?.(rendered);
+  }, [onPresenceChange, rendered]);
 
   useEffect(() => {
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -232,24 +258,29 @@ export function SmoothSectionPresence({
       setRendered(true);
       if (!visible || reducedMotion) {
         setExpanded(true);
+        setSettled(true);
         return;
       }
       // Defer expanding one animation frame so freshly mounted sections transition from 0fr -> 1fr.
       let innerFrame = 0;
+      let settleTimer = 0;
       const outerFrame = window.requestAnimationFrame(() => {
         innerFrame = window.requestAnimationFrame(() => {
           setExpanded(true);
+          settleTimer = window.setTimeout(() => setSettled(true), SECTION_COLLAPSE_MS);
         });
       });
       return () => {
         window.cancelAnimationFrame(outerFrame);
         if (innerFrame) window.cancelAnimationFrame(innerFrame);
+        if (settleTimer) window.clearTimeout(settleTimer);
       };
     }
 
     if (!rendered) {
       return;
     }
+    setSettled(false);
     if (!visible || reducedMotion) {
       setExpanded(false);
       setRendered(false);
@@ -268,6 +299,7 @@ export function SmoothSectionPresence({
     <div
       className="clanky-section-presence"
       data-open={expanded ? "true" : "false"}
+      data-settled={settled ? "true" : "false"}
       aria-hidden={!show || undefined}
       inert={!show || undefined}
     >

@@ -637,10 +637,11 @@
 
 .clanky-section-presence-inner {
   min-width: 0;
+  min-height: 0;
   overflow: hidden;
 }
 
-.clanky-section-presence[data-open="true"] > .clanky-section-presence-inner {
+.clanky-section-presence[data-open="true"][data-settled="true"] > .clanky-section-presence-inner {
   overflow: visible;
 }
 

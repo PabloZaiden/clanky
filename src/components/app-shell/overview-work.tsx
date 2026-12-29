@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { type ActionMenuItem, type WebAppRoute } from "@pablozaiden/webapp/web";
 import type { Automation, Chat, Workspace } from "@/shared";
 import {
@@ -84,6 +84,9 @@ export function OverviewWork({
     const isChatItem = item.kind === "chat" || item.kind === "execution-host-chat";
     return !getOverviewAttention(item) && !(isChatItem && item.chatNode.chat.config.liveVoiceGlobal === true);
   }).slice(0, RECENT_ACTIVITY_LIMIT), [activeItems]);
+  const [activityRendered, setActivityRendered] = useState(recentItems.length > 0);
+  const [doneRendered, setDoneRendered] = useState(doneItems.length > 0);
+  const showWorkColumn = recentItems.length > 0 || doneItems.length > 0 || activityRendered || doneRendered;
 
   return (
     <>
@@ -108,27 +111,25 @@ export function OverviewWork({
           </SmoothDataList>
         </DestinationSection>
       </SmoothSectionPresence>
-      {recentItems.length > 0 || doneItems.length > 0 ? (
-        <div className="grid items-start gap-5 @min-[740px]:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] @min-[740px]:gap-12">
-          <div className="min-w-0 space-y-5">
-            <SmoothSectionPresence show={recentItems.length > 0}>
-              <DestinationSection data-testid="home-activity-card" title="Activity" icon={<ActivityIcon />}>
-                <SmoothDataList>
-                  {recentItems.map((item) => renderWorkItem(item, { activity: true }))}
-                </SmoothDataList>
-              </DestinationSection>
-            </SmoothSectionPresence>
-            <SmoothSectionPresence show={doneItems.length > 0}>
-              <DestinationSection data-testid="home-done-card" title="Done" icon={<DestinationIcon name="check" />}>
-                <SmoothDataList>
-                  {doneItems.map((item) => renderWorkItem(item, { activity: true }))}
-                </SmoothDataList>
-              </DestinationSection>
-            </SmoothSectionPresence>
-          </div>
-          {children}
+      <div className={showWorkColumn ? "grid items-start gap-5 @min-[740px]:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] @min-[740px]:gap-12" : undefined}>
+        <div className={showWorkColumn ? "min-w-0 space-y-5" : "hidden"} aria-hidden={!showWorkColumn || undefined}>
+          <SmoothSectionPresence show={recentItems.length > 0} onPresenceChange={setActivityRendered}>
+            <DestinationSection data-testid="home-activity-card" title="Activity" icon={<ActivityIcon />}>
+              <SmoothDataList>
+                {recentItems.map((item) => renderWorkItem(item, { activity: true }))}
+              </SmoothDataList>
+            </DestinationSection>
+          </SmoothSectionPresence>
+          <SmoothSectionPresence show={doneItems.length > 0} onPresenceChange={setDoneRendered}>
+            <DestinationSection data-testid="home-done-card" title="Done" icon={<DestinationIcon name="check" />}>
+              <SmoothDataList>
+                {doneItems.map((item) => renderWorkItem(item, { activity: true }))}
+              </SmoothDataList>
+            </DestinationSection>
+          </SmoothSectionPresence>
         </div>
-      ) : children}
+        {children}
+      </div>
     </>
   );
 }

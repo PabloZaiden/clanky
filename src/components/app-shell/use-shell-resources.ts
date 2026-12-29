@@ -159,6 +159,9 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
       refreshTerminalSessions(),
       automations.refresh(),
     ];
+    if (automations.scoped) {
+      tasks.push(automations.refreshContext());
+    }
     if (capabilities.executionHosts) {
       tasks.push(executionHosts.refresh());
     }

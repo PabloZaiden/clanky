@@ -115,6 +115,13 @@ function getSidebarScrollTop(element: HTMLElement): number {
   return window.scrollY;
 }
 
+function getCurrentTranslateY(element: HTMLElement): number {
+  const transform = getComputedStyle(element).transform;
+  if (!transform || transform === "none") return 0;
+  const matrix = new DOMMatrixReadOnly(transform);
+  return Number.isFinite(matrix.m42) ? matrix.m42 : 0;
+}
+
 const SIDEBAR_RANK_SHIFT_MAX_PX = 120;
 
 export function ActiveWorkSidebarItem({
@@ -145,6 +152,16 @@ export function ActiveWorkSidebarItem({
   useLayoutEffect(() => {
     if (!visible) return;
     const rowElement = contentRef.current?.closest<HTMLElement>(".wapp-sidebar-item") ?? null;
+    const prior = previousPlacementRef.current;
+    let activeOffsetY = 0;
+    if (rowElement) {
+      for (const animation of rowElement.getAnimations()) {
+        if (animation.id === "clanky-sidebar-rank-shift") {
+          activeOffsetY = getCurrentTranslateY(rowElement);
+          animation.cancel();
+        }
+      }
+    }
     const isMeasurable = Boolean(
       rowElement
       && rowElement.getClientRects().length > 0
@@ -153,7 +170,6 @@ export function ActiveWorkSidebarItem({
     const nextY = isMeasurable && rowElement
       ? rowElement.getBoundingClientRect().top + getSidebarScrollTop(rowElement)
       : null;
-    const prior = previousPlacementRef.current;
     previousPlacementRef.current = { index: listIndex, y: nextY };
     if (
       inSmoothList
@@ -170,7 +186,7 @@ export function ActiveWorkSidebarItem({
     if (reducedMotion.matches) return;
 
     const fallbackDelta = listIndex < prior.index ? 6 : -6;
-    const rawDelta = prior.y !== null ? prior.y - nextY : fallbackDelta;
+    const rawDelta = prior.y !== null ? (prior.y + activeOffsetY) - nextY : fallbackDelta;
     const deltaY = Math.abs(rawDelta) >= 1
       ? Math.max(-SIDEBAR_RANK_SHIFT_MAX_PX, Math.min(SIDEBAR_RANK_SHIFT_MAX_PX, rawDelta))
       : fallbackDelta;
