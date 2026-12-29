@@ -1,9 +1,10 @@
 import { z } from "zod";
+import { MESSAGE_ATTACHMENT_LIMIT } from "@/shared";
 import { MessageAttachmentSchema } from "./conversation";
 
 export const CreateHomeDispatchRequestSchema = z.object({
   prompt: z.string().max(100_000).default(""),
-  attachments: z.array(MessageAttachmentSchema).max(10).optional(),
+  attachments: z.array(MessageAttachmentSchema).max(MESSAGE_ATTACHMENT_LIMIT).optional(),
   originClientId: z.string().trim().min(1).max(200).optional(),
 }).refine(
   (value) => value.prompt.trim().length > 0 || (value.attachments?.length ?? 0) > 0,

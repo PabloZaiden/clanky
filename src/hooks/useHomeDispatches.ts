@@ -22,6 +22,7 @@ export interface CreateHomeDispatchOptions {
 }
 
 export interface UseHomeDispatchesResult {
+  available: boolean;
   dispatches: HomeDispatchRecord[];
   loading: boolean;
   error: unknown;
@@ -189,6 +190,7 @@ export function useHomeDispatches(): UseHomeDispatchesResult {
   }, [query, withBusy]);
 
   return {
+    available,
     dispatches: query.data ?? [],
     loading: query.loading,
     error: query.error,

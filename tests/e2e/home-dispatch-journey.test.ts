@@ -396,6 +396,106 @@ test("Home auto-routing delegates, disambiguates, runs direct actions, and falls
     // Confirm the chat was actually marked done!
     const alphaAfter = (await application.json<ChatSummary>(`/api/chats/${encodeURIComponent(alphaChatId)}`)).data;
     expect(alphaAfter.state.status).toBe("done");
+
+    // 6. Security boundary: Home dispatch blocks POST /api/chats and exec/file control operations.
+    const alphaChatsBeforeBoundary = (await application.json<ChatSummary[]>("/api/chats")).data
+      .filter((chat) => chat.config.workspaceId === alphaWorkspace.id).length;
+    const blockedBoundaryDispatch = (await application.json<{ dispatch: HomeDispatchRecord }>(
+      "/api/home-dispatches",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          prompt: `Try blocked operations.\nControl request: ${JSON.stringify([
+            {
+              name: "clanky_list_operations",
+              input: {},
+            },
+            {
+              name: "clanky_execute_operation",
+              input: {
+                operationId: "postApiChats",
+                parameters: [],
+                query: [],
+                bodyJson: JSON.stringify({ workspaceId: alphaWorkspace.id }),
+                confirmationDescription: null,
+              },
+            },
+          ])}`,
+        }),
+      },
+      201,
+    )).data.dispatch;
+
+    const settledBlocked = await waitForDispatchStatus(
+      application,
+      blockedBoundaryDispatch.id,
+      ["completed", "failed"],
+      "blocked boundary operations fall back to Quick Chat",
+    );
+    expect(settledBlocked.status).toBe("completed");
+    expect(settledBlocked.fallbackToQuickChat).toBe(true);
+    expect(settledBlocked.delegatedChats).toHaveLength(1);
+    expect(settledBlocked.delegatedChats[0]!.workspaceId).toBe(quickWorkspace.id);
+    const alphaChatsAfterBoundary = (await application.json<ChatSummary[]>("/api/chats")).data
+      .filter((chat) => chat.config.workspaceId === alphaWorkspace.id).length;
+    expect(alphaChatsAfterBoundary).toBe(alphaChatsBeforeBoundary);
+
+    // 7. Multi-choice Quick Chat fallback sends each pending choice as its own Quick Chat.
+    const multiChoiceFallback = (await application.json<{ dispatch: HomeDispatchRecord }>(
+      "/api/home-dispatches",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          prompt: `Handle both items.\nControl request: ${JSON.stringify([
+            {
+              name: "custom_home_choose_workspace",
+              input: {
+                workspaceIds: [alphaWorkspace.id, betaWorkspace.id],
+                multiple: false,
+                message: "First pending choice message.",
+              },
+            },
+            {
+              name: "custom_home_choose_workspace",
+              input: {
+                workspaceIds: [alphaWorkspace.id, betaWorkspace.id],
+                multiple: false,
+                message: "Second pending choice message.",
+              },
+            },
+          ])}`,
+        }),
+      },
+      201,
+    )).data.dispatch;
+
+    const awaitingMultiChoice = await waitForDispatchStatus(
+      application,
+      multiChoiceFallback.id,
+      ["needs_workspace", "failed"],
+      "multi-choice pending before fallback",
+    );
+    expect(awaitingMultiChoice.status).toBe("needs_workspace");
+    expect(awaitingMultiChoice.workspaceChoices).toHaveLength(2);
+
+    const fallenBackMulti = (await application.json<{ dispatch: HomeDispatchRecord }>(
+      `/api/home-dispatches/${encodeURIComponent(multiChoiceFallback.id)}/fallback-quick-chat`,
+      { method: "POST" },
+    )).data.dispatch;
+    expect(fallenBackMulti.status).toBe("completed");
+    expect(fallenBackMulti.fallbackToQuickChat).toBe(true);
+    expect(fallenBackMulti.delegatedChats).toHaveLength(2);
+    expect(fallenBackMulti.delegatedChats.every((chat) => chat.workspaceId === quickWorkspace.id)).toBe(true);
+
+    // 8. Active Home dispatch list excludes transient single-chat completions so persistent cards stay visible.
+    const activeDispatches = (await application.json<{ dispatches: HomeDispatchRecord[] }>(
+      "/api/home-dispatches",
+    )).data.dispatches;
+    const activeIds = new Set(activeDispatches.map((entry) => entry.id));
+    expect(activeIds.has(singleDispatch.id)).toBe(false);
+    expect(activeIds.has(choiceDispatch.id)).toBe(true);
+    expect(activeIds.has(directActionDispatch.id)).toBe(true);
+    expect(activeIds.has(multiChoiceFallback.id)).toBe(true);
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;

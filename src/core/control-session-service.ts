@@ -71,6 +71,37 @@ interface HumanRequest {
   pendingPublished: boolean;
 }
 
+const activeControlSessionServices = new Set<ControlSessionService>();
+
+export function hasActiveControlConfirmationsForChat(chatId: string): boolean {
+  for (const service of activeControlSessionServices) {
+    if (service.hasActiveConfirmationsForChat(chatId)) return true;
+  }
+  return false;
+}
+
+export function onControlConfirmationsSettledForChat(chatId: string, callback: () => void): () => void {
+  const activeWithPending = [...activeControlSessionServices].filter((service) =>
+    service.hasActiveConfirmationsForChat(chatId),
+  );
+  if (activeWithPending.length === 0) {
+    callback();
+    return () => {};
+  }
+  let called = false;
+  const check = () => {
+    if (called) return;
+    if (!hasActiveControlConfirmationsForChat(chatId)) {
+      called = true;
+      callback();
+    }
+  };
+  const unsubscribes = activeWithPending.map((service) => service.onChatConfirmationsSettled(chatId, check));
+  return () => {
+    for (const unsubscribe of unsubscribes) unsubscribe();
+  };
+}
+
 export class ControlSessionService {
   private readonly sessions = new Map<string, ControlSession>();
   private readonly requests = new Map<string, HumanRequest>();
@@ -78,6 +109,7 @@ export class ControlSessionService {
   private readonly actor = new AsyncLocalStorage<string>();
   private readonly pruning: ReturnType<typeof setInterval>;
   private readonly privacyUpdates = new KeyedOperationQueue();
+  private readonly chatConfirmationSettledListeners = new Map<string, Set<() => void>>();
   private readonly unsubscribePrivacy: Array<() => void>;
   private closed = false;
 
@@ -87,6 +119,7 @@ export class ControlSessionService {
     approvalUrl: (requestId: string) => string;
     changed: (userId: string, requestId: string, pendingChanged: boolean) => void;
   }) {
+    activeControlSessionServices.add(this);
     this.pruning = setInterval(() => this.prune(), 30_000);
     this.pruning.unref();
     this.unsubscribePrivacy = [
@@ -445,11 +478,64 @@ export class ControlSessionService {
     this.changed(request);
   }
 
+  hasActiveConfirmationsForChat(chatId: string): boolean {
+    for (const request of this.requests.values()) {
+      const ctx = request.session.access.grant.managedContext;
+      if (ctx?.contextType !== "chat" || ctx.contextId !== chatId) continue;
+      if (request.snapshot.status === "pending") {
+        this.expire(request);
+      }
+      if (request.snapshot.status === "pending" || request.snapshot.status === "running") {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  onChatConfirmationsSettled(chatId: string, callback: () => void): () => void {
+    if (!this.hasActiveConfirmationsForChat(chatId)) {
+      callback();
+      return () => {};
+    }
+    let listeners = this.chatConfirmationSettledListeners.get(chatId);
+    if (!listeners) {
+      listeners = new Set();
+      this.chatConfirmationSettledListeners.set(chatId, listeners);
+    }
+    listeners.add(callback);
+    return () => {
+      listeners?.delete(callback);
+      if (listeners && listeners.size === 0) {
+        this.chatConfirmationSettledListeners.delete(chatId);
+      }
+    };
+  }
+
+  private notifyChatConfirmationsSettledIfDone(request: HumanRequest): void {
+    const ctx = request.session.access.grant.managedContext;
+    if (ctx?.contextType !== "chat") return;
+    const chatId = ctx.contextId;
+    const listeners = this.chatConfirmationSettledListeners.get(chatId);
+    if (!listeners || listeners.size === 0) return;
+    if (this.hasActiveConfirmationsForChat(chatId)) return;
+    this.chatConfirmationSettledListeners.delete(chatId);
+    for (const listener of listeners) {
+      try {
+        listener();
+      } catch (error) {
+        log.warn("Control confirmation settled listener failed", { chatId, error: String(error) });
+      }
+    }
+  }
+
   private changed(request: HumanRequest): void {
     const pending = request.snapshot.status === "pending";
     const pendingChanged = pending !== request.pendingPublished;
     request.pendingPublished = pending;
     this.options.changed(request.session.access.grant.user.id, request.snapshot.id, pendingChanged);
+    if (request.snapshot.status !== "pending" && request.snapshot.status !== "running") {
+      this.notifyChatConfirmationsSettledIfDone(request);
+    }
   }
 
   private refreshPrivacy(userId: string | undefined): void {
@@ -506,6 +592,7 @@ export class ControlSessionService {
 
   async close(): Promise<void> {
     this.closed = true;
+    activeControlSessionServices.delete(this);
     for (const unsubscribe of this.unsubscribePrivacy) unsubscribe();
     clearInterval(this.pruning);
     await this.privacyUpdates.drain();
@@ -523,6 +610,7 @@ export class ControlSessionService {
     }
     this.requests.clear();
     this.sessions.clear();
+    this.chatConfirmationSettledListeners.clear();
     await Promise.all(pending);
     await Promise.all([
       ...actions.map((action) => action.drainFiles()),

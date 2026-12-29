@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, DataList, type WebAppRoute } from "@pablozaiden/webapp/web";
 import {
   isHomeDispatchChoicePending,
+  type Chat,
   type HomeDispatchRecord,
   type HomeDispatchWorkspaceChoice,
   type Workspace,
 } from "@/shared";
+import { isWorkspaceReadOnly } from "@/shared/workspace";
 import { isEffectivelyPrivate, shouldObscurePrivateItem } from "../../lib/private-items";
 import { WorkspaceIdentity } from "../common";
 import { ClankyListRow } from "./clanky-list-row";
@@ -64,11 +66,17 @@ export function HomeDispatchRoutingList({
 
 export function HomeDispatchResultList({
   dispatches,
+  workspacesById,
+  chatsById,
+  showPrivateItems,
   busyIds,
   onNavigate,
   onDismiss,
 }: {
   dispatches: readonly HomeDispatchRecord[];
+  workspacesById: ReadonlyMap<string, Workspace>;
+  chatsById: ReadonlyMap<string, Chat>;
+  showPrivateItems: boolean;
   busyIds: ReadonlySet<string>;
   onNavigate: (route: WebAppRoute) => void;
   onDismiss: (dispatchId: string) => void;
@@ -109,15 +117,24 @@ export function HomeDispatchResultList({
             </div>
             {dispatch.delegatedChats.length > 0 ? (
               <DataList>
-                {dispatch.delegatedChats.map((chat) => (
-                  <ClankyListRow
-                    key={chat.chatId}
-                    title={chat.title}
-                    meta={chat.workspaceName}
-                    badge={<DestinationIcon name="next" />}
-                    onClick={() => onNavigate({ view: "chat", chatId: chat.chatId })}
-                  />
-                ))}
+                {dispatch.delegatedChats.map((chat) => {
+                  const workspace = workspacesById.get(chat.workspaceId);
+                  const liveChat = chatsById.get(chat.chatId);
+                  const privateHidden = shouldObscurePrivateItem(
+                    isEffectivelyPrivate(liveChat?.config, [workspace]),
+                    showPrivateItems,
+                  );
+                  return (
+                    <ClankyListRow
+                      key={chat.chatId}
+                      title={chat.title}
+                      meta={chat.workspaceName}
+                      badge={<DestinationIcon name="next" />}
+                      privateHidden={privateHidden}
+                      onClick={() => onNavigate({ view: "chat", chatId: chat.chatId })}
+                    />
+                  );
+                })}
               </DataList>
             ) : null}
             {dispatch.actions.length > 0 ? (
@@ -159,11 +176,18 @@ function WorkspaceChoiceCard({
   onCancel: (dispatchId: string) => void;
 }) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const seenExtraIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (!choice.multiple || extraWorkspaceIds.length === 0) return;
+    if (!choice.multiple) {
+      seenExtraIdsRef.current = new Set(extraWorkspaceIds);
+      return;
+    }
+    const newlyAdded = extraWorkspaceIds.filter((id) => !seenExtraIdsRef.current.has(id));
+    seenExtraIdsRef.current = new Set(extraWorkspaceIds);
+    if (newlyAdded.length === 0) return;
     setSelectedIds((current) => {
-      const additions = extraWorkspaceIds.filter((id) => !current.includes(id));
+      const additions = newlyAdded.filter((id) => !current.includes(id));
       return additions.length > 0 ? [...current, ...additions] : current;
     });
   }, [choice.multiple, extraWorkspaceIds]);
@@ -172,7 +196,7 @@ function WorkspaceChoiceCard({
     const mergedIds = Array.from(new Set([...choice.workspaceIds, ...extraWorkspaceIds]));
     return mergedIds
       .map((id) => workspacesById.get(id))
-      .filter((workspace): workspace is Workspace => workspace !== undefined);
+      .filter((workspace): workspace is Workspace => workspace !== undefined && !isWorkspaceReadOnly(workspace));
   }, [choice.workspaceIds, extraWorkspaceIds, workspacesById]);
 
   const toggleWorkspace = (workspaceId: string) => {
@@ -263,10 +287,12 @@ function WorkspaceChoiceCard({
 export function buildHomeDispatchAttentionNodes({
   dispatches,
   workspaces,
+  chatsById,
   showPrivateItems,
   busyIds,
   quickChatConfigured,
   extraWorkspaceIdsByChoice,
+  onNavigate,
   onSelectWorkspaces,
   onOpenOtherWorkspace,
   onRetry,
@@ -276,10 +302,12 @@ export function buildHomeDispatchAttentionNodes({
 }: {
   dispatches: readonly HomeDispatchRecord[];
   workspaces: readonly Workspace[];
+  chatsById: ReadonlyMap<string, Chat>;
   showPrivateItems: boolean;
   busyIds: ReadonlySet<string>;
   quickChatConfigured: boolean;
   extraWorkspaceIdsByChoice: Readonly<Record<string, readonly string[]>>;
+  onNavigate: (route: WebAppRoute) => void;
   onSelectWorkspaces: (dispatchId: string, workspaceIds: string[], choiceId: string) => void;
   onOpenOtherWorkspace: (dispatchId: string, choiceId: string, multiple: boolean) => void;
   onRetry: (dispatchId: string) => void;
@@ -316,6 +344,10 @@ export function buildHomeDispatchAttentionNodes({
     }
 
     if (dispatch.status === "failed") {
+      const hasPartialSideEffects = dispatch.delegatedChats.length > 0
+        || dispatch.actions.length > 0
+        || dispatch.workspaceChoices.length > 0;
+      const hasPendingChoices = dispatch.workspaceChoices.some(isHomeDispatchChoicePending);
       nodes.push(
         <div key={dispatch.id} className="p-3 space-y-2">
           <div className="min-w-0 space-y-0.5">
@@ -326,16 +358,50 @@ export function buildHomeDispatchAttentionNodes({
               {dispatch.errorMessage ?? "Routing failed."}
             </p>
           </div>
+          {dispatch.delegatedChats.length > 0 ? (
+            <DataList>
+              {dispatch.delegatedChats.map((chat) => {
+                const workspace = workspacesById.get(chat.workspaceId);
+                const liveChat = chatsById.get(chat.chatId);
+                const privateHidden = shouldObscurePrivateItem(
+                  isEffectivelyPrivate(liveChat?.config, [workspace]),
+                  showPrivateItems,
+                );
+                return (
+                  <ClankyListRow
+                    key={chat.chatId}
+                    title={chat.title}
+                    meta={chat.workspaceName}
+                    badge={<DestinationIcon name="next" />}
+                    privateHidden={privateHidden}
+                    onClick={() => onNavigate({ view: "chat", chatId: chat.chatId })}
+                  />
+                );
+              })}
+            </DataList>
+          ) : null}
+          {dispatch.actions.length > 0 ? (
+            <ul className="space-y-1 text-xs text-[var(--wapp-text)]">
+              {dispatch.actions.map((action, index) => (
+                <li key={`${dispatch.id}-partial-action-${index}`} className="flex items-baseline gap-2">
+                  <span className="text-[var(--wapp-muted)]" aria-hidden="true">•</span>
+                  <span className="min-w-0 break-words">{action.summary}</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={busy}
-              onClick={() => onRetry(dispatch.id)}
-            >
-              Retry
-            </Button>
-            {quickChatConfigured ? (
+            {!hasPartialSideEffects ? (
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy}
+                onClick={() => onRetry(dispatch.id)}
+              >
+                Retry
+              </Button>
+            ) : null}
+            {quickChatConfigured && (!hasPartialSideEffects || hasPendingChoices) ? (
               <Button
                 size="sm"
                 variant="default"

@@ -16,6 +16,7 @@ import {
   type Workspace,
 } from "@/shared";
 import { revokeComposerAttachments, type AttachmentUploadProgress } from "../../lib/image-attachments";
+import { isEffectivelyPrivate, PRIVATE_SIDEBAR_BADGE, shouldObscurePrivateItem } from "../../lib/private-items";
 import { useVoiceAudioOwner } from "../../lib/voice-audio-ownership";
 import {
   ImageAttachmentControl,
@@ -37,6 +38,7 @@ interface HomeComposerProps {
   target: HomeComposerTarget | null;
   quickChatConfigured: boolean;
   hasWritableWorkspaces: boolean;
+  showPrivateItems?: boolean;
   onOpenWorkspacePicker: () => void;
   onDraftChange?: (hasDraft: boolean) => void;
   onSubmitAuto: (options: {
@@ -87,6 +89,7 @@ export function HomeComposer({
   target,
   quickChatConfigured,
   hasWritableWorkspaces,
+  showPrivateItems = false,
   onOpenWorkspacePicker,
   onDraftChange,
   onSubmitAuto,
@@ -209,8 +212,10 @@ export function HomeComposer({
     }
   }, [submitCurrent]);
 
+  const targetPrivateHidden = target?.kind === "workspace"
+    && shouldObscurePrivateItem(isEffectivelyPrivate(target.workspace), showPrivateItems);
   const workspaceLabel = target?.kind === "workspace"
-    ? target.workspace.name
+    ? (targetPrivateHidden ? PRIVATE_SIDEBAR_BADGE : target.workspace.name)
     : target?.kind === "auto"
       ? "Auto"
       : "Choose workspace";

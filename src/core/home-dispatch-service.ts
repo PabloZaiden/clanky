@@ -21,11 +21,15 @@ import type { ModelConfig } from "@/shared/model";
 import type { ExecutionHostBinding } from "@/shared/execution-host";
 import { DomainError } from "../domain/domain-error";
 import { requireCurrentUserId, requireExecutionOwnerUser, runWithExecutionOwner } from "../context/user-context";
+import { getSqlConnection } from "../persistence/database";
 import {
+  claimHomeDispatchChoice,
+  claimHomeDispatchStatusTransition,
+  clearHomeDispatchChoiceClaim,
   deleteHomeDispatch,
   insertHomeDispatch,
   listActiveHomeDispatches,
-  listRoutingHomeDispatches,
+  listHomeDispatchesPendingCleanup,
   loadHomeDispatch,
   updateHomeDispatch,
 } from "../persistence/home-dispatches";
@@ -40,6 +44,10 @@ import { attachmentUploadService } from "./attachment-upload-service";
 import { registerHomeDispatchAgent, type HomeDispatchMutationEvent } from "./automation-agent-tools";
 import { controlToolDefinitions } from "./control-tool-contracts";
 import { controlUiToolDefinitions } from "./control-ui-tools";
+import {
+  hasActiveControlConfirmationsForChat,
+  onControlConfirmationsSettledForChat,
+} from "./control-session-service";
 import { homeDispatchEventEmitter } from "./event-emitter";
 import { isHtmlToolName } from "@/shared/html-render";
 
@@ -48,13 +56,16 @@ const log = createLogger("core:home-dispatch");
 /**
  * Clanky control tools intentionally excluded from the Home dispatcher so that:
  * - chat delegation always flows through custom_home_delegate_* (which shares attachments,
- *   applies workspace/Quick Chat defaults, and records structured delegatedChats), and
+ *   applies workspace/Quick Chat defaults, and records structured delegatedChats),
+ * - arbitrary command execution on hosts/workspaces is disallowed in routing sessions, and
  * - inline HTML rendering / performance stats are not offered in hidden ephemeral sessions.
  */
 const EXCLUDED_CLANKY_TOOL_NAMES = new Set<string>([
   "clanky_html_render",
   "clanky_create_chat",
   "clanky_send_chat_message",
+  "clanky_exec_workspace",
+  "clanky_exec_server",
   "clanky_get_client_performance_stats",
 ]);
 
@@ -290,12 +301,20 @@ async function createEphemeralTempDirectory(
       || (await executor.getEnvironmentVariable("TEMP"))
       || (await executor.getEnvironmentVariable("TMP"))
       || "/tmp";
-    const targetDir = joinExecutionPath(tempRoot.replace(/[\\/]+$/, ""), suffix, executor.pathStyle);
-    const result = await executor.exec("mkdir", ["-p", targetDir], { timeout: 15_000 });
+    const targetDir = joinExecutionPath(tempRoot.replace(/[\\/]+$/, ""), suffix);
+    const result = await executor.exec("mkdir", ["-p", "-m", "0700", targetDir], { timeout: 15_000 });
     if (!result.success) {
       throw new DomainError(
         "home_dispatch_temp_dir_failed",
         `Failed to create temporary routing directory: ${result.stderr.trim() || "mkdir failed"}`,
+      );
+    }
+    const chmodResult = await executor.exec("chmod", ["700", targetDir], { timeout: 15_000 });
+    if (!chmodResult.success) {
+      await executor.deletePath(targetDir, { kind: "directory", recursive: true }).catch(() => {});
+      throw new DomainError(
+        "home_dispatch_temp_dir_failed",
+        `Failed to secure temporary routing directory permissions: ${chmodResult.stderr.trim() || "chmod failed"}`,
       );
     }
     return targetDir;
@@ -308,7 +327,7 @@ async function cleanupEphemeralTempDirectory(
   binding: ExecutionHostBinding,
   workspaceDirectory: string,
   tempDir: string,
-): Promise<void> {
+): Promise<boolean> {
   try {
     const executor = await executionHostService.getCommandExecutor(binding, {
       directory: workspaceDirectory,
@@ -316,14 +335,20 @@ async function cleanupEphemeralTempDirectory(
     });
     try {
       await executor.deletePath(tempDir, { kind: "directory", recursive: true });
+      return true;
     } finally {
       closeCommandExecutor(executor);
     }
   } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error
+      ? String((error as { code?: unknown }).code)
+      : "";
+    if (code === "ENOENT") return true;
     log.warn("Failed to clean up Home dispatch temporary directory", {
       tempDir,
       error: String(error),
     });
+    return false;
   }
 }
 
@@ -361,32 +386,30 @@ export class HomeDispatchService {
     const { workspace: quickChatWorkspace } = await this.requireQuickChatWorkspace();
     const dispatchId = crypto.randomUUID();
     const rawAttachments = input.attachments ?? [];
-    const claimedAttachments = rawAttachments.length > 0
-      ? await attachmentUploadService.claimMessageAttachments({
-          scopeKind: "home_dispatch",
-          scopeId: userId,
-          ownerKind: "home_dispatch",
-          ownerId: dispatchId,
-          attachments: rawAttachments,
-        })
-      : [];
 
-    let stored;
-    try {
-      stored = await insertHomeDispatch({
-        id: dispatchId,
-        userId,
-        prompt: input.prompt.trim(),
-        attachments: claimedAttachments,
-        originClientId: input.originClientId ?? null,
-        status: "routing",
-      });
-    } catch (error) {
-      if (claimedAttachments.length > 0) {
-        await attachmentUploadService.releaseOwnerAttachments("home_dispatch", dispatchId, claimedAttachments).catch(() => {});
-      }
-      throw error;
-    }
+    const stored = await getSqlConnection().transaction(async (tx) => {
+      const claimedAttachments = rawAttachments.length > 0
+        ? await attachmentUploadService.claimMessageAttachmentsInTransaction(tx, {
+            userId,
+            scopeKind: "home_dispatch",
+            scopeId: userId,
+            ownerKind: "home_dispatch",
+            ownerId: dispatchId,
+            attachments: rawAttachments,
+          })
+        : [];
+      return insertHomeDispatch(
+        {
+          id: dispatchId,
+          userId,
+          prompt: input.prompt.trim(),
+          attachments: claimedAttachments,
+          originClientId: input.originClientId ?? null,
+          status: "routing",
+        },
+        tx,
+      );
+    });
 
     this.emitChanged(stored.record.id, userId);
     this.launchRouting(stored.record, quickChatWorkspace.id);
@@ -399,164 +422,299 @@ export class HomeDispatchService {
     choiceId?: string,
   ): Promise<HomeDispatchRecord> {
     const userId = requireCurrentUserId();
-    const stored = await loadHomeDispatch(userId, dispatchId);
-    if (!stored) {
-      throw new DomainError("home_dispatch_not_found", "Home dispatch not found.");
-    }
-    const dispatch = stored.record;
-    const pendingChoices = dispatch.workspaceChoices.filter(isHomeDispatchChoicePending);
-    if (dispatch.status !== "needs_workspace" || pendingChoices.length === 0) {
-      throw new DomainError("home_dispatch_invalid_state", "This Home dispatch is not awaiting a workspace choice.");
-    }
-
-    const targetChoice = choiceId
-      ? pendingChoices.find((choice) => choice.id === choiceId)
-      : pendingChoices[0];
-    if (!targetChoice) {
-      throw new DomainError("home_dispatch_invalid", "The requested workspace choice is no longer pending.");
-    }
-
     const uniqueIds = [...new Set(workspaceIds.map((id) => id.trim()).filter(Boolean))];
     if (uniqueIds.length === 0) {
       throw new DomainError("home_dispatch_invalid", "Select at least one workspace.");
     }
-    if (!targetChoice.multiple && uniqueIds.length > 1) {
-      throw new DomainError("home_dispatch_invalid", "Only one workspace can be selected for this choice.");
-    }
 
-    const quickChatSettings = await preferencesManager.getQuickChatSettings();
-    const resolvedWorkspaces: Workspace[] = [];
-    for (const workspaceId of uniqueIds) {
-      const workspace = await getWorkspace(workspaceId);
-      if (!workspace || workspace.archived) {
-        throw new DomainError("workspace_not_found", `Workspace not found: ${workspaceId}`);
-      }
-      resolvedWorkspaces.push(workspace);
-    }
-
-    const messageToSend = targetChoice.message.trim() || dispatch.prompt;
-    const newlyDelegated: HomeDispatchDelegatedChat[] = [];
-    for (const workspace of resolvedWorkspaces) {
-      const delegated = await this.delegateToNewChat({
-        dispatch,
-        workspace,
-        quickChatSettings,
-        message: messageToSend,
-        name: targetChoice.title,
-        useWorktree: targetChoice.useWorktree,
-        includeAttachments: targetChoice.includeAttachments,
-      });
-      newlyDelegated.push(delegated);
-    }
-
-    const resolvedAt = new Date().toISOString();
-    const nextChoices = dispatch.workspaceChoices.map((choice) => (
-      choice.id === targetChoice.id
-        ? {
-            ...choice,
-            resolvedWorkspaceIds: uniqueIds,
-            resolvedChatIds: newlyDelegated.map((item) => item.chatId),
-            resolvedAt,
-          }
-        : choice
-    ));
-    const stillPending = nextChoices.some(isHomeDispatchChoicePending);
-
-    const updated = await updateHomeDispatch(userId, dispatchId, {
-      status: stillPending ? "needs_workspace" : "completed",
-      delegatedChats: [...dispatch.delegatedChats, ...newlyDelegated],
-      workspaceChoices: nextChoices,
-      errorMessage: null,
-      completedAt: stillPending ? null : resolvedAt,
-    });
-    if (!updated) {
+    const initialStored = await loadHomeDispatch(userId, dispatchId);
+    if (!initialStored) {
       throw new DomainError("home_dispatch_not_found", "Home dispatch not found.");
     }
-    if (!stillPending) {
-      await this.releaseDispatchAttachments(dispatchId, dispatch.attachments);
+    const pendingChoices = initialStored.record.workspaceChoices.filter(isHomeDispatchChoicePending);
+    if (initialStored.record.status !== "needs_workspace" || pendingChoices.length === 0) {
+      throw new DomainError("home_dispatch_invalid_state", "This Home dispatch is not awaiting a workspace choice.");
     }
-    this.emitChanged(dispatchId, userId);
-    return updated.record;
+    const resolvedChoiceId = choiceId ?? pendingChoices[0]!.id;
+
+    const claimed = await claimHomeDispatchChoice(userId, dispatchId, resolvedChoiceId);
+    if (claimed.outcome === "not_found") {
+      throw new DomainError("home_dispatch_not_found", "Home dispatch not found.");
+    }
+    if (claimed.outcome === "invalid_state") {
+      throw new DomainError("home_dispatch_invalid_state", "This Home dispatch is not awaiting a workspace choice.");
+    }
+    if (claimed.outcome === "choice_not_found" || claimed.outcome === "choice_resolved") {
+      throw new DomainError("home_dispatch_invalid", "The requested workspace choice is no longer pending.");
+    }
+    if (claimed.outcome === "choice_in_progress") {
+      throw new DomainError("home_dispatch_invalid_state", "This workspace choice is already being dispatched.");
+    }
+    if (claimed.outcome !== "claimed") {
+      throw new DomainError("home_dispatch_invalid_state", "This Home dispatch is not awaiting a workspace choice.");
+    }
+
+    let currentDispatch = claimed.dispatch.record;
+    let targetChoice = claimed.choice;
+
+    try {
+      if (!targetChoice.multiple && uniqueIds.length > 1) {
+        throw new DomainError("home_dispatch_invalid", "Only one workspace can be selected for this choice.");
+      }
+
+      const quickChatSettings = await preferencesManager.getQuickChatSettings();
+      const alreadySentWorkspaceIds = new Set(targetChoice.resolvedWorkspaceIds ?? []);
+      const pendingWorkspaceIds = uniqueIds.filter((id) => !alreadySentWorkspaceIds.has(id));
+      const resolvedWorkspaces: Workspace[] = [];
+      for (const workspaceId of pendingWorkspaceIds) {
+        const workspace = await getWorkspace(workspaceId);
+        if (!workspace || workspace.archived) {
+          throw new DomainError("workspace_not_found", `Workspace not found: ${workspaceId}`);
+        }
+        resolvedWorkspaces.push(workspace);
+      }
+
+      const messageToSend = targetChoice.message.trim() || currentDispatch.prompt;
+      for (const workspace of resolvedWorkspaces) {
+        const delegated = await this.delegateToNewChat({
+          dispatch: currentDispatch,
+          workspace,
+          quickChatSettings,
+          message: messageToSend,
+          name: targetChoice.title,
+          useWorktree: targetChoice.useWorktree,
+          includeAttachments: targetChoice.includeAttachments,
+        });
+        const nextResolvedWorkspaceIds = [...(targetChoice.resolvedWorkspaceIds ?? []), workspace.id];
+        const nextResolvedChatIds = [...(targetChoice.resolvedChatIds ?? []), delegated.chatId];
+        targetChoice = {
+          ...targetChoice,
+          resolvedWorkspaceIds: nextResolvedWorkspaceIds,
+          resolvedChatIds: nextResolvedChatIds,
+        };
+        const incremental = await updateHomeDispatch(userId, dispatchId, {
+          delegatedChats: [...currentDispatch.delegatedChats, delegated],
+          workspaceChoices: currentDispatch.workspaceChoices.map((choice) =>
+            choice.id === targetChoice.id ? targetChoice : choice,
+          ),
+        });
+        if (incremental) {
+          currentDispatch = incremental.record;
+        }
+      }
+
+      const resolvedAt = new Date().toISOString();
+      const { resolvingAt: _ignored, ...completedChoiceBase } = targetChoice;
+      const finalChoices = currentDispatch.workspaceChoices.map((choice) => (
+        choice.id === targetChoice.id
+          ? {
+              ...completedChoiceBase,
+              resolvedWorkspaceIds: [...new Set([...(targetChoice.resolvedWorkspaceIds ?? []), ...uniqueIds])],
+              resolvedChatIds: targetChoice.resolvedChatIds ?? [],
+              resolvedAt,
+            }
+          : choice
+      ));
+      const stillPending = finalChoices.some(isHomeDispatchChoicePending);
+
+      const updated = await updateHomeDispatch(userId, dispatchId, {
+        status: stillPending ? "needs_workspace" : "completed",
+        delegatedChats: currentDispatch.delegatedChats,
+        workspaceChoices: finalChoices,
+        errorMessage: null,
+        completedAt: stillPending ? null : resolvedAt,
+      });
+      if (!updated) {
+        throw new DomainError("home_dispatch_not_found", "Home dispatch not found.");
+      }
+      if (!stillPending) {
+        await this.releaseDispatchAttachments(dispatchId, currentDispatch.attachments);
+      }
+      this.emitChanged(dispatchId, userId);
+      return updated.record;
+    } catch (error) {
+      await clearHomeDispatchChoiceClaim(userId, dispatchId, resolvedChoiceId).catch(() => {});
+      this.emitChanged(dispatchId, userId);
+      throw error;
+    }
   }
 
   async retryDispatch(dispatchId: string): Promise<HomeDispatchRecord> {
     const userId = requireCurrentUserId();
-    const stored = await loadHomeDispatch(userId, dispatchId);
-    if (!stored) {
+    const { workspace: quickChatWorkspace } = await this.requireQuickChatWorkspace();
+    const claimed = await claimHomeDispatchStatusTransition(
+      userId,
+      dispatchId,
+      ["failed"],
+      "routing",
+      { errorMessage: null, completedAt: null, requireNoSideEffects: true },
+    );
+    if (claimed.outcome === "not_found") {
       throw new DomainError("home_dispatch_not_found", "Home dispatch not found.");
     }
-    if (stored.record.status !== "failed") {
+    if (claimed.outcome === "has_side_effects") {
+      throw new DomainError(
+        "home_dispatch_invalid_state",
+        "This Home dispatch already delegated chats or executed actions and cannot be replayed.",
+      );
+    }
+    if (claimed.outcome !== "claimed") {
       throw new DomainError("home_dispatch_invalid_state", "Only failed Home dispatches can be retried.");
     }
-    const { workspace: quickChatWorkspace } = await this.requireQuickChatWorkspace();
-    const updated = await updateHomeDispatch(userId, dispatchId, {
-      status: "routing",
-      errorMessage: null,
-      workspaceChoices: [],
-      completedAt: null,
-    });
-    if (!updated) {
-      throw new DomainError("home_dispatch_not_found", "Home dispatch not found.");
-    }
     this.emitChanged(dispatchId, userId);
-    this.launchRouting(updated.record, quickChatWorkspace.id);
-    return updated.record;
+    this.launchRouting(claimed.dispatch.record, quickChatWorkspace.id);
+    return claimed.dispatch.record;
   }
 
   async fallbackToQuickChat(dispatchId: string): Promise<HomeDispatchRecord> {
     const userId = requireCurrentUserId();
-    const stored = await loadHomeDispatch(userId, dispatchId);
-    if (!stored) {
+    const { workspace: quickChatWorkspace, settings: quickChatSettings } = await this.requireQuickChatWorkspace();
+    const claimed = await claimHomeDispatchStatusTransition(
+      userId,
+      dispatchId,
+      ["failed", "needs_workspace"],
+      "routing",
+      { errorMessage: null },
+    );
+    if (claimed.outcome === "not_found") {
       throw new DomainError("home_dispatch_not_found", "Home dispatch not found.");
     }
-    const dispatch = stored.record;
-    if (dispatch.status !== "failed" && dispatch.status !== "needs_workspace") {
+    if (claimed.outcome !== "claimed") {
       throw new DomainError("home_dispatch_invalid_state", "This Home dispatch cannot be sent to Quick Chat.");
     }
-    const { workspace: quickChatWorkspace, settings: quickChatSettings } = await this.requireQuickChatWorkspace();
-    const pendingChoice = dispatch.workspaceChoices.find(isHomeDispatchChoicePending);
-    const delegated = await this.delegateToNewChat({
-      dispatch,
-      workspace: quickChatWorkspace,
-      quickChatSettings,
-      message: pendingChoice?.message.trim() || dispatch.prompt,
-      includeAttachments: true,
-    });
-    const resolvedAt = new Date().toISOString();
-    const updated = await updateHomeDispatch(userId, dispatchId, {
-      status: "completed",
-      delegatedChats: [...dispatch.delegatedChats, delegated],
-      workspaceChoices: dispatch.workspaceChoices.map((choice) => (
-        isHomeDispatchChoicePending(choice)
-          ? {
-              ...choice,
-              resolvedWorkspaceIds: [quickChatWorkspace.id],
-              resolvedChatIds: [delegated.chatId],
+
+    let currentDispatch = claimed.dispatch.record;
+    const pendingChoices = currentDispatch.workspaceChoices.filter(isHomeDispatchChoicePending);
+    const createdChatIds: string[] = [];
+
+    const cleanupOrphanFallbackChats = async () => {
+      for (const chatId of createdChatIds) {
+        await chatManager.deleteChat(chatId).catch(() => {});
+      }
+    };
+
+    try {
+      const resolvedAt = new Date().toISOString();
+      let nextChoices = [...currentDispatch.workspaceChoices];
+      let nextDelegated = [...currentDispatch.delegatedChats];
+
+      if (pendingChoices.length > 0) {
+        for (const choice of pendingChoices) {
+          const latestBefore = await loadHomeDispatch(userId, dispatchId);
+          if (!latestBefore || latestBefore.record.status === "cancelled") {
+            await cleanupOrphanFallbackChats();
+            if (latestBefore) return latestBefore.record;
+            throw new DomainError("home_dispatch_not_found", "Home dispatch not found.");
+          }
+          const delegated = await this.delegateToNewChat({
+            dispatch: currentDispatch,
+            workspace: quickChatWorkspace,
+            quickChatSettings,
+            message: choice.message.trim() || currentDispatch.prompt,
+            name: choice.title,
+            includeAttachments: choice.includeAttachments,
+          });
+          createdChatIds.push(delegated.chatId);
+          nextDelegated = [...nextDelegated, delegated];
+          nextChoices = nextChoices.map((entry) => {
+            if (entry.id !== choice.id) return entry;
+            const { resolvingAt: _ignored, ...rest } = entry;
+            return {
+              ...rest,
+              resolvedWorkspaceIds: [...(entry.resolvedWorkspaceIds ?? []), quickChatWorkspace.id],
+              resolvedChatIds: [...(entry.resolvedChatIds ?? []), delegated.chatId],
               resolvedAt,
-            }
-          : choice
-      )),
-      errorMessage: null,
-      fallbackToQuickChat: true,
-      completedAt: resolvedAt,
-    });
-    if (!updated) {
-      throw new DomainError("home_dispatch_not_found", "Home dispatch not found.");
+            };
+          });
+          const incremental = await updateHomeDispatch(
+            userId,
+            dispatchId,
+            {
+              delegatedChats: nextDelegated,
+              workspaceChoices: nextChoices,
+              fallbackToQuickChat: true,
+            },
+            undefined,
+            { unlessStatus: "cancelled" },
+          );
+          if (!incremental) {
+            await cleanupOrphanFallbackChats();
+            const latest = await loadHomeDispatch(userId, dispatchId);
+            if (latest) return latest.record;
+            throw new DomainError("home_dispatch_not_found", "Home dispatch not found.");
+          }
+          currentDispatch = incremental.record;
+        }
+      } else {
+        const delegated = await this.delegateToNewChat({
+          dispatch: currentDispatch,
+          workspace: quickChatWorkspace,
+          quickChatSettings,
+          message: currentDispatch.prompt,
+          includeAttachments: true,
+        });
+        createdChatIds.push(delegated.chatId);
+        nextDelegated = [...nextDelegated, delegated];
+      }
+
+      const updated = await updateHomeDispatch(
+        userId,
+        dispatchId,
+        {
+          status: "completed",
+          delegatedChats: nextDelegated,
+          workspaceChoices: nextChoices,
+          errorMessage: null,
+          fallbackToQuickChat: true,
+          completedAt: resolvedAt,
+        },
+        undefined,
+        { unlessStatus: "cancelled" },
+      );
+      if (!updated) {
+        await cleanupOrphanFallbackChats();
+        const latest = await loadHomeDispatch(userId, dispatchId);
+        if (latest) return latest.record;
+        throw new DomainError("home_dispatch_not_found", "Home dispatch not found.");
+      }
+      await this.releaseDispatchAttachments(dispatchId, currentDispatch.attachments);
+      this.emitChanged(dispatchId, userId);
+      return updated.record;
+    } catch (error) {
+      await updateHomeDispatch(
+        userId,
+        dispatchId,
+        {
+          status: claimed.previousStatus,
+          errorMessage: claimed.previousStatus === "failed"
+            ? (error instanceof Error ? error.message : String(error))
+            : null,
+        },
+        undefined,
+        { unlessStatus: "cancelled" },
+      ).catch(() => {});
+      this.emitChanged(dispatchId, userId);
+      throw error;
     }
-    await this.releaseDispatchAttachments(dispatchId, dispatch.attachments);
-    this.emitChanged(dispatchId, userId);
-    return updated.record;
   }
 
   async cancelDispatch(dispatchId: string): Promise<HomeDispatchRecord> {
     const userId = requireCurrentUserId();
-    const stored = await loadHomeDispatch(userId, dispatchId);
-    if (!stored) {
+    const claimed = await claimHomeDispatchStatusTransition(
+      userId,
+      dispatchId,
+      ["routing", "needs_workspace"],
+      "cancelled",
+      { completedAt: new Date().toISOString() },
+    );
+    if (claimed.outcome === "not_found") {
       throw new DomainError("home_dispatch_not_found", "Home dispatch not found.");
     }
-    const dispatch = stored.record;
-    if (dispatch.status !== "routing" && dispatch.status !== "needs_workspace") {
-      return dispatch;
+    if (claimed.outcome !== "claimed") {
+      if (claimed.current) {
+        return claimed.current.record;
+      }
+      throw new DomainError("home_dispatch_invalid_state", "This Home dispatch cannot be cancelled.");
     }
 
     const active = this.activeRuns.get(dispatchId);
@@ -567,16 +725,9 @@ export class HomeDispatchService {
       }
     }
 
-    const updated = await updateHomeDispatch(userId, dispatchId, {
-      status: "cancelled",
-      completedAt: new Date().toISOString(),
-    });
-    if (!updated) {
-      throw new DomainError("home_dispatch_not_found", "Home dispatch not found.");
-    }
-    await this.releaseDispatchAttachments(dispatchId, dispatch.attachments);
+    await this.releaseDispatchAttachments(dispatchId, claimed.dispatch.record.attachments);
     this.emitChanged(dispatchId, userId);
-    return updated.record;
+    return claimed.dispatch.record;
   }
 
   async dismissDispatch(dispatchId: string): Promise<boolean> {
@@ -596,49 +747,71 @@ export class HomeDispatchService {
 
   /**
    * Startup recovery: mark any orphaned `routing` dispatches for the current user as `failed`
-   * and clean up lingering ephemeral chats and temp directories from an interrupted server process.
+   * and clean up lingering ephemeral chats and temp directories from ANY row with pending cleanup.
    */
   async reconcileStartupState(): Promise<number> {
     const userId = requireCurrentUserId();
-    const orphaned = (await listRoutingHomeDispatches()).filter((item) => item.userId === userId);
-    if (orphaned.length === 0) return 0;
+    const pendingCleanup = (await listHomeDispatchesPendingCleanup()).filter((item) => item.userId === userId);
+    if (pendingCleanup.length === 0) return 0;
 
-    let quickChatWorkspace: Workspace | null = null;
+    let fallbackQuickChatWorkspace: Workspace | null = null;
     try {
       const settings = await preferencesManager.getQuickChatSettings();
       if (settings.workspaceId) {
-        quickChatWorkspace = await getWorkspace(settings.workspaceId);
+        fallbackQuickChatWorkspace = await getWorkspace(settings.workspaceId);
       }
     } catch {
-      // Best-effort lookup for temp directory cleanup
+      // Best-effort lookup only when a legacy row has no persisted ephemeralHostBinding
     }
 
-    for (const stored of orphaned) {
+    let reconciled = 0;
+    for (const stored of pendingCleanup) {
+      let chatCleaned = !stored.ephemeralChatId;
       if (stored.ephemeralChatId) {
-        await chatManager.deleteChat(stored.ephemeralChatId).catch((error) => {
-          log.warn("Failed to purge orphaned Home dispatch ephemeral chat", {
-            dispatchId: stored.record.id,
-            chatId: stored.ephemeralChatId,
-            error: String(error),
-          });
-        });
+        try {
+          await chatManager.deleteChat(stored.ephemeralChatId);
+          chatCleaned = true;
+        } catch (error) {
+          const existing = await chatManager.getChatSummary(stored.ephemeralChatId).catch(() => null);
+          if (!existing) {
+            chatCleaned = true;
+          } else {
+            log.warn("Failed to purge orphaned Home dispatch ephemeral chat", {
+              dispatchId: stored.record.id,
+              chatId: stored.ephemeralChatId,
+              error: String(error),
+            });
+          }
+        }
       }
-      if (stored.tempDir && quickChatWorkspace) {
-        await cleanupEphemeralTempDirectory(
-          quickChatWorkspace.executionHostBinding,
-          quickChatWorkspace.directory,
-          stored.tempDir,
-        );
+
+      let tempCleaned = !stored.tempDir;
+      if (stored.tempDir) {
+        const hostBinding = stored.ephemeralHostBinding ?? fallbackQuickChatWorkspace?.executionHostBinding ?? null;
+        if (hostBinding) {
+          tempCleaned = await cleanupEphemeralTempDirectory(
+            hostBinding,
+            fallbackQuickChatWorkspace?.directory ?? "/",
+            stored.tempDir,
+          );
+        }
       }
-      await updateHomeDispatch(userId, stored.record.id, {
-        status: "failed",
-        errorMessage: "Routing was interrupted when the server restarted.",
-        ephemeralChatId: null,
-        tempDir: null,
-        completedAt: new Date().toISOString(),
-      });
+
+      const patch: Parameters<typeof updateHomeDispatch>[2] = {
+        ...(chatCleaned && stored.ephemeralChatId ? { ephemeralChatId: null } : {}),
+        ...(tempCleaned && stored.tempDir ? { tempDir: null, ephemeralHostBinding: null } : {}),
+      };
+      if (stored.record.status === "routing") {
+        patch.status = "failed";
+        patch.errorMessage = "Routing was interrupted when the server restarted.";
+        patch.completedAt = new Date().toISOString();
+      }
+      if (Object.keys(patch).length > 0) {
+        await updateHomeDispatch(userId, stored.record.id, patch);
+        reconciled += 1;
+      }
     }
-    return orphaned.length;
+    return reconciled;
   }
 
   private async requireQuickChatWorkspace(): Promise<{
@@ -690,6 +863,7 @@ export class HomeDispatchService {
     run: ActiveRun,
   ): Promise<void> {
     const userId = requireCurrentUserId();
+    const owner = requireExecutionOwnerUser();
     let tempDir: string | null = null;
     let ephemeralChatId: string | null = null;
     let disposeBinding: (() => void) | null = null;
@@ -715,7 +889,10 @@ export class HomeDispatchService {
         quickChatWorkspace.directory,
         initialDispatch.id,
       );
-      await updateHomeDispatch(userId, initialDispatch.id, { tempDir });
+      await updateHomeDispatch(userId, initialDispatch.id, {
+        tempDir,
+        ephemeralHostBinding: quickChatWorkspace.executionHostBinding,
+      });
 
       run.controller.signal.throwIfAborted();
 
@@ -798,7 +975,7 @@ export class HomeDispatchService {
       }
 
       const latest = await loadHomeDispatch(userId, initialDispatch.id);
-      if (!latest || latest.record.status === "cancelled") {
+      if (!latest || latest.record.status !== "routing") {
         return;
       }
 
@@ -815,15 +992,26 @@ export class HomeDispatchService {
           message: initialDispatch.prompt,
           includeAttachments: true,
         });
-        await updateHomeDispatch(userId, initialDispatch.id, {
-          status: "completed",
-          delegatedChats: [fallbackDelegated],
-          actions: [],
-          workspaceChoices: [],
-          fallbackToQuickChat: true,
-          errorMessage: null,
-          completedAt: new Date().toISOString(),
-        });
+        const updated = await updateHomeDispatch(
+          userId,
+          initialDispatch.id,
+          {
+            status: "completed",
+            delegatedChats: [fallbackDelegated],
+            actions: [],
+            workspaceChoices: [],
+            fallbackToQuickChat: true,
+            errorMessage: null,
+            completedAt: new Date().toISOString(),
+          },
+          undefined,
+          { unlessStatus: "cancelled" },
+        );
+        if (!updated) {
+          // Dispatch was cancelled while fallback chat was being created — clean up the orphan.
+          await chatManager.deleteChat(fallbackDelegated.chatId).catch(() => {});
+          return;
+        }
         await this.releaseDispatchAttachments(initialDispatch.id, initialDispatch.attachments);
         this.emitChanged(initialDispatch.id, userId);
         return;
@@ -832,27 +1020,43 @@ export class HomeDispatchService {
       const actions = this.buildActionsSummary(runtimeState);
 
       if (hasChoice) {
-        await updateHomeDispatch(userId, initialDispatch.id, {
-          status: "needs_workspace",
-          delegatedChats: runtimeState.delegatedChats,
-          actions,
-          workspaceChoices: runtimeState.workspaceChoices,
-          errorMessage: null,
-        });
-        this.emitChanged(initialDispatch.id, userId);
+        const updated = await updateHomeDispatch(
+          userId,
+          initialDispatch.id,
+          {
+            status: "needs_workspace",
+            delegatedChats: runtimeState.delegatedChats,
+            actions,
+            workspaceChoices: runtimeState.workspaceChoices,
+            errorMessage: null,
+          },
+          undefined,
+          { unlessStatus: "cancelled" },
+        );
+        if (updated) {
+          this.emitChanged(initialDispatch.id, userId);
+        }
         return;
       }
 
-      await updateHomeDispatch(userId, initialDispatch.id, {
-        status: "completed",
-        delegatedChats: runtimeState.delegatedChats,
-        actions,
-        workspaceChoices: [],
-        errorMessage: null,
-        completedAt: new Date().toISOString(),
-      });
-      await this.releaseDispatchAttachments(initialDispatch.id, initialDispatch.attachments);
-      this.emitChanged(initialDispatch.id, userId);
+      const updated = await updateHomeDispatch(
+        userId,
+        initialDispatch.id,
+        {
+          status: "completed",
+          delegatedChats: runtimeState.delegatedChats,
+          actions,
+          workspaceChoices: [],
+          errorMessage: null,
+          completedAt: new Date().toISOString(),
+        },
+        undefined,
+        { unlessStatus: "cancelled" },
+      );
+      if (updated) {
+        await this.releaseDispatchAttachments(initialDispatch.id, initialDispatch.attachments);
+        this.emitChanged(initialDispatch.id, userId);
+      }
     } catch (error) {
       if (run.controller.signal.aborted) {
         return;
@@ -866,36 +1070,91 @@ export class HomeDispatchService {
         dispatchId: initialDispatch.id,
         error: message,
       });
-      await updateHomeDispatch(userId, initialDispatch.id, {
-        status: "failed",
-        delegatedChats: runtimeState.delegatedChats,
-        actions: this.buildActionsSummary(runtimeState),
-        errorMessage: message,
-        completedAt: new Date().toISOString(),
-      });
-      this.emitChanged(initialDispatch.id, userId);
+      const updated = await updateHomeDispatch(
+        userId,
+        initialDispatch.id,
+        {
+          status: "failed",
+          delegatedChats: runtimeState.delegatedChats,
+          actions: this.buildActionsSummary(runtimeState),
+          errorMessage: message,
+          completedAt: new Date().toISOString(),
+        },
+        undefined,
+        { unlessStatus: "cancelled" },
+      );
+      if (updated) {
+        this.emitChanged(initialDispatch.id, userId);
+      }
     } finally {
-      disposeBinding?.();
-      if (ephemeralChatId) {
-        await chatManager.deleteChat(ephemeralChatId).catch((cleanupError) => {
-          log.warn("Failed to purge Home dispatch ephemeral chat", {
-            dispatchId: initialDispatch.id,
-            chatId: ephemeralChatId,
-            error: String(cleanupError),
+      const cleanupArgs = {
+        userId,
+        dispatchId: initialDispatch.id,
+        ephemeralChatId,
+        tempDir,
+        hostBinding: quickChatWorkspace?.executionHostBinding ?? null,
+        workspaceDirectory: quickChatWorkspace?.directory ?? "/",
+        disposeBinding,
+      };
+      if (ephemeralChatId && hasActiveControlConfirmationsForChat(ephemeralChatId)) {
+        // Keep the ephemeral chat and Home dispatch agent binding alive while a
+        // confirm-policy Clanky operation awaits human approval so revalidation succeeds.
+        onControlConfirmationsSettledForChat(ephemeralChatId, () => {
+          void runWithExecutionOwner(owner, () => this.cleanupEphemeralResources(cleanupArgs)).catch((cleanupError) => {
+            log.warn("Deferred Home dispatch cleanup failed", {
+              dispatchId: initialDispatch.id,
+              error: String(cleanupError),
+            });
           });
         });
+      } else {
+        await this.cleanupEphemeralResources(cleanupArgs);
       }
-      if (tempDir && quickChatWorkspace) {
-        await cleanupEphemeralTempDirectory(
-          quickChatWorkspace.executionHostBinding,
-          quickChatWorkspace.directory,
-          tempDir,
-        );
+    }
+  }
+
+  private async cleanupEphemeralResources(options: {
+    userId: string;
+    dispatchId: string;
+    ephemeralChatId: string | null;
+    tempDir: string | null;
+    hostBinding: ExecutionHostBinding | null;
+    workspaceDirectory: string;
+    disposeBinding: (() => void) | null;
+  }): Promise<void> {
+    options.disposeBinding?.();
+    let chatCleaned = !options.ephemeralChatId;
+    if (options.ephemeralChatId) {
+      try {
+        await chatManager.deleteChat(options.ephemeralChatId);
+        chatCleaned = true;
+      } catch (cleanupError) {
+        const existing = await chatManager.getChatSummary(options.ephemeralChatId).catch(() => null);
+        if (!existing) {
+          chatCleaned = true;
+        } else {
+          log.warn("Failed to purge Home dispatch ephemeral chat", {
+            dispatchId: options.dispatchId,
+            chatId: options.ephemeralChatId,
+            error: String(cleanupError),
+          });
+        }
       }
-      await updateHomeDispatch(userId, initialDispatch.id, {
-        ephemeralChatId: null,
-        tempDir: null,
-      }).catch(() => {});
+    }
+    let tempCleaned = !options.tempDir;
+    if (options.tempDir && options.hostBinding) {
+      tempCleaned = await cleanupEphemeralTempDirectory(
+        options.hostBinding,
+        options.workspaceDirectory,
+        options.tempDir,
+      );
+    }
+    const patch: Parameters<typeof updateHomeDispatch>[2] = {
+      ...(chatCleaned && options.ephemeralChatId ? { ephemeralChatId: null } : {}),
+      ...(tempCleaned && options.tempDir ? { tempDir: null, ephemeralHostBinding: null } : {}),
+    };
+    if (Object.keys(patch).length > 0) {
+      await updateHomeDispatch(options.userId, options.dispatchId, patch).catch(() => {});
     }
   }
 
@@ -1085,18 +1344,25 @@ export class HomeDispatchService {
     } = options;
     const isQuickChatWorkspace = workspace.id === quickChatSettings.workspaceId;
     const model = await this.resolveWorkspaceDefaultModel(workspace, quickChatSettings);
+    const effectiveUseWorktree: boolean | undefined = workspace.workspaceType === "multi-git"
+      ? undefined
+      : workspace.workspaceType === "directory"
+        ? false
+        : workspace.allowWorktrees === false
+          ? false
+          : useWorktree !== undefined
+            ? useWorktree
+            : isQuickChatWorkspace
+              ? quickChatSettings.useWorktree
+              : undefined;
     const chat = await chatManager.createChat({
       workspaceId: workspace.id,
       ...(name ? { name } : {}),
       modelProviderID: model.providerID,
       modelID: model.modelID,
       modelVariant: model.variant,
-      ...(useWorktree !== undefined
-        ? { useWorktree }
-        : isQuickChatWorkspace
-          ? { useWorktree: quickChatSettings.useWorktree }
-          : {}),
-      ...(baseBranch ? { baseBranch } : {}),
+      ...(effectiveUseWorktree !== undefined ? { useWorktree: effectiveUseWorktree } : {}),
+      ...(baseBranch && workspace.workspaceType === "git" ? { baseBranch } : {}),
     });
 
     const attachmentsToSend = includeAttachments ? dispatch.attachments : [];

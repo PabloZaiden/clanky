@@ -599,7 +599,12 @@ export class MeshHarnessGateway {
         }
         const session = await backend.resumeSession(
           native,
-          operation.customInstructions ? { customInstructions: operation.customInstructions } : undefined,
+          operation.customInstructions || operation.isolateInstructions
+            ? {
+                ...(operation.customInstructions ? { customInstructions: operation.customInstructions } : {}),
+                ...(operation.isolateInstructions ? { isolateInstructions: true } : {}),
+              }
+            : undefined,
         );
         const adopted = await this.adopt(host, session, operation.binding);
         return host.config.continuity ? { ...adopted, continuity: "cold" } : adopted;

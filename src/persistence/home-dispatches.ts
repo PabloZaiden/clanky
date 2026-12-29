@@ -1,12 +1,14 @@
 import type { Database } from "bun:sqlite";
-import type {
-  HomeDispatchActionSummary,
-  HomeDispatchDelegatedChat,
-  HomeDispatchRecord,
-  HomeDispatchStatus,
-  HomeDispatchWorkspaceChoice,
-  MessageAttachment,
+import {
+  isSingleChatHomeDispatch,
+  type HomeDispatchActionSummary,
+  type HomeDispatchDelegatedChat,
+  type HomeDispatchRecord,
+  type HomeDispatchStatus,
+  type HomeDispatchWorkspaceChoice,
+  type MessageAttachment,
 } from "@/shared";
+import type { ExecutionHostBinding } from "@/shared/execution-host";
 import { getSqlConnection, getSqlExecutor } from "./database";
 import type { SqlExecutor } from "./sql-connection";
 import { releaseAttachmentBlobRefsInTransaction } from "./attachment-blobs";
@@ -29,11 +31,13 @@ export function homeDispatchesSchema(dialect: SqlDialect): string[] {
       attachments_json ${t} NOT NULL DEFAULT '[]',
       ephemeral_chat_id ${t},
       temp_dir ${t},
+      ephemeral_host_json ${t},
       origin_client_id ${t},
       delegated_chats_json ${t} NOT NULL DEFAULT '[]',
       actions_json ${t} NOT NULL DEFAULT '[]',
       workspace_choices_json ${t} NOT NULL DEFAULT '[]',
       fallback_to_quick_chat INTEGER NOT NULL DEFAULT 0 CHECK (fallback_to_quick_chat IN (0, 1)),
+      is_transient_single_chat INTEGER NOT NULL DEFAULT 0 CHECK (is_transient_single_chat IN (0, 1)),
       error_message ${t},
       created_at ${t} NOT NULL,
       updated_at ${t} NOT NULL,
@@ -41,7 +45,7 @@ export function homeDispatchesSchema(dialect: SqlDialect): string[] {
       dismissed_at ${t}
     )`,
     `CREATE INDEX IF NOT EXISTS idx_home_dispatches_user_active
-      ON home_dispatches(user_id, dismissed_at, updated_at DESC)`,
+      ON home_dispatches(user_id, dismissed_at, is_transient_single_chat, updated_at DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_home_dispatches_status
       ON home_dispatches(status, updated_at DESC)`,
   ];
@@ -143,11 +147,13 @@ export interface PersistedHomeDispatchRow {
   attachments_json: string;
   ephemeral_chat_id: string | null;
   temp_dir: string | null;
+  ephemeral_host_json: string | null;
   origin_client_id: string | null;
   delegated_chats_json: string;
   actions_json: string;
   workspace_choices_json: string;
   fallback_to_quick_chat: number;
+  is_transient_single_chat: number;
   error_message: string | null;
   created_at: string;
   updated_at: string;
@@ -160,6 +166,7 @@ export interface StoredHomeDispatch {
   userId: string;
   ephemeralChatId: string | null;
   tempDir: string | null;
+  ephemeralHostBinding: ExecutionHostBinding | null;
 }
 
 function parseJsonArray<T>(raw: string): T[] {
@@ -171,11 +178,22 @@ function parseJsonArray<T>(raw: string): T[] {
   }
 }
 
+function parseHostBinding(raw: string | null): ExecutionHostBinding | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as ExecutionHostBinding | null;
+    return parsed && typeof parsed === "object" && parsed.host ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function mapRow(row: PersistedHomeDispatchRow): StoredHomeDispatch {
   return {
     userId: row.user_id,
     ephemeralChatId: row.ephemeral_chat_id,
     tempDir: row.temp_dir,
+    ephemeralHostBinding: parseHostBinding(row.ephemeral_host_json),
     record: {
       id: row.id,
       status: row.status,
@@ -211,12 +229,12 @@ export async function insertHomeDispatch(input: {
     `
       INSERT INTO home_dispatches (
         id, user_id, status, prompt, attachments_json,
-        ephemeral_chat_id, temp_dir, origin_client_id,
+        ephemeral_chat_id, temp_dir, ephemeral_host_json, origin_client_id,
         delegated_chats_json, actions_json, workspace_choices_json,
-        fallback_to_quick_chat, error_message,
+        fallback_to_quick_chat, is_transient_single_chat, error_message,
         created_at, updated_at, completed_at, dismissed_at
       )
-      VALUES ($1, $2, $3, $4, $5, NULL, NULL, $6, '[]', '[]', '[]', 0, NULL, $7, $7, NULL, NULL)
+      VALUES ($1, $2, $3, $4, $5, NULL, NULL, NULL, $6, '[]', '[]', '[]', 0, 0, NULL, $7, $7, NULL, NULL)
     `,
     [
       input.id,
@@ -232,6 +250,7 @@ export async function insertHomeDispatch(input: {
     userId: input.userId,
     ephemeralChatId: null,
     tempDir: null,
+    ephemeralHostBinding: null,
     record: {
       id: input.id,
       status,
@@ -288,6 +307,7 @@ export async function listActiveHomeDispatches(
       WHERE user_id = $1
         AND dismissed_at IS NULL
         AND status != 'cancelled'
+        AND is_transient_single_chat = 0
       ORDER BY created_at DESC
       LIMIT $2
     `,
@@ -296,12 +316,18 @@ export async function listActiveHomeDispatches(
   return rows.map(mapRow);
 }
 
-export async function listRoutingHomeDispatches(
+export async function listHomeDispatchesPendingCleanup(
   executor?: SqlExecutor,
 ): Promise<StoredHomeDispatch[]> {
   const db = executor ?? getSqlExecutor();
   const rows = await db.all<PersistedHomeDispatchRow>(
-    "SELECT * FROM home_dispatches WHERE status = 'routing' ORDER BY created_at ASC",
+    `
+      SELECT * FROM home_dispatches
+      WHERE status = 'routing'
+         OR ephemeral_chat_id IS NOT NULL
+         OR temp_dir IS NOT NULL
+      ORDER BY created_at ASC
+    `,
   );
   return rows.map(mapRow);
 }
@@ -310,6 +336,7 @@ export interface UpdateHomeDispatchInput {
   status?: HomeDispatchStatus;
   ephemeralChatId?: string | null;
   tempDir?: string | null;
+  ephemeralHostBinding?: ExecutionHostBinding | null;
   delegatedChats?: HomeDispatchDelegatedChat[];
   actions?: HomeDispatchActionSummary[];
   workspaceChoices?: HomeDispatchWorkspaceChoice[];
@@ -319,20 +346,31 @@ export interface UpdateHomeDispatchInput {
   dismissedAt?: string | null;
 }
 
+export interface UpdateHomeDispatchOptions {
+  unlessStatus?: HomeDispatchStatus;
+}
+
 export async function updateHomeDispatch(
   userId: string,
   id: string,
   patch: UpdateHomeDispatchInput,
   executor?: SqlExecutor,
+  options?: UpdateHomeDispatchOptions,
 ): Promise<StoredHomeDispatch | null> {
   const db = executor ?? getSqlExecutor();
   const current = await loadHomeDispatch(userId, id, db);
   if (!current) return null;
+  if (options?.unlessStatus && current.record.status === options.unlessStatus) {
+    return null;
+  }
 
   const now = new Date().toISOString();
   const status = patch.status ?? current.record.status;
   const ephemeralChatId = patch.ephemeralChatId !== undefined ? patch.ephemeralChatId : current.ephemeralChatId;
   const tempDir = patch.tempDir !== undefined ? patch.tempDir : current.tempDir;
+  const ephemeralHostBinding = patch.ephemeralHostBinding !== undefined
+    ? patch.ephemeralHostBinding
+    : current.ephemeralHostBinding;
   const delegatedChats = patch.delegatedChats ?? current.record.delegatedChats;
   const actions = patch.actions ?? current.record.actions;
   const workspaceChoices = patch.workspaceChoices ?? current.record.workspaceChoices;
@@ -341,56 +379,228 @@ export async function updateHomeDispatch(
   const completedAt = patch.completedAt !== undefined ? patch.completedAt : current.record.completedAt;
   const dismissedAt = patch.dismissedAt !== undefined ? patch.dismissedAt : current.record.dismissedAt;
 
-  await db.run(
+  const nextRecord: HomeDispatchRecord = {
+    ...current.record,
+    status,
+    delegatedChats,
+    actions,
+    workspaceChoices,
+    fallbackToQuickChat,
+    errorMessage,
+    updatedAt: now,
+    completedAt,
+    dismissedAt,
+  };
+  const isTransientSingleChat = isSingleChatHomeDispatch(nextRecord) ? 1 : 0;
+
+  const whereClause = options?.unlessStatus
+    ? "WHERE id = $14 AND user_id = $15 AND status != $16"
+    : "WHERE id = $14 AND user_id = $15";
+  const params = [
+    status,
+    ephemeralChatId,
+    tempDir,
+    ephemeralHostBinding ? JSON.stringify(ephemeralHostBinding) : null,
+    JSON.stringify(delegatedChats),
+    JSON.stringify(actions),
+    JSON.stringify(workspaceChoices),
+    fallbackToQuickChat ? 1 : 0,
+    isTransientSingleChat,
+    errorMessage,
+    now,
+    completedAt,
+    dismissedAt,
+    id,
+    userId,
+    ...(options?.unlessStatus ? [options.unlessStatus] : []),
+  ];
+
+  const result = await db.run(
     `
       UPDATE home_dispatches
       SET status = $1,
           ephemeral_chat_id = $2,
           temp_dir = $3,
-          delegated_chats_json = $4,
-          actions_json = $5,
-          workspace_choices_json = $6,
-          fallback_to_quick_chat = $7,
-          error_message = $8,
-          updated_at = $9,
-          completed_at = $10,
-          dismissed_at = $11
-      WHERE id = $12 AND user_id = $13
+          ephemeral_host_json = $4,
+          delegated_chats_json = $5,
+          actions_json = $6,
+          workspace_choices_json = $7,
+          fallback_to_quick_chat = $8,
+          is_transient_single_chat = $9,
+          error_message = $10,
+          updated_at = $11,
+          completed_at = $12,
+          dismissed_at = $13
+      ${whereClause}
     `,
-    [
-      status,
-      ephemeralChatId,
-      tempDir,
-      JSON.stringify(delegatedChats),
-      JSON.stringify(actions),
-      JSON.stringify(workspaceChoices),
-      fallbackToQuickChat ? 1 : 0,
-      errorMessage,
-      now,
-      completedAt,
-      dismissedAt,
-      id,
-      userId,
-    ],
+    params,
   );
+
+  if (result.changes === 0) {
+    return null;
+  }
 
   return {
     userId,
     ephemeralChatId,
     tempDir,
-    record: {
-      ...current.record,
-      status,
-      delegatedChats,
-      actions,
-      workspaceChoices,
-      fallbackToQuickChat,
-      errorMessage,
-      updatedAt: now,
-      completedAt,
-      dismissedAt,
-    },
+    ephemeralHostBinding,
+    record: nextRecord,
   };
+}
+
+export async function claimHomeDispatchStatusTransition(
+  userId: string,
+  id: string,
+  allowedStatuses: readonly HomeDispatchStatus[],
+  nextStatus: HomeDispatchStatus,
+  patch?: {
+    errorMessage?: string | null;
+    completedAt?: string | null;
+    requireNoSideEffects?: boolean;
+  },
+): Promise<{
+  outcome: "claimed";
+  previousStatus: HomeDispatchStatus;
+  dispatch: StoredHomeDispatch;
+} | {
+  outcome: "not_found" | "invalid_state" | "has_side_effects";
+  current?: StoredHomeDispatch;
+}> {
+  return getSqlConnection().transaction(async (tx) => {
+    const current = await loadHomeDispatch(userId, id, tx);
+    if (!current) return { outcome: "not_found" as const };
+    if (!allowedStatuses.includes(current.record.status)) {
+      return { outcome: "invalid_state" as const, current };
+    }
+    if (
+      patch?.requireNoSideEffects
+      && (current.record.delegatedChats.length > 0
+        || current.record.actions.length > 0
+        || current.record.workspaceChoices.length > 0)
+    ) {
+      return { outcome: "has_side_effects" as const, current };
+    }
+    const now = new Date().toISOString();
+    const errorMessage = patch?.errorMessage !== undefined ? patch.errorMessage : current.record.errorMessage;
+    const completedAt = patch?.completedAt !== undefined ? patch.completedAt : current.record.completedAt;
+    const nextRecord: HomeDispatchRecord = {
+      ...current.record,
+      status: nextStatus,
+      errorMessage,
+      completedAt,
+      updatedAt: now,
+    };
+    const isTransientSingleChat = isSingleChatHomeDispatch(nextRecord) ? 1 : 0;
+    const result = await tx.run(
+      `
+        UPDATE home_dispatches
+        SET status = $1,
+            error_message = $2,
+            completed_at = $3,
+            is_transient_single_chat = $4,
+            updated_at = $5
+        WHERE id = $6 AND user_id = $7 AND status = $8 AND updated_at = $9
+      `,
+      [
+        nextStatus,
+        errorMessage,
+        completedAt,
+        isTransientSingleChat,
+        now,
+        id,
+        userId,
+        current.record.status,
+        current.record.updatedAt,
+      ],
+    );
+    if (result.changes === 0) {
+      return { outcome: "invalid_state" as const, current };
+    }
+    return {
+      outcome: "claimed" as const,
+      previousStatus: current.record.status,
+      dispatch: {
+        ...current,
+        record: nextRecord,
+      },
+    };
+  });
+}
+
+export async function claimHomeDispatchChoice(
+  userId: string,
+  id: string,
+  choiceId: string,
+): Promise<{
+  outcome: "claimed";
+  dispatch: StoredHomeDispatch;
+  choice: HomeDispatchWorkspaceChoice;
+} | {
+  outcome: "not_found" | "invalid_state" | "choice_not_found" | "choice_resolved" | "choice_in_progress";
+}> {
+  return getSqlConnection().transaction(async (tx) => {
+    const current = await loadHomeDispatch(userId, id, tx);
+    if (!current) return { outcome: "not_found" as const };
+    if (current.record.status !== "needs_workspace") {
+      return { outcome: "invalid_state" as const };
+    }
+    const index = current.record.workspaceChoices.findIndex((entry) => entry.id === choiceId);
+    if (index < 0) return { outcome: "choice_not_found" as const };
+    const existing = current.record.workspaceChoices[index]!;
+    if (existing.resolvedAt) return { outcome: "choice_resolved" as const };
+    if (existing.resolvingAt) return { outcome: "choice_in_progress" as const };
+
+    const now = new Date().toISOString();
+    const claimedChoice: HomeDispatchWorkspaceChoice = {
+      ...existing,
+      resolvingAt: now,
+    };
+    const nextChoices = current.record.workspaceChoices.map((entry, idx) =>
+      idx === index ? claimedChoice : entry,
+    );
+    const result = await tx.run(
+      `
+        UPDATE home_dispatches
+        SET workspace_choices_json = $1,
+            updated_at = $2
+        WHERE id = $3 AND user_id = $4 AND status = 'needs_workspace' AND updated_at = $5
+      `,
+      [JSON.stringify(nextChoices), now, id, userId, current.record.updatedAt],
+    );
+    if (result.changes === 0) {
+      return { outcome: "choice_in_progress" as const };
+    }
+    return {
+      outcome: "claimed" as const,
+      choice: claimedChoice,
+      dispatch: {
+        ...current,
+        record: {
+          ...current.record,
+          workspaceChoices: nextChoices,
+          updatedAt: now,
+        },
+      },
+    };
+  });
+}
+
+export async function clearHomeDispatchChoiceClaim(
+  userId: string,
+  id: string,
+  choiceId: string,
+): Promise<StoredHomeDispatch | null> {
+  return getSqlConnection().transaction(async (tx) => {
+    const current = await loadHomeDispatch(userId, id, tx);
+    if (!current) return null;
+    const nextChoices = current.record.workspaceChoices.map((entry) => {
+      if (entry.id !== choiceId) return entry;
+      const { resolvingAt: _ignored, ...rest } = entry;
+      return rest;
+    });
+    return updateHomeDispatch(userId, id, { workspaceChoices: nextChoices }, tx);
+  });
 }
 
 export async function deleteHomeDispatch(userId: string, id: string): Promise<boolean> {

@@ -875,7 +875,12 @@ export class ChatSessionService implements ChatSessionPort {
               backend,
               chat.state.session!,
               context,
-              customInstructions ? { customInstructions } : undefined,
+              customInstructions || chat.config.scope === "home_dispatch"
+                ? {
+                    ...(customInstructions ? { customInstructions } : {}),
+                    ...(chat.config.scope === "home_dispatch" ? { isolateInstructions: true } : {}),
+                  }
+                : undefined,
             )),
           options?.signal,
         );
@@ -954,6 +959,7 @@ export class ChatSessionService implements ChatSessionPort {
       model: stagedWorking.chat.config.model.modelID,
       providerID: stagedWorking.chat.config.model.providerID,
       ...(customInstructions ? { customInstructions } : {}),
+      ...(stagedWorking.chat.config.scope === "home_dispatch" ? { isolateInstructions: true } : {}),
     }, context));
     let session: Awaited<typeof sessionPromise>;
     try {
@@ -1063,7 +1069,12 @@ export class ChatSessionService implements ChatSessionPort {
         backend,
         savedSession,
         context,
-        customInstructions ? { customInstructions } : undefined,
+        customInstructions || reconnectingChat.config.scope === "home_dispatch"
+          ? {
+              ...(customInstructions ? { customInstructions } : {}),
+              ...(reconnectingChat.config.scope === "home_dispatch" ? { isolateInstructions: true } : {}),
+            }
+          : undefined,
       ));
       if (!existing) {
         throw new HarnessError("harness_session_not_found", "The saved harness session is unavailable.");

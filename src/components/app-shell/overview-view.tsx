@@ -14,6 +14,7 @@ import {
   type Workspace,
 } from "@/shared";
 import type { CreateChatRequest, ModelInfo } from "@/contracts";
+import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
 import { isWorkspaceReadOnly } from "@/shared/workspace";
 import {
   ConfirmModal,
@@ -185,10 +186,24 @@ export function OverviewView({
   const [workspaceFilter, setWorkspaceFilter] = useState("");
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
   const [hasComposerDraft, setHasComposerDraft] = useState(false);
+  const hasComposerDraftRef = useRef(false);
+  const mountedRef = useRef(true);
   const [extraWorkspaceIdsByChoice, setExtraWorkspaceIdsByChoice] = useState<Record<string, string[]>>({});
   const homeDispatches = useHomeDispatches();
   const seenRoutingIdsRef = useRef<Set<string>>(new Set());
   const autoOpenedIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handleComposerDraftChange = useCallback((hasDraft: boolean) => {
+    hasComposerDraftRef.current = hasDraft;
+    setHasComposerDraft(hasDraft);
+  }, []);
 
   const workspaceSessionCounts = useMemo(
     () => new Map(sidebarWorkspaceGroups.flatMap((group) => group.workspaces.map((node) => [
@@ -197,9 +212,20 @@ export function OverviewView({
     ] as const))),
     [sidebarWorkspaceGroups],
   );
+  const chatsById = useMemo(
+    () => new Map(sidebarWorkspaceGroups.flatMap((group) => group.workspaces.flatMap((node) => [
+      ...node.chats,
+      ...node.historyChats,
+    ].map((chatNode) => [chatNode.chat.config.id, chatNode.chat] as const)))),
+    [sidebarWorkspaceGroups],
+  );
   const visibleWorkspaces = useMemo(
     () => workspaceGroups.map((group) => group.workspace),
     [workspaceGroups],
+  );
+  const workspacesById = useMemo(
+    () => new Map(visibleWorkspaces.map((workspace) => [workspace.id, workspace] as const)),
+    [visibleWorkspaces],
   );
   const writableWorkspaces = useMemo(
     () => visibleWorkspaces.filter((workspace) => !isWorkspaceReadOnly(workspace)),
@@ -209,7 +235,12 @@ export function OverviewView({
     () => writableWorkspaces.find((workspace) => workspace.id === quickChatSettings.workspaceId) ?? null,
     [quickChatSettings.workspaceId, writableWorkspaces],
   );
-  const quickChatConfigured = Boolean(quickChatWorkspace && quickChatSettings.model);
+  const quickChatConfigured = Boolean(
+    homeDispatches.available
+    && quickChatWorkspace
+    && !decodeCollaborationResourceReference(quickChatWorkspace.id)
+    && quickChatSettings.model,
+  );
   const selectedComposerWorkspace = useMemo(
     () => (selectedWorkspaceId
       ? writableWorkspaces.find((workspace) => workspace.id === selectedWorkspaceId) ?? null
@@ -217,14 +248,16 @@ export function OverviewView({
     [selectedWorkspaceId, writableWorkspaces],
   );
   const composerTarget = useMemo<HomeComposerTarget | null>(() => {
-    if (selectedComposerWorkspace) {
-      return { kind: "workspace", workspace: selectedComposerWorkspace };
+    if (selectedWorkspaceId !== null) {
+      return selectedComposerWorkspace
+        ? { kind: "workspace", workspace: selectedComposerWorkspace }
+        : null;
     }
     if (quickChatConfigured) {
       return { kind: "auto" };
     }
     return null;
-  }, [quickChatConfigured, selectedComposerWorkspace]);
+  }, [quickChatConfigured, selectedComposerWorkspace, selectedWorkspaceId]);
 
   const filteredWritableWorkspaces = useMemo(() => {
     const query = workspaceFilter.trim().toLowerCase();
@@ -339,7 +372,7 @@ export function OverviewView({
         delete next[key];
         return next;
       });
-      if (isSingleChatHomeDispatch(updated) && !hasComposerDraft) {
+      if (isSingleChatHomeDispatch(updated) && mountedRef.current && !hasComposerDraftRef.current) {
         const targetChat = updated.delegatedChats[0];
         if (targetChat) {
           autoOpenedIdsRef.current.add(updated.id);
@@ -349,7 +382,7 @@ export function OverviewView({
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     }
-  }, [hasComposerDraft, homeDispatches, onNavigate, toast]);
+  }, [homeDispatches, onNavigate, toast]);
 
   const handleRetryDispatch = useCallback(async (dispatchId: string) => {
     try {
@@ -361,12 +394,20 @@ export function OverviewView({
   }, [homeDispatches, toast]);
 
   const handleFallbackQuickChat = useCallback(async (dispatchId: string) => {
+    const priorChatIds = new Set(
+      homeDispatches.dispatches
+        .find((dispatch) => dispatch.id === dispatchId)
+        ?.delegatedChats.map((chat) => chat.chatId) ?? [],
+    );
     try {
       const updated = await homeDispatches.fallbackToQuickChat(dispatchId);
-      const targetChat = updated.delegatedChats[0];
-      if (targetChat) {
-        autoOpenedIdsRef.current.add(updated.id);
-        onNavigate({ view: "chat", chatId: targetChat.chatId });
+      const addedChats = updated.delegatedChats.filter((chat) => !priorChatIds.has(chat.chatId));
+      if (mountedRef.current && !hasComposerDraftRef.current && addedChats.length === 1) {
+        const targetChat = addedChats[0];
+        if (targetChat) {
+          autoOpenedIdsRef.current.add(updated.id);
+          onNavigate({ view: "chat", chatId: targetChat.chatId });
+        }
       }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
@@ -392,11 +433,13 @@ export function OverviewView({
   const homeDispatchAttentionItems = useMemo(
     () => buildHomeDispatchAttentionNodes({
       dispatches: homeDispatches.dispatches,
-      workspaces: writableWorkspaces,
+      workspaces: visibleWorkspaces,
+      chatsById,
       showPrivateItems,
       busyIds: homeDispatches.busyIds,
       quickChatConfigured,
       extraWorkspaceIdsByChoice,
+      onNavigate,
       onSelectWorkspaces: (dispatchId, workspaceIds, choiceId) => {
         void handleResolveWorkspaceChoice(dispatchId, workspaceIds, choiceId);
       },
@@ -417,6 +460,7 @@ export function OverviewView({
       },
     }),
     [
+      chatsById,
       extraWorkspaceIdsByChoice,
       handleCancelDispatch,
       handleDismissDispatch,
@@ -425,10 +469,11 @@ export function OverviewView({
       handleRetryDispatch,
       homeDispatches.busyIds,
       homeDispatches.dispatches,
+      onNavigate,
       openWorkspacePicker,
       quickChatConfigured,
       showPrivateItems,
-      writableWorkspaces,
+      visibleWorkspaces,
     ],
   );
 
@@ -489,19 +534,27 @@ export function OverviewView({
     }
   }
 
+  const showHomeComposer = writableWorkspaces.length > 0 || quickChatConfigured;
+  const showHomeDispatchArea = showHomeComposer
+    || routingDispatches.length > 0
+    || persistentResultDispatches.length > 0;
+
   return (
     <div ref={view} className="@container mx-auto max-w-[960px] space-y-5">
-      {writableWorkspaces.length > 0 || quickChatConfigured ? (
+      {showHomeDispatchArea ? (
         <div className="space-y-2.5">
-          <HomeComposer
-            target={composerTarget}
-            quickChatConfigured={quickChatConfigured}
-            hasWritableWorkspaces={writableWorkspaces.length > 0}
-            onOpenWorkspacePicker={() => openWorkspacePicker({ kind: "composer-workspace" })}
-            onDraftChange={setHasComposerDraft}
-            onSubmitAuto={handleSubmitAuto}
-            onSubmitWorkspace={handleSubmitWorkspace}
-          />
+          {showHomeComposer ? (
+            <HomeComposer
+              target={composerTarget}
+              quickChatConfigured={quickChatConfigured}
+              hasWritableWorkspaces={writableWorkspaces.length > 0}
+              showPrivateItems={showPrivateItems}
+              onOpenWorkspacePicker={() => openWorkspacePicker({ kind: "composer-workspace" })}
+              onDraftChange={handleComposerDraftChange}
+              onSubmitAuto={handleSubmitAuto}
+              onSubmitWorkspace={handleSubmitWorkspace}
+            />
+          ) : null}
           <HomeDispatchRoutingList
             dispatches={routingDispatches}
             busyIds={homeDispatches.busyIds}
@@ -509,6 +562,9 @@ export function OverviewView({
           />
           <HomeDispatchResultList
             dispatches={persistentResultDispatches}
+            workspacesById={workspacesById}
+            chatsById={chatsById}
+            showPrivateItems={showPrivateItems}
             busyIds={homeDispatches.busyIds}
             onNavigate={onNavigate}
             onDismiss={(dispatchId) => void handleDismissDispatch(dispatchId)}

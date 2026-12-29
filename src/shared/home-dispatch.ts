@@ -31,6 +31,7 @@ export interface HomeDispatchWorkspaceChoice {
   title?: string;
   useWorktree?: boolean;
   includeAttachments: boolean;
+  resolvingAt?: string;
   resolvedWorkspaceIds?: string[];
   resolvedChatIds?: string[];
   resolvedAt?: string;
