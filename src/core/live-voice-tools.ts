@@ -5,6 +5,7 @@
 import { z } from "zod";
 import { LiveVoiceIntentionSchema } from "@/shared/live-voice";
 import { createLogger } from "@pablozaiden/webapp/server";
+import { formatToolValidationError } from "./control-tool-contracts";
 
 const log = createLogger("core:voice-tools");
 
@@ -96,7 +97,15 @@ export async function executeLiveVoiceChatRedactorTool(options: {
   } catch (error) {
     if (error instanceof z.ZodError || error instanceof SyntaxError) {
       log.warn("Invalid chat redactor voice tool input", { tool: options.name });
-      return { ok: false, code: "invalid_arguments", message: "Use the exact documented contract.", completion: "not_executed" };
+      const toolSchema = Object.hasOwn(chatRedactorSchemas, options.name)
+        ? chatRedactorSchemas[options.name as keyof typeof chatRedactorSchemas]
+        : undefined;
+      return {
+        ok: false,
+        code: "invalid_arguments",
+        message: formatToolValidationError(error, toolSchema),
+        completion: "not_executed",
+      };
     }
     throw error;
   }

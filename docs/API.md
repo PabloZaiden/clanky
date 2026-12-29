@@ -341,7 +341,9 @@ Narrow `unknown` payloads when a route has no declared response. For example:
 import type { AutomationContext } from "./automation.d.ts";
 
 export default async function run(ctx: AutomationContext) {
-  const result = await ctx.clanky.call("clanky_list_chats", { limit: 5 });
+  const result = await ctx.clanky.call("clanky_list_chats", {
+    workspace: null, status: null, name: null, parentChat: null, cursor: null, limit: 5,
+  });
   if (!("items" in result)) throw new Error(result.completion);
   ctx.signal.throwIfAborted();
   return result.items.map(chat => chat.name ?? null);

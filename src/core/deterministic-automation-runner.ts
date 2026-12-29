@@ -313,7 +313,10 @@ async function runWorker() {
     return await call("clanky_execute_operation", {
       operationId, parameters: namedValues(parameters), query: namedValues(query),
       bodyJson: body === undefined ? null : serializeJson(body, "The operation body"),
-      bodyFile, headersFile, responseFile, confirmationDescription: confirmationDescription ?? null,
+      bodyFile: bodyFile ?? null,
+      headersFile: headersFile ?? null,
+      responseFile: responseFile ?? null,
+      confirmationDescription: confirmationDescription ?? null,
     });
   };
   const context = {

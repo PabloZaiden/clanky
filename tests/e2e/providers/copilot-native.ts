@@ -268,7 +268,7 @@ function execute(session: Session): void {
     finish(session, `Agent received: ${session.prompt}\nClanky tools unavailable.`);
     return;
   }
-  requestTool(session, "clanky_list_workspaces", {});
+  requestTool(session, "clanky_list_workspaces", { cursor: null, limit: null });
 }
 
 async function toolResult(params: Record<string, unknown>): Promise<void> {

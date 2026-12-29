@@ -30,7 +30,7 @@ import { buildAgentInstructions } from "@/shared/agent-instructions";
 import { prepareChatSkills, type PreparedChatSkills } from "../../core/harness-skills";
 import { controlResultContent } from "@/shared/control-tool-result";
 import { isReadRecord as isRecord } from "@/shared/record";
-import { ListSecretsSchema, RequestSecretSchema } from "@/contracts/schemas/harness-secret";
+import { RequestSecretSchema } from "@/contracts/schemas/harness-secret";
 import { HarnessError } from "../harness-errors";
 import { logHarnessFailure } from "../harness-diagnostics";
 import { HarnessEventHub } from "../harness-event-hub";
@@ -702,8 +702,8 @@ export class ClaudeBackend implements Backend {
     const allowListSecrets = permitsSecretTool(binding.secretFiles === 1, listSecretsToolDefinition.name, scoped);
     const tools = [
       ...definitions,
-      ...(allowRequestSecret ? [{ ...secretToolDefinition, inputSchema: z.toJSONSchema(RequestSecretSchema) }] : []),
-      ...(allowListSecrets ? [{ ...listSecretsToolDefinition, inputSchema: z.toJSONSchema(ListSecretsSchema) }] : []),
+      ...(allowRequestSecret ? [secretToolDefinition] : []),
+      ...(allowListSecrets ? [listSecretsToolDefinition] : []),
     ];
     if (!tools.length && !scoped && !inventory?.skills) return undefined;
     let server: ReturnType<typeof createSdkMcpServer> | undefined;

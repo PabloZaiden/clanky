@@ -141,6 +141,19 @@ export async function directCreateChat(context: ControlToolContext, input: Direc
   let parameters: Record<string, string> = {};
   let body: unknown;
   const hasRepositoryBases = Boolean(input.repositoryBases?.length);
+  const repositoryBases = input.repositoryBases?.map(({ repository, ref, identity, useSelectedBranch }) => ({
+    repository,
+    ref,
+    ...(identity !== null ? { identity } : {}),
+    ...(useSelectedBranch !== null ? { useSelectedBranch } : {}),
+  }));
+  const agentConfig = input.agentConfig
+    ? {
+        ...(input.agentConfig.path !== null ? { path: input.agentConfig.path } : {}),
+        ...(input.agentConfig.automationRunId !== null ? { automationRunId: input.agentConfig.automationRunId } : {}),
+        ...(input.agentConfig.automationStep !== null ? { automationStep: input.agentConfig.automationStep } : {}),
+      }
+    : undefined;
   if (workspaceTarget) {
     const workspaceId = String((await context.resolve("workspace", workspaceTarget))["id"]);
     const [workspace, rawModels, rawRecent, rawAgents] = await Promise.all([
@@ -203,8 +216,8 @@ export async function directCreateChat(context: ControlToolContext, input: Direc
       workspaceId, model, useWorktree, startWithPlan: input.startWithPlan, ...(input.name ? { name: input.name } : {}),
       ...(parentChatId ? { parentChatId } : {}),
       ...(baseBranch ? { baseBranch } : {}), ...(input.directory ? { directory: input.directory } : {}),
-      ...(hasRepositoryBases ? { repositoryBases: input.repositoryBases } : {}),
-      ...(input.agentConfig ? { agentConfig: input.agentConfig } : {}),
+      ...(hasRepositoryBases ? { repositoryBases } : {}),
+      ...(agentConfig ? { agentConfig } : {}),
     });
   } else {
     if (!input.directory) throw new DomainError("voice_directory_required", "Choose the directory on the selected execution host.");
@@ -249,7 +262,7 @@ export async function directCreateChat(context: ControlToolContext, input: Direc
       adapter, directory: input.directory, model,
       startWithPlan: input.startWithPlan, ...(input.name ? { name: input.name } : {}),
       ...(parentChatId ? { parentChatId } : {}),
-      ...(input.agentConfig ? { agentConfig: input.agentConfig } : {}),
+      ...(agentConfig ? { agentConfig } : {}),
     });
     operationId = "POST /api/execution-hosts/:kind/:id/chats";
   }

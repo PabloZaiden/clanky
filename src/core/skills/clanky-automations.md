@@ -95,14 +95,16 @@ or Clanky changes and read the new source revision after editing files.
 import type { AutomationContext, AutomationSteps } from "./automation.d.ts";
 
 export default async function run(ctx: AutomationContext, input: AutomationSteps["proof"]["input"]) {
-  const chats = await ctx.clanky.listChats({ limit: 5 });
+  const chats = await ctx.clanky.listChats({
+    workspace: null, status: null, name: null, parentChat: null, cursor: null, limit: 5,
+  });
   if (!("items" in chats)) throw new Error(chats.completion);
   return { credit: input.credit, chatNames: chats.items.map(chat => chat.name ?? null) };
 }
 ```
 
 `listChats` is generated from `clanky_list_chats`; the equivalent raw call is
-`ctx.clanky.call("clanky_list_chats", { limit: 5 })`. Catalog operations have
+`ctx.clanky.call("clanky_list_chats", { workspace: null, status: null, name: null, parentChat: null, cursor: null, limit: 5 })`. Catalog operations have
 generated resource methods. For example `ctx.clanky.chats.list({ query: { limit: 5 } })`
 returns an operation receipt; check `ok` before reading `data.items`.
 Equivalently use `ctx.clanky.execute("GET /api/chats", { query: { limit: 5 } })`.

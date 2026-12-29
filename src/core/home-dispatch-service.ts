@@ -76,7 +76,7 @@ const CUSTOM_TOOL_IDS = {
   completeAction: "home_complete_action",
 } as const;
 
-const HOME_DISPATCH_CUSTOM_TOOLS: Record<string, AutomationTool> = {
+export const HOME_DISPATCH_CUSTOM_TOOLS: Record<string, AutomationTool> = {
   [CUSTOM_TOOL_IDS.delegateNewChat]: {
     description:
       "Create a new standalone chat in the chosen workspace and send the first-person message (with the user's attachments automatically shared). Use this as the primary way to route work. Call multiple times when a request spans multiple workspaces.",
@@ -94,19 +94,19 @@ const HOME_DISPATCH_CUSTOM_TOOLS: Record<string, AutomationTool> = {
             "First-person message to send as if written directly by the user. Preserve the user's wording where possible and add helpful context only when warranted. Never write 'The user wants...'.",
         },
         name: {
-          type: "string",
-          description: "Optional short chat name.",
+          anyOf: [{ type: "string" }, { type: "null" }],
+          description: "Short display name for the new chat. Pass null to use an automatic name.",
         },
         useWorktree: {
-          type: "boolean",
-          description: "Optional explicit worktree override.",
+          anyOf: [{ type: "boolean" }, { type: "null" }],
+          description: "Explicit worktree override: pass true for an isolated worktree, false for the main checkout, or null for the workspace default.",
         },
         baseBranch: {
-          type: "string",
-          description: "Optional git base branch name.",
+          anyOf: [{ type: "string" }, { type: "null" }],
+          description: "Base Git branch name when creating a worktree. Pass null to use the workspace's default branch.",
         },
       },
-      required: ["workspaceId", "message"],
+      required: ["workspaceId", "message", "name", "useWorktree", "baseBranch"],
       additionalProperties: false,
     },
     output: {
@@ -155,7 +155,7 @@ const HOME_DISPATCH_CUSTOM_TOOLS: Record<string, AutomationTool> = {
   },
   [CUSTOM_TOOL_IDS.chooseWorkspace]: {
     description:
-      "Ask the user to pick between a small list of candidate workspaces ONLY when genuinely ambiguous. No reason or explanation text is shown to the user — only the candidate workspace list (plus an option to pick another workspace). Set multiple=true when the ambiguous part should be sent to one or more workspaces.",
+      "Ask the user to pick between a small list of candidate workspaces ONLY when genuinely ambiguous. No reason or explanation text is shown to the user — only the candidate workspace list (plus an option to pick another workspace). Set multiple: true when the ambiguous part should be sent to one or more workspaces, or multiple: false for a single workspace.",
     module: "home-dispatch",
     input: {
       type: "object",
@@ -167,7 +167,7 @@ const HOME_DISPATCH_CUSTOM_TOOLS: Record<string, AutomationTool> = {
         },
         multiple: {
           type: "boolean",
-          description: "Set true if the user may select multiple workspaces from the list.",
+          description: "Pass true if the user may select multiple workspaces from the list, or false for a single workspace.",
         },
         message: {
           type: "string",
@@ -175,7 +175,7 @@ const HOME_DISPATCH_CUSTOM_TOOLS: Record<string, AutomationTool> = {
             "First-person message to send directly once the user selects workspace(s). Preserve the user's wording where possible.",
         },
       },
-      required: ["workspaceIds", "message"],
+      required: ["workspaceIds", "multiple", "message"],
       additionalProperties: false,
     },
     output: {

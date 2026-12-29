@@ -304,7 +304,9 @@ test("a worktree chat authors and runs a proof with workspace instructions befor
     await Bun.write(join(sample, "consumer.ts"), `
       import type { AutomationContext } from "./automation.d.ts";
       export async function report(ctx: AutomationContext, id: string) {
-        const chats = await ctx.clanky.call("clanky_list_chats", { limit: 1 });
+        const chats = await ctx.clanky.call("clanky_list_chats", {
+          workspace: null, status: null, name: null, parentChat: null, cursor: null, limit: 1,
+        });
         if (!("items" in chats)) throw new Error(chats.completion);
         const title = chats.items[0]?.name ?? "Exhibition";
         const receipt = await ctx.clanky.sendNotification({ title, shortDescription: title, markdownContent: title });
@@ -318,6 +320,8 @@ test("a worktree chat authors and runs a proof with workspace instructions befor
         if ("dataAvailable" in run.data) throw new Error(run.data.message);
         // @ts-expect-error An admission does not contain final step outputs.
         run.data.output;
+        // @ts-expect-error Clanky tools require all parameters explicitly (no optional fields).
+        await ctx.clanky.call("clanky_list_chats", { limit: 1 });
         // @ts-expect-error A notification requires markdown content.
         await ctx.clanky.call("clanky_send_notification", { title, shortDescription: title });
         // @ts-expect-error This operation requires a workspace path parameter.
@@ -381,7 +385,7 @@ test("a worktree chat authors and runs a proof with workspace instructions befor
       name: "clanky_execute_operation",
       input: {
         operationId: "GET /api/automation-runs/:id/trace", parameters: [{ name: "id", value: trace.runId }],
-        query: [], bodyJson: null, confirmationDescription: null,
+        query: [], bodyJson: null, bodyFile: null, headersFile: null, responseFile: null, confirmationDescription: null,
       },
     }];
     const question = `Control request: ${JSON.stringify(calls)}`;

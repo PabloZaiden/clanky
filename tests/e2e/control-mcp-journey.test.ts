@@ -8,6 +8,37 @@ import { bootstrapOwner, CookieJar, requestWithCookies } from "./support/passkey
 import { pollUntil } from "./support/polling";
 import { LIFECYCLE_TIMEOUT_MS, OPERATION_TIMEOUT_MS, operationSignal } from "./support/timeouts";
 
+function assertExplicitToolSchema(toolName: string, node: unknown, path = "$"): void {
+  if (!node || typeof node !== "object") return;
+  const schema = node as Record<string, unknown>;
+  expect(schema, `${toolName} ${path} must not contain $schema`).not.toHaveProperty("$schema");
+  expect(schema, `${toolName} ${path} must not contain default`).not.toHaveProperty("default");
+  if (schema["type"] === "object" || schema["properties"] !== undefined) {
+    const props = (schema["properties"] ?? {}) as Record<string, unknown>;
+    const propKeys = Object.keys(props).sort();
+    const required = Array.isArray(schema["required"]) ? [...(schema["required"] as string[])].sort() : [];
+    expect(required, `${toolName} ${path} must require every property explicitly`).toEqual(propKeys);
+    expect(schema["additionalProperties"], `${toolName} ${path} must forbid unknown properties`).toBe(false);
+    for (const [key, propSchema] of Object.entries(props)) {
+      const description = propSchema && typeof propSchema === "object"
+        ? (propSchema as Record<string, unknown>)["description"]
+        : undefined;
+      expect(
+        typeof description === "string" && description.trim().length > 0,
+        `${toolName} ${path}.${key} must have a non-empty description`,
+      ).toBe(true);
+      assertExplicitToolSchema(toolName, propSchema, `${path}.${key}`);
+    }
+  }
+  if (schema["items"]) assertExplicitToolSchema(toolName, schema["items"], `${path}[]`);
+  for (const branchKey of ["anyOf", "oneOf", "allOf"] as const) {
+    const branches = schema[branchKey];
+    if (Array.isArray(branches)) {
+      branches.forEach((branch, index) => assertExplicitToolSchema(toolName, branch, `${path}.${branchKey}[${index}]`));
+    }
+  }
+}
+
 test("an MCP client reads its project and a user approves a requested change", async () => {
   const application = await E2EApplication.create();
   const client = new Client({ name: "Sanity integration", version: "1.0.0" });
@@ -93,11 +124,27 @@ test("an MCP client reads its project and a user approves a requested change", a
     expect(toolNames).toContain("clanky_exec_workspace");
     expect(toolNames).toContain("clanky_read_tool_result");
     expect(toolNames).not.toContain("clanky_exec_server");
-    const page = await call<{ items: Array<{ id: string }> }>("clanky_list_chats", {});
+    const omittedArgsResult = await client.callTool(
+      { name: "clanky_list_chats", arguments: {} },
+      undefined,
+      { timeout: OPERATION_TIMEOUT_MS },
+    );
+    expect(omittedArgsResult.isError).toBe(true);
+    const omittedArgsText = (omittedArgsResult.content as Array<{ type: string; text?: string }>)
+      .find((entry) => entry.type === "text")?.text ?? "";
+    expect(omittedArgsText).toContain("workspace");
+    const page = await call<{ items: Array<{ id: string }> }>("clanky_list_chats", {
+      workspace: null,
+      status: null,
+      name: null,
+      parentChat: null,
+      cursor: null,
+      limit: null,
+    });
     expect(page.items.map((entry) => entry.id)).toContain(chat.config.id);
     const mcpWorkspaces = await call<{ items: Array<{ id: string; name?: string; description?: string; archived?: boolean }> }>(
       "clanky_list_workspaces",
-      {},
+      { cursor: null, limit: null },
     );
     expect(mcpWorkspaces.items.find((entry) => entry.id === workspace.id)).toMatchObject({
       id: workspace.id,
@@ -114,6 +161,11 @@ test("an MCP client reads its project and a user approves a requested change", a
         requestInit: { headers: { authorization: `Bearer ${generalCredential.token}` } },
         fetch: (input, options) => fetch(input, { ...options, signal: operationSignal(options?.signal) }),
       }), { timeout: OPERATION_TIMEOUT_MS });
+      const generalListedTools = await generalClient.listTools(undefined, { timeout: OPERATION_TIMEOUT_MS });
+      expect(generalListedTools.tools.length).toBeGreaterThanOrEqual(20);
+      for (const tool of generalListedTools.tools) {
+        assertExplicitToolSchema(tool.name, tool.inputSchema);
+      }
       const createdResult = await generalClient.callTool({
         name: "clanky_create_workspace",
         arguments: {
@@ -123,6 +175,9 @@ test("an MCP client reads its project and a user approves a requested change", a
           directory: application.runDirectory,
           workspaceType: "directory",
           agent: { adapter: "copilot", provider: "copilot" },
+          allowWorktrees: null,
+          allowClankyContext: null,
+          confirmationDescription: null,
         },
       }, undefined, { timeout: OPERATION_TIMEOUT_MS });
       expect(createdResult.isError).not.toBe(true);
@@ -140,7 +195,7 @@ test("an MCP client reads its project and a user approves a requested change", a
       await human(`/api/workspaces/${encodeURIComponent(createdWorkspace.data.id)}`, "PUT", { archived: true });
       const allMcpWorkspacesResult = await generalClient.callTool({
         name: "clanky_list_workspaces",
-        arguments: {},
+        arguments: { cursor: null, limit: null },
       }, undefined, { timeout: OPERATION_TIMEOUT_MS });
       expect(allMcpWorkspacesResult.isError).not.toBe(true);
       const allMcpWorkspacesText = (allMcpWorkspacesResult.content as Array<{ type: string; text?: string }>)
@@ -166,6 +221,9 @@ test("an MCP client reads its project and a user approves a requested change", a
       workspace: workspace.id,
       command: "echo",
       args: ["workspace-exec-ok"],
+      cwd: null,
+      timeoutMs: null,
+      confirmationDescription: null,
     });
     expect(workspaceExec).toMatchObject({
       ok: true,
@@ -188,11 +246,17 @@ test("an MCP client reads its project and a user approves a requested change", a
         workspace: workspace.id,
         command: process.execPath,
         args: ["-e", rendezvousScript(barrierA, barrierB, "parallel-a")],
+        cwd: null,
+        timeoutMs: null,
+        confirmationDescription: null,
       }),
       call<{ ok: boolean; data: { success: boolean; stdout: string; exitCode: number } }>("clanky_exec_workspace", {
         workspace: workspace.id,
         command: process.execPath,
         args: ["-e", rendezvousScript(barrierB, barrierA, "parallel-b")],
+        cwd: null,
+        timeoutMs: null,
+        confirmationDescription: null,
       }),
     ]);
     expect(parallelA).toMatchObject({ ok: true, data: { success: true, stdout: "parallel-a\n", exitCode: 0 } });
@@ -248,6 +312,9 @@ test("an MCP client reads its project and a user approves a requested change", a
       workspace: workspace.id,
       command: process.execPath,
       args: ["-e", `process.stdout.write("a".repeat(261700) + "🚀x".repeat(400) + ${JSON.stringify(utf8Line)}.repeat(300));`],
+      cwd: null,
+      timeoutMs: null,
+      confirmationDescription: null,
     });
     expect(spilled).toMatchObject({
       ok: true,
@@ -270,6 +337,8 @@ test("an MCP client reads its project and a user approves a requested change", a
         artifactId: spilled.artifactId,
         byteOffset,
         maxBytes: 60_000,
+        lineStart: null,
+        maxLines: null,
       });
       expect(part.ok).toBe(true);
       expect(part.content).not.toContain("\uFFFD");
@@ -297,9 +366,21 @@ test("an MCP client reads its project and a user approves a requested change", a
       const text = (result.content as Array<{ type: string; text?: string }>).find((entry) => entry.type === "text")?.text;
       return JSON.parse(text ?? "{}") as { ok: boolean; code: string };
     };
-    expect(await callError({ artifactId: spilled.artifactId, byteOffset: rocketByteOffset + 1, maxBytes: 16 }))
+    expect(await callError({
+      artifactId: spilled.artifactId,
+      byteOffset: rocketByteOffset + 1,
+      maxBytes: 16,
+      lineStart: null,
+      maxLines: null,
+    }))
       .toMatchObject({ ok: false, code: "invalid_arguments" });
-    expect(await callError({ artifactId: spilled.artifactId, byteOffset: rocketByteOffset, maxBytes: 1 }))
+    expect(await callError({
+      artifactId: spilled.artifactId,
+      byteOffset: rocketByteOffset,
+      maxBytes: 1,
+      lineStart: null,
+      maxLines: null,
+    }))
       .toMatchObject({ ok: false, code: "invalid_arguments" });
 
     // Long single-line JSON accumulates across 64 KiB read buffers, aligns UTF-8, and directs continuation to nextByteOffset.
@@ -315,6 +396,7 @@ test("an MCP client reads its project and a user approves a requested change", a
       content: string;
     }>("clanky_read_tool_result", {
       artifactId: spilled.artifactId,
+      byteOffset: null,
       lineStart: 1,
       maxLines: 5,
       maxBytes: 120_000,
@@ -332,17 +414,25 @@ test("an MCP client reads its project and a user approves a requested change", a
       artifactId: spilled.artifactId,
       byteOffset: linePart.nextByteOffset,
       maxBytes: 180_000,
+      lineStart: null,
+      maxLines: null,
     });
     expect(reconstructed.startsWith(linePart.content + lineTail.content)).toBe(true);
 
-    expect(await callError({ artifactId: "non-existent-artifact-id" }))
+    expect(await callError({
+      artifactId: "non-existent-artifact-id",
+      byteOffset: null,
+      maxBytes: null,
+      lineStart: null,
+      maxLines: null,
+    }))
       .toMatchObject({ ok: false, code: "control_artifact_unavailable" });
     expect(await human<{ requireApproval: boolean }>("/api/control/approval-policy")).toEqual({ requireApproval: false });
     expect(await human<{ requireApproval: boolean }>("/api/control/approval-policy", "PUT", { requireApproval: true }))
       .toEqual({ requireApproval: true });
     const confirmationDescription = "Move the finished project discussion to Trash.";
     const pending = await call<{ code: string; completion: string; requestId: string }>("clanky_update_chat_lifecycle", {
-      target: chat.config.id, action: "move_to_trash", confirmationDescription,
+      target: chat.config.id, workspace: null, action: "move_to_trash", confirmationDescription,
     });
     expect(pending).toMatchObject({ code: "confirmation_required", completion: "not_executed" });
     const review = await human<{ id: string; status: string; description: string }>(`/api/control/requests/${pending.requestId}`);
@@ -405,7 +495,10 @@ test("a general-access workspace chat discovers dedicated secret endpoints, pass
     }, 201)).data;
 
     const inlineToken = "ghp_inline_allowed_secret_789";
+    const secretKeyProbe = "ghp_unrecognized_secret_key_999";
     const requests = [
+      { name: "clanky_list_chats", input: {} },
+      { name: "clanky_list_workspaces", input: { cursor: null, limit: null, [secretKeyProbe]: true } },
       { name: "clanky_list_operations", input: {} },
       { name: "clanky_describe_operation", input: { operationId: "POST /api/workspaces/:id/mcp-servers", section: null, cursor: null } },
       {
@@ -415,6 +508,9 @@ test("a general-access workspace chat discovers dedicated secret endpoints, pass
           parameters: [],
           query: [],
           bodyJson: JSON.stringify({ requireApproval: false }),
+          bodyFile: null,
+          headersFile: null,
+          responseFile: null,
           confirmationDescription: null,
         },
       },
@@ -425,6 +521,9 @@ test("a general-access workspace chat discovers dedicated secret endpoints, pass
           parameters: [],
           query: [],
           bodyJson: null,
+          bodyFile: null,
+          headersFile: null,
+          responseFile: null,
           confirmationDescription: null,
         },
       },
@@ -435,6 +534,9 @@ test("a general-access workspace chat discovers dedicated secret endpoints, pass
           parameters: [],
           query: [],
           bodyJson: null,
+          bodyFile: null,
+          headersFile: null,
+          responseFile: null,
           confirmationDescription: null,
         },
       },
@@ -450,6 +552,9 @@ test("a general-access workspace chat discovers dedicated secret endpoints, pass
             stdio: { command: "npx", args: ["-y", "@microsoft/workiq", "mcp"] },
             credentials: { env: { GITHUB_TOKEN: inlineToken } },
           }),
+          bodyFile: null,
+          headersFile: null,
+          responseFile: null,
           confirmationDescription: 'Add the local stdio MCP server "WorkIQ" with credentials to workspace "General control project".',
         },
       },
@@ -491,8 +596,13 @@ test("a general-access workspace chat discovers dedicated secret endpoints, pass
       });
     }
 
-    const [index, describedMcp, excluded, generalVoice, readVoiceKey, pendingCreate] =
+    const [missingArgs, unrecognizedKey, index, describedMcp, excluded, generalVoice, readVoiceKey, pendingCreate] =
       await runControlTurn(requests, "Configure workspace MCP and read secrets.");
+    expect(missingArgs).toMatchObject({ ok: false, code: "invalid_arguments" });
+    expect(String(missingArgs?.["message"] ?? "")).toContain("workspace");
+    expect(unrecognizedKey).toMatchObject({ ok: false, code: "invalid_arguments" });
+    expect(String(unrecognizedKey?.["message"] ?? "")).toContain("unrecognized parameter");
+    expect(String(unrecognizedKey?.["message"] ?? "")).not.toContain(secretKeyProbe);
     const operations = index!["operations"] as Array<[string, string, string]>;
     const opById = new Map(operations.map(([id, policy]) => [id, policy]));
     expect(opById.get("POST /api/workspaces/:id/mcp-servers")).toBe("confirm");
@@ -554,6 +664,9 @@ test("a general-access workspace chat discovers dedicated secret endpoints, pass
           ],
           query: [],
           bodyJson: null,
+          bodyFile: null,
+          headersFile: null,
+          responseFile: null,
           confirmationDescription: null,
         },
       },
@@ -563,6 +676,8 @@ test("a general-access workspace chat discovers dedicated secret endpoints, pass
           host: "local",
           command: "echo",
           args: ["server-exec-ok"],
+          cwd: null,
+          timeoutMs: null,
           confirmationDescription: "Run echo on the local execution host.",
         },
       },

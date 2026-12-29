@@ -43,33 +43,43 @@ export function hasScopedAgentControl(
 
 export const ControlNavigationActionSchema = z.discriminatedUnion("type", [
   z.object({
-    type: z.literal("open_workspace"),
-    workspaceId: z.string().min(1).max(500),
-  }).strict(),
+    type: z.literal("open_workspace").describe("Open a workspace by its canonical workspaceId."),
+    workspaceId: z.string().min(1).max(500).describe("Canonical workspace ID to open."),
+  }).strict().describe("Open a workspace by ID."),
   z.object({
-    type: z.literal("open_workspace_file"),
-    workspaceId: z.string().min(1).max(500),
-    filePath: z.string().min(1).max(16_384),
-  }).strict(),
+    type: z.literal("open_workspace_file").describe("Open a file inside a workspace."),
+    workspaceId: z.string().min(1).max(500).describe("Canonical workspace ID containing the file."),
+    filePath: z.string().min(1).max(16_384).describe("Workspace-relative path of the file to open."),
+  }).strict().describe("Open a workspace file in the editor."),
   z.object({
-    type: z.literal("open_chat"),
-    chatId: z.string().min(1).max(500),
-  }).strict(),
-  z.object({ type: z.literal("open_automation"), automationId: z.string().min(1).max(500) }).strict(),
-  z.object({ type: z.literal("open_terminal"), terminalSessionId: z.string().min(1).max(500) }).strict(),
+    type: z.literal("open_chat").describe("Open a chat by its canonical chatId."),
+    chatId: z.string().min(1).max(500).describe("Canonical chat ID to open."),
+  }).strict().describe("Open a chat by ID."),
   z.object({
-    type: z.literal("open_execution_host"),
-    kind: z.enum(["local", "mesh"]),
-    id: z.string().min(1).max(500),
-  }).strict(),
-  z.object({ type: z.literal("open_home") }).strict(),
-  z.object({ type: z.literal("open_settings") }).strict(),
+    type: z.literal("open_automation").describe("Open an automation by its canonical automationId."),
+    automationId: z.string().min(1).max(500).describe("Canonical automation ID to open."),
+  }).strict().describe("Open an automation by ID."),
   z.object({
-    type: z.literal("sidebar"),
-    command: z.enum(["open", "search", "show_section"]),
+    type: z.literal("open_terminal").describe("Open a terminal session by its canonical terminalSessionId."),
+    terminalSessionId: z.string().min(1).max(500).describe("Canonical terminal session ID to open."),
+  }).strict().describe("Open a terminal session by ID."),
+  z.object({
+    type: z.literal("open_execution_host").describe("Open an execution host by kind and canonical id."),
+    kind: z.enum(["local", "mesh"]).describe("Execution host kind: 'local' or 'mesh'."),
+    id: z.string().min(1).max(500).describe("Canonical execution host ID."),
+  }).strict().describe("Open an execution host by kind and ID."),
+  z.object({
+    type: z.literal("open_home").describe("Navigate to the Home view."),
+  }).strict().describe("Navigate to Home."),
+  z.object({
+    type: z.literal("open_settings").describe("Navigate to the Settings view."),
+  }).strict().describe("Navigate to Settings."),
+  z.object({
+    type: z.literal("sidebar").describe("Control the sidebar."),
+    command: z.enum(["open", "search", "show_section"]).describe("Sidebar command: 'open', 'search', or 'show_section'."),
     sectionId: z.enum(["workspaces", "archived-workspaces", "execution-hosts", "automations", "terminals", "stats", "trash"])
-      .nullable().describe("Use null for Active work or when opening or searching the sidebar."),
-  }).strict(),
+      .nullable().describe("Sidebar section to show when command is 'show_section'. Pass null for Active work or when command is 'open' or 'search'."),
+  }).strict().describe("Open, search, or switch a section in the sidebar."),
 ]);
 
 export const ControlUiActionSchema = z.union([ControlNavigationActionSchema, ControlClientActionSchema]);

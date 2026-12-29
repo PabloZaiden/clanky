@@ -22,7 +22,7 @@ test("a user keeps a published visual after its source is removed and the server
     await application.json(`/api/chats/${chatId}/messages`, {
       method: "POST", body: JSON.stringify({
         message: `Show the project comparison.\nControl request: ${JSON.stringify([{
-          name: "clanky_html_render", input: { path: htmlPath, title: "Project comparison", height: 240 },
+          name: "clanky_html_render", input: { html: null, path: htmlPath, title: "Project comparison", height: 240 },
         }])}`,
       }),
     });

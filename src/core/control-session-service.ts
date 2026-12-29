@@ -11,7 +11,7 @@ import type { ControlGrant, ControlOperationAuthority } from "./control-authorit
 import type { ClankyOperationService, PreparedOperation } from "./clanky-operation-service";
 import { controlRequestPrivate } from "./control-request-privacy";
 import { preferencesManager } from "./preferences-manager";
-import { controlToolDefinitions, controlToolSchemas, isControlToolName } from "./control-tool-contracts";
+import { controlToolDefinitions, controlToolSchemas, formatToolValidationError, isControlToolName } from "./control-tool-contracts";
 import { controlUiToolDefinitions, isControlUiToolName } from "./control-ui-tools";
 import { executeControlTool } from "./control-tools";
 import { callAutomationTool, recordHomeDispatchMutation } from "./automation-agent-tools";
@@ -194,7 +194,7 @@ export class ControlSessionService {
             return {
               ok: false,
               code: "invalid_arguments",
-              message: "Use the exact documented contract.",
+              message: formatToolValidationError(error, controlToolSchemas.clanky_read_tool_result),
               completion: "not_executed",
             };
           }

@@ -7,9 +7,9 @@ import { CONTROL_READ_BYTES, type ClankyOperationService } from "./clanky-operat
 import type { ControlActions } from "./control-actions";
 import { ControlToolContext, type ControlToolOrigin } from "./control-tool-context";
 import { executeDirectControlTool, isDirectToolName } from "./control-direct-tools";
-import { controlToolSchemas } from "./control-tool-contracts";
+import { controlToolSchemas, formatToolValidationError, isControlToolName } from "./control-tool-contracts";
 import { isDomainError } from "../domain/domain-error";
-import { isControlUiToolName, executeControlUiTool } from "./control-ui-tools";
+import { controlUiToolSchemas, isControlUiToolName, executeControlUiTool } from "./control-ui-tools";
 import { agentNotificationService } from "./agent-notification-service";
 import { executeHtmlTool } from "./html-render-service";
 
@@ -59,8 +59,19 @@ export async function executeControlTool(options: {
         });
       }
       case "clanky_execute_operation": {
-        const { confirmationDescription, ...operation } = controlToolSchemas.clanky_execute_operation.parse(input);
-        return await actions.execute(operation, { requestId, confirmationDescription, maxBytes });
+        const {
+          confirmationDescription,
+          bodyFile,
+          headersFile,
+          responseFile,
+          ...operation
+        } = controlToolSchemas.clanky_execute_operation.parse(input);
+        return await actions.execute({
+          ...operation,
+          ...(bodyFile !== null ? { bodyFile } : {}),
+          ...(headersFile !== null ? { headersFile } : {}),
+          ...(responseFile !== null ? { responseFile } : {}),
+        }, { requestId, confirmationDescription, maxBytes });
       }
       default:
         log.warn("Unavailable control tool", { tool: name });
@@ -69,7 +80,17 @@ export async function executeControlTool(options: {
   } catch (error) {
     if (error instanceof z.ZodError || error instanceof SyntaxError) {
       log.warn("Invalid control tool input", { tool: options.name });
-      return { ok: false, code: "invalid_arguments", message: "Use the exact documented contract.", completion: "not_executed" };
+      const toolSchema = isControlUiToolName(options.name)
+        ? controlUiToolSchemas[options.name]
+        : isControlToolName(options.name)
+          ? controlToolSchemas[options.name]
+          : undefined;
+      return {
+        ok: false,
+        code: "invalid_arguments",
+        message: formatToolValidationError(error, toolSchema),
+        completion: "not_executed",
+      };
     }
     if (isDomainError(error)) {
       log.warn("Control tool rejected", { tool: options.name, code: error.code });
