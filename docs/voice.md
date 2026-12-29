@@ -70,20 +70,28 @@ Quick Chat in the sidebar.
   Home, a workspace, a server or Settings, or on a read-only chat), Live
   requires **Quick Chat** (a writable, non-archived workspace on this
   controller and a model) to be configured in
-  **Settings → Chats → Quick Chat**. Clanky creates and reuses one persistent
-  workspace chat flagged as `Live Voice` in that Quick Chat workspace (syncing
-  its model when Quick Chat's model changes), so your voice conversation
-  continues seamlessly across sessions.
-  - The persistent `Live Voice` chat stays hidden from **Active Work**,
-    **Activity** on Home, and `clanky_recent_work` while healthy so it does not
-    clutter routine work lists, while remaining visible inside its workspace
-    with a `Live Voice` badge and still surfacing in **Needs attention**
-    (as well as `clanky_waiting_work` for pending permissions/questions, or
-    `clanky_recent_work` when failed).
-  - Enabling **Clanky context** on the Quick Chat workspace is recommended so
-    the persistent chat can use Clanky tools (including `clanky_get_ui_state`
-    to inspect the originating browser tab's current screen when available). If
-    disabled, Settings shows a one-click link to that workspace's settings.
+  **Settings → Chats → Quick Chat**. Clanky creates and reuses one isolated,
+  ephemeral context (`scope: "live_voice"`) backed by a private temporary
+  directory on the Quick Chat workspace's execution host, syncing its model
+  when Quick Chat's model changes.
+  - The ephemeral context stays alive for **60 minutes of inactivity** across
+    Live sessions so you can hang up and resume seamlessly, and stays completely
+    hidden from **Active Work**, workspace chat lists, Home **Activity**, and
+    **Trash**.
+  - It receives Clanky application-control tools (including UI inspection,
+    delegation to standalone chats in any workspace, and inline HTML visuals)
+    without workspace repository files, workspace MCP servers, or workspace
+    secrets. Work that needs repository access, MCP servers, or secrets is
+    delegated to a standalone chat.
+  - While a global Live call is open, you can toggle the **Live Voice
+    conversation panel** from the Live Voice controls to inspect the live
+    transcript, tool activity, and inline visuals. Closing Live Voice closes
+    the panel; starting a **New Live conversation** or letting the 60-minute
+    TTL expire hard-deletes the ephemeral context and its temporary directory.
+  - Use **Continue in chat** in the conversation panel to promote the active
+    global Live conversation into a new standalone chat in your Quick Chat
+    workspace seeded with the transcript, close the global Live call, and
+    discard the ephemeral context.
 
 In both scopes, recent chat text seeds the initial voice context, messages sent
 to the chat are saved cleanly in the transcript while the harness receives

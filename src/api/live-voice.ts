@@ -6,9 +6,10 @@ import { defineRoutes } from "@/platform/server";
 import { createLogger } from "@pablozaiden/webapp/server";
 import {
   LiveVoiceSessionRequestSchema, LiveVoiceHeartbeatSchema, LiveVoiceCloseSchema,
-  LiveVoiceCameraStateSchema, LiveVoiceMediaStateSchema, LiveVoiceSnapshotSchema,
+  LiveVoicePromoteSchema, LiveVoiceCameraStateSchema, LiveVoiceMediaStateSchema, LiveVoiceSnapshotSchema,
 } from "@/contracts/schemas/voice";
 import { liveVoiceManager } from "../core/live-voice-manager";
+import { toLightweightChat } from "./chats/helpers";
 import { isDomainError } from "../domain/domain-error";
 import { domainErrorResponse } from "./helpers";
 import { parseAndValidate } from "./validation";
@@ -59,7 +60,7 @@ export const liveVoiceRoutes = defineRoutes({
   },
   "/api/voice/live/:callId/conversation": {
     auth: "user", sameOrigin: "mutations",
-    description: "Start a fresh persistent Live Voice chat conversation and renegotiate audio without replacing the microphone.",
+    description: "Start a fresh ephemeral Global Live Voice conversation and renegotiate audio without replacing the microphone.",
     requestSchema: LiveVoiceSessionRequestSchema,
     operations: { POST: { automation: excludeFromAllAutomation("infrastructure", "Private SDP and originating-client conversation change.") } },
     async POST(req, ctx) {
@@ -69,6 +70,24 @@ export const liveVoiceRoutes = defineRoutes({
         return Response.json(await liveVoiceManager.startNewConversation(ctx.params["callId"]!, {
           ...validation.data, signal: req.signal,
         }), { status: 201, headers: NO_STORE });
+      } catch (error) { return liveErrorResponse(error); }
+    },
+  },
+  "/api/voice/live/:callId/promote": {
+    auth: "user", sameOrigin: "mutations",
+    description: "Promote the active ephemeral Global Live Voice conversation into a new standalone Quick Chat and close the Live call.",
+    requestSchema: LiveVoicePromoteSchema,
+    operations: { POST: { automation: excludeFromAllAutomation("infrastructure", "Originating-client voice handoff.") } },
+    async POST(req, ctx) {
+      const validation = await parseAndValidate(LiveVoicePromoteSchema, req);
+      if (!validation.success) return validation.response;
+      try {
+        const promoted = await liveVoiceManager.promoteToQuickChat(ctx.params["callId"]!, validation.data.clientId);
+        return Response.json({
+          chatId: promoted.config.id,
+          workspaceId: promoted.config.workspaceId,
+          chat: await toLightweightChat(promoted),
+        }, { status: 201, headers: NO_STORE });
       } catch (error) { return liveErrorResponse(error); }
     },
   },

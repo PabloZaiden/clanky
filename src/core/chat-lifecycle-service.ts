@@ -170,12 +170,18 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     if (normalized === childChatId) {
       throw new DomainError("parent_chat_invalid", "A chat cannot be its own parent.");
     }
-    if (requestedScope === "automation") {
-      throw new DomainError("parent_chat_invalid", "Automation chats cannot be linked to a parent chat.");
+    if (requestedScope === "automation" || requestedScope === "home_dispatch" || requestedScope === "live_voice") {
+      throw new DomainError("parent_chat_invalid", "Automation and ephemeral chats cannot be linked to a parent chat.");
     }
     const parent = await this.state.getChatSummary(normalized);
     if (!parent) {
       throw new DomainError("parent_chat_not_found", "Parent chat not found.");
+    }
+    if (parent.config.scope === "home_dispatch" || parent.config.scope === "live_voice") {
+      throw new DomainError(
+        "parent_chat_invalid",
+        "Ephemeral chats cannot own subagent chats. Create a standalone chat instead (parentChat: null).",
+      );
     }
     return parent;
   }
@@ -209,7 +215,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     const scope: ChatConfig["scope"] = parentChat ? "subagent" : (options.scope ?? DEFAULT_CHAT_CONFIG.scope);
     const multiGit = workspace.workspaceType === "multi-git";
     const groupExecution = multiGit && !options.sharedGroup
-      && !((scope === "automation" || scope === "home_dispatch") && options.useWorktree === false && options.prepareWorktreeOnCreate === false);
+      && !((scope === "automation" || scope === "home_dispatch" || scope === "live_voice") && options.useWorktree === false && options.prepareWorktreeOnCreate === false);
     if (multiGit && (options.baseBranch !== undefined || options.useSelectedBranchForWorktree || options.useChatNameAsBranch)) {
       throw new DomainError("repository_group_unavailable", "Choose a base per repository. Top-level branch options apply only to single-repository workspaces.");
     }
@@ -333,7 +339,6 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         ...(useWorktree && options.useChatNameAsBranch ? { useChatNameAsBranch: true } : {}),
         skipBaseBranchSync: options.syncBaseBranch === false,
         baseBranch: isGitBackedWorkspace(workspace) ? options.baseBranch : undefined,
-        ...(options.liveVoiceGlobal === true ? { liveVoiceGlobal: true } : {}),
       },
       state,
     };

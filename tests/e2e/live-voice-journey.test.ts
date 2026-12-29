@@ -38,7 +38,8 @@ interface Chat {
     id: string;
     name: string;
     workspaceId?: string;
-    liveVoiceGlobal?: boolean;
+    directory?: string;
+    scope?: string;
     model: { providerID: string; modelID: string; variant?: string };
   };
   state: {
@@ -248,7 +249,7 @@ function subscribeSnapshots(application: E2EApplication, clientId: string, callI
   };
 }
 
-test("Live Voice runs chat-bound and Quick Chat-backed persistent global sessions with reset and visibility filtering", async () => {
+test("Live Voice runs chat-bound and Quick Chat-backed ephemeral global sessions with reset and promotion", async () => {
   await using fakeLive = await startFakeLiveVoiceServer();
   const application = await E2EApplication.create();
   await using _cleanup = { [Symbol.asyncDispose]: () => application.cleanup() };
@@ -522,7 +523,7 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
     expect(chatAfterClose.state.harness?.questions?.some((question) =>
       question.status === "pending" && question.secretIdentifier === "voice-cli-token")).toBe(true);
 
-    // Configure Quick Chat so global Live Voice can create and reuse its persistent workspace chat.
+    // Configure Quick Chat so global Live Voice can create and reuse its ephemeral context.
     await application.json("/api/preferences/quick-chat", {
       method: "PUT",
       body: JSON.stringify({
@@ -532,32 +533,29 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
       }),
     });
 
-    // Global Live Voice works even without models.text (using client delegation) and creates a persistent chat.
+    // Global Live Voice works even without models.text (using client delegation) and creates an isolated ephemeral context.
     const globalClientSession = await startLiveSession(application, clientId, 4, { view: "home" });
     expect(globalClientSession.call.mode).toBe("global");
     expect(typeof globalClientSession.call.chatId).toBe("string");
     expect(globalClientSession.call.paused).toBe(false);
-    const persistentChatId = globalClientSession.call.chatId!;
+    const ephemeralChatId = globalClientSession.call.chatId!;
 
-    const persistentChat = (await application.json<Chat>(`/api/chats/${persistentChatId}`)).data;
-    expect(persistentChat.config.liveVoiceGlobal).toBe(true);
-    expect(persistentChat.config.workspaceId).toBe(workspace.id);
-    expect(persistentChat.config.name).toBe("Voice project - 2");
+    const ephemeralChat = (await application.json<Chat>(`/api/chats/${ephemeralChatId}`)).data;
+    expect(ephemeralChat.config.scope).toBe("live_voice");
+    expect(ephemeralChat.config.workspaceId).toBe(workspace.id);
+    expect(ephemeralChat.config.directory).toContain("clanky-live-voice-");
+    expect(ephemeralChat.config.directory).not.toBe(chatAfterClose.config.directory);
 
-    // Persistent Live Voice chat is visible in normal chat listings, but excluded when excludeLiveVoiceGlobal=true.
+    // Ephemeral Live Voice context is hidden from standalone chat listings, while remaining readable via snapshot.
     const allCompactChats = (await application.json<{ items: Array<{ id: string }> }>("/api/chats?view=compact")).data;
-    expect(allCompactChats.items.some((entry) => entry.id === persistentChatId)).toBe(true);
-    const recentWorkChats = (await application.json<{ items: Array<{ id: string }> }>(
-      "/api/chats?view=compact&excludeLiveVoiceGlobal=true",
-    )).data;
-    expect(recentWorkChats.items.some((entry) => entry.id === persistentChatId)).toBe(false);
-    expect(recentWorkChats.items.some((entry) => entry.id === chatId)).toBe(true);
+    expect(allCompactChats.items.some((entry) => entry.id === ephemeralChatId)).toBe(false);
+    expect(allCompactChats.items.some((entry) => entry.id === chatId)).toBe(true);
 
     const createdGlobalClientCall = fakeLive.calls.at(-1)!;
     expect(createdGlobalClientCall.session.delegation.type).toBe("client");
     await fakeLive.waitForSideband(createdGlobalClientCall.callId);
 
-    // Send a spoken turn in global Live Voice and confirm it persists in the backing workspace chat.
+    // Send a spoken turn in global Live Voice and confirm it persists in the ephemeral transcript.
     fakeLive.sendToSideband(createdGlobalClientCall.callId, {
       type: "session.input_transcript.delta",
       event_id: "evt-global-in-1",
@@ -571,24 +569,18 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
       offset_ms: 1400,
     });
     await pollUntil(
-      async () => (await application.json<Snapshot>(`/api/chats/${persistentChatId}/snapshot?full=1`)).data,
+      async () => (await application.json<Snapshot>(`/api/chats/${ephemeralChatId}/snapshot?full=1`)).data,
       (snapshot) => snapshot.transcript.messages.some((message) =>
         message.role === "user" && message.content.includes("lantern"))
         && snapshot.transcript.messages.some((message) => message.role === "assistant"),
-      { description: "persistent global Live Voice turn persisted", timeoutMs: LIFECYCLE_TIMEOUT_MS },
+      { description: "ephemeral global Live Voice turn persisted", timeoutMs: LIFECYCLE_TIMEOUT_MS },
     );
-    const namedPersistentChat = await pollUntil(
-      async () => (await application.json<Chat>(`/api/chats/${persistentChatId}`)).data,
-      (chat) => chat.config.name !== persistentChat.config.name && chat.config.name.length > 0,
-      { description: "persistent global Live Voice chat auto-named", timeoutMs: LIFECYCLE_TIMEOUT_MS },
-    );
-    expect(namedPersistentChat.config.name).not.toBe("Voice project - 2");
     await application.json(`/api/voice/live/${globalClientSession.call.id}/close`, {
       method: "POST",
       body: JSON.stringify({ clientId }),
     });
 
-    // Configuring models.text switches global Live Voice to redactor delegation while reusing the same persistent chat.
+    // Configuring models.text switches global Live Voice to redactor delegation while reusing the same ephemeral context.
     await application.json("/api/voice/settings", {
       method: "PUT",
       body: JSON.stringify({
@@ -607,7 +599,7 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
         },
       }),
     });
-    // Reopening from Home should select the same chat and sync the new Quick Chat model.
+    // Reopening from Home within TTL should reuse the same ephemeral chat and sync the new Quick Chat model.
     await application.json("/api/preferences/quick-chat", {
       method: "PUT",
       body: JSON.stringify({
@@ -619,10 +611,10 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
 
     const globalSession = await startLiveSession(application, clientId, 5, { view: "home" });
     expect(globalSession.call.mode).toBe("global");
-    expect(globalSession.call.chatId).toBe(persistentChatId);
+    expect(globalSession.call.chatId).toBe(ephemeralChatId);
     expect(globalSession.call.paused).toBe(false);
-    const syncedPersistentChat = (await application.json<Chat>(`/api/chats/${persistentChatId}`)).data;
-    expect(syncedPersistentChat.config.model.variant).toBe("high");
+    const syncedEphemeralChat = (await application.json<Chat>(`/api/chats/${ephemeralChatId}`)).data;
+    expect(syncedEphemeralChat.config.model.variant).toBe("high");
 
     const createdGlobalCall = fakeLive.calls.at(-1)!;
     const globalDelegation = createdGlobalCall.session.delegation;
@@ -650,7 +642,17 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
       );
     }
 
-    // Resetting the Live conversation moves the old persistent chat to Trash and binds a brand-new persistent chat.
+    // Restore valid Quick Chat variant before resetting so the fresh ephemeral chat and promoted Quick Chat can execute turns.
+    await application.json("/api/preferences/quick-chat", {
+      method: "PUT",
+      body: JSON.stringify({
+        workspaceId: workspace.id,
+        model: { providerID: connected.providerID, modelID: connected.modelID, variant: "" },
+        useWorktree: false,
+      }),
+    });
+
+    // Resetting the Live conversation hard-deletes the old ephemeral context (not Trash) and binds a fresh one.
     const resetSession = (await application.json<LiveSessionResponse>(`/api/voice/live/${globalSession.call.id}/conversation`, {
       method: "POST",
       body: JSON.stringify({
@@ -661,16 +663,59 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
     }, 201)).data;
     expect(resetSession.call.mode).toBe("global");
     expect(typeof resetSession.call.chatId).toBe("string");
-    expect(resetSession.call.chatId).not.toBe(persistentChatId);
+    expect(resetSession.call.chatId).not.toBe(ephemeralChatId);
 
-    const newPersistentChat = (await application.json<Chat>(`/api/chats/${resetSession.call.chatId!}`)).data;
-    expect(newPersistentChat.config.liveVoiceGlobal).toBe(true);
-    expect(newPersistentChat.config.workspaceId).toBe(workspace.id);
+    const newEphemeralChatId = resetSession.call.chatId!;
+    const newEphemeralChat = (await application.json<Chat>(`/api/chats/${newEphemeralChatId}`)).data;
+    expect(newEphemeralChat.config.scope).toBe("live_voice");
+    expect(newEphemeralChat.config.workspaceId).toBe(workspace.id);
     expect(fakeLive.calls.at(-1)!.session.input).toEqual([]);
 
-    await application.json(`/api/chats/${persistentChatId}`, {}, 404);
-    const trashedChats = (await application.json<{ items: Array<{ id: string }> }>("/api/trash")).data;
-    expect(trashedChats.items.some((entry) => entry.id === persistentChatId)).toBe(true);
+    await application.json(`/api/chats/${ephemeralChatId}`, {}, 404);
+    const trashedChatsAfterReset = (await application.json<{ items: Array<{ id: string }> }>("/api/trash")).data;
+    expect(trashedChatsAfterReset.items.some((entry) => entry.id === ephemeralChatId)).toBe(false);
+
+    // Send one spoken turn on the fresh ephemeral context so we can verify promotion to Quick Chat later.
+    const resetProviderCallId = fakeLive.calls.at(-1)!.callId;
+    await fakeLive.waitForSideband(resetProviderCallId);
+    fakeLive.sendToSideband(resetProviderCallId, {
+      type: "session.delegation.created",
+      delegation: { id: "del-global-promote-1", target: "responses" },
+    });
+    fakeLive.sendToSideband(resetProviderCallId, {
+      type: "response.event",
+      delegation_id: "del-global-promote-1",
+      event: { type: "response.created", response: { id: "resp-global-promote-1" } },
+    });
+    fakeLive.sendToSideband(resetProviderCallId, {
+      type: "response.event",
+      delegation_id: "del-global-promote-1",
+      event: {
+        type: "response.output_item.done",
+        item: {
+          type: "function_call",
+          call_id: "fc-global-promote-1",
+          name: "send_to_chat",
+          arguments: JSON.stringify({
+            message: "Escalate the billing fix into a Quick Chat.",
+            intention: "Escalating billing fix",
+            includeVisualSnapshot: false,
+          }),
+        },
+      },
+    });
+    fakeLive.sendToSideband(resetProviderCallId, {
+      type: "response.event",
+      delegation_id: "del-global-promote-1",
+      event: { type: "response.completed", response: { id: "resp-global-promote-1" } },
+    });
+    await pollUntil(
+      async () => (await application.json<Snapshot>(`/api/chats/${newEphemeralChatId}/snapshot?full=1`)).data,
+      (snapshot) => snapshot.transcript.messages.some((message) =>
+        message.role === "user" && message.content.includes("billing fix"))
+        && snapshot.transcript.messages.some((message) => message.role === "assistant"),
+      { description: "fresh ephemeral global Live Voice turn persisted before promotion", timeoutMs: LIFECYCLE_TIMEOUT_MS },
+    );
 
     // The same user can hold concurrent Live calls on different chats simultaneously.
     const secondClientId = crypto.randomUUID();
@@ -720,10 +765,42 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
       method: "POST",
       body: JSON.stringify({ clientId: thirdClientId }),
     });
-    await application.json(`/api/voice/live/${resetSession.call.id}/close`, {
+
+    // Promoting the active Global Live Voice conversation creates a standalone Quick Chat, closes the call, and hard-deletes the ephemeral context.
+    const promoted = (await application.json<{
+      chatId: string;
+      workspaceId: string;
+      chat: Chat;
+    }>(`/api/voice/live/${resetSession.call.id}/promote`, {
       method: "POST",
       body: JSON.stringify({ clientId }),
-    });
+    }, 201)).data;
+    expect(promoted.workspaceId).toBe(workspace.id);
+    expect(promoted.chatId).toBe(promoted.chat.config.id);
+    expect(promoted.chatId).not.toBe(newEphemeralChatId);
+    expect(promoted.chat.config.scope ?? "workspace").toBe("workspace");
+    expect(promoted.chat.config.workspaceId).toBe(workspace.id);
+
+    const compactAfterPromote = (await application.json<{ items: Array<{ id: string }> }>("/api/chats?view=compact")).data;
+    expect(compactAfterPromote.items.some((entry) => entry.id === promoted.chatId)).toBe(true);
+    expect(compactAfterPromote.items.some((entry) => entry.id === newEphemeralChatId)).toBe(false);
+
+    await pollUntil(
+      async () => (await application.json<Snapshot>(`/api/chats/${promoted.chatId}/snapshot?full=1`)).data,
+      (snapshot) => snapshot.transcript.messages.some((message) =>
+        message.role === "user" && message.content.includes("billing fix")),
+      { description: "promoted Quick Chat received Live Voice handoff", timeoutMs: LIFECYCLE_TIMEOUT_MS },
+    );
+
+    const promotedCallHeartbeat = (await application.json<{ status: string }>(`/api/voice/live/${resetSession.call.id}/heartbeat`, {
+      method: "POST",
+      body: JSON.stringify({ clientId, context: { revision: 10, route: { view: "home" } } }),
+    })).data;
+    expect(promotedCallHeartbeat.status).toBe("closed");
+
+    await application.json(`/api/chats/${newEphemeralChatId}`, {}, 404);
+    const trashedAfterPromote = (await application.json<{ items: Array<{ id: string }> }>("/api/trash")).data;
+    expect(trashedAfterPromote.items.some((entry) => entry.id === newEphemeralChatId)).toBe(false);
   } catch (error) {
     console.error(await application.diagnostics().catch((cause) => cause));
     throw error;

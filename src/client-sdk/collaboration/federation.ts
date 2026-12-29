@@ -164,15 +164,14 @@ function filterCollection(source: unknown[], url: URL): unknown[] {
   if (url.searchParams.get("view") !== "compact") return source;
   const parsed = WorkCollectionReadOptionsSchema.safeParse(Object.fromEntries(url.searchParams));
   if (!parsed.success) throw new DomainError("collaboration_request_invalid", "Use the documented read options.");
-  const { status, needsInput, excludeLiveVoiceGlobal, order } = parsed.data;
+  const { status, needsInput, order } = parsed.data;
   const name = parsed.data.name && foldName(parsed.data.name);
   const rows = source.map((value) => ({ value, metadata: compactResource(value) }));
   const result = rows.filter(({ metadata }) => {
     if (!isReadRecord(metadata)) return true;
     return (!name || typeof metadata["name"] === "string" && foldName(metadata["name"]) === name)
       && (!status || metadata["status"] === status)
-      && (!needsInput || Boolean(metadata["stateUnavailable"] || metadata["needsInput"]) === (needsInput === "true"))
-      && (excludeLiveVoiceGlobal !== "true" || !metadata["liveVoiceGlobal"] || metadata["status"] === "failed");
+      && (!needsInput || Boolean(metadata["stateUnavailable"] || metadata["needsInput"]) === (needsInput === "true"));
   });
   const field = order === "activity" ? "lastActivityAt" : "createdAt";
   const timestamp = (row: Record<string, unknown>) => String(row[field] ?? row["createdAt"] ?? "");

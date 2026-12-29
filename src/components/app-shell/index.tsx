@@ -28,6 +28,7 @@ import { useShellResources } from "./use-shell-resources";
 import { useControlUiActions } from "./use-control-ui-actions";
 import { useLiveVoice } from "../../hooks/useLiveVoice";
 import { buildVoiceLauncherActions, LiveCameraPreview, LiveVoiceControls } from "./live-voice-controls";
+import { LiveVoiceConversationPanel } from "./live-voice-conversation-panel";
 import { useVoiceClientActions } from "./use-voice-client-actions";
 import { useChatTrash } from "../../hooks/useChatTrash";
 import { useForegroundPresentation } from "../../hooks/useForegroundPresentation";
@@ -54,6 +55,8 @@ export function AppShell() {
   const [route, setRoute] = useState<WebAppRoute>(HOME_ROUTE);
   const [chatInspection, setChatInspection] = useState<ChatInspection | null>(null);
   const [liveVoiceExpanded, setLiveVoiceExpanded] = useState(true);
+  const [liveVoicePanelOpen, setLiveVoicePanelOpen] = useState(false);
+  const [promotingLiveVoice, setPromotingLiveVoice] = useState(false);
   const [pendingHomeLiveVoiceId, setPendingHomeLiveVoiceId] = useState<string | null>(null);
   const endingChatLiveVoiceForRequestRef = useRef<string | null>(null);
   const resources = useShellResources(route, isOwner, frameworkConfig);
@@ -122,19 +125,6 @@ export function AppShell() {
   } = useShellNavigation({
     setRoute,
   });
-  const [replacingLiveVoiceChatId, setReplacingLiveVoiceChatId] = useState<string | null>(null);
-  const replacingLiveVoiceChatIdRef = useRef<string | null>(null);
-  const conversationReplacedRef = useRef(false);
-  const setReplacingLiveVoiceChat = useCallback((nextId: string | null) => {
-    replacingLiveVoiceChatIdRef.current = nextId;
-    setReplacingLiveVoiceChatId(nextId);
-  }, []);
-
-  useEffect(() => {
-    if (replacingLiveVoiceChatId && (route.view !== "chat" || chatId !== replacingLiveVoiceChatId)) {
-      setReplacingLiveVoiceChat(null);
-    }
-  }, [chatId, replacingLiveVoiceChatId, route.view, setReplacingLiveVoiceChat]);
 
   const readOnly = isReadOnlyWorkspaceRoute(route, { workspaces, chats, automations: automations.routeItems, terminalSessions });
   const canUseChatLive = route.view === "chat"
@@ -156,17 +146,6 @@ export function AppShell() {
       ? voiceSettings.settings.live.configured
       : canUseGlobalLive,
     route,
-    onConversationReplaced: (previousChatId, nextChatId) => {
-      conversationReplacedRef.current = true;
-      if (!previousChatId || replacingLiveVoiceChatIdRef.current !== previousChatId || !nextChatId) {
-        return;
-      }
-      void refreshChats().then(() => {
-        if (replacingLiveVoiceChatIdRef.current !== previousChatId) return;
-        setReplacingLiveVoiceChat(null);
-        navigateWithinShell({ view: "chat", chatId: nextChatId });
-      });
-    },
   });
   const trash = useChatTrash(privateItemsPreference.showPrivateItems);
   const trashActions = useChatTrashActions(navigateWithinShell, refreshChats, workspaces);
@@ -175,26 +154,40 @@ export function AppShell() {
     webAppRootRef.current?.sidebar.close();
     await liveVoiceCall.start();
   }, [liveVoiceCall.start]);
-  const startNewLiveVoiceConversation = useCallback(async (): Promise<void> => {
-    const currentChatId = route.view === "chat" && chatId && chatId === liveVoiceCall.chatId ? chatId : null;
-    conversationReplacedRef.current = false;
-    if (currentChatId) setReplacingLiveVoiceChat(currentChatId);
-    try {
-      await liveVoiceCall.startNewConversation();
-    } finally {
-      if (currentChatId && !conversationReplacedRef.current && replacingLiveVoiceChatIdRef.current === currentChatId) {
-        setReplacingLiveVoiceChat(null);
-      }
-    }
-  }, [chatId, liveVoiceCall.chatId, liveVoiceCall.startNewConversation, route.view, setReplacingLiveVoiceChat]);
   const liveVoice = useMemo(
-    () => ({ ...liveVoiceCall, start: startLiveVoice, startNewConversation: startNewLiveVoiceConversation }),
-    [liveVoiceCall, startLiveVoice, startNewLiveVoiceConversation],
+    () => ({ ...liveVoiceCall, start: startLiveVoice }),
+    [liveVoiceCall, startLiveVoice],
   );
+  const toggleLiveVoicePanel = useCallback((): void => {
+    setLiveVoicePanelOpen((current) => {
+      const next = !current;
+      if (next) webAppRootRef.current?.sidebar.close();
+      return next;
+    });
+  }, []);
+  const handlePromoteLiveVoiceToQuickChat = useCallback(async (): Promise<void> => {
+    if (promotingLiveVoice) return;
+    setPromotingLiveVoice(true);
+    try {
+      const promoted = await liveVoiceCall.promoteToQuickChat();
+      if (!promoted) return;
+      setLiveVoicePanelOpen(false);
+      await refreshChats();
+      navigateWithinShell({ view: "chat", chatId: promoted.chatId });
+    } finally {
+      setPromotingLiveVoice(false);
+    }
+  }, [liveVoiceCall.promoteToQuickChat, navigateWithinShell, promotingLiveVoice, refreshChats]);
   const expandLiveVoice = useCallback((): void => {
     setLiveVoiceExpanded(true);
     webAppRootRef.current?.sidebar.close();
   }, []);
+
+  useEffect(() => {
+    if (!liveVoiceCall.busy || liveVoiceCall.mode !== "global" || !liveVoiceCall.chatId) {
+      setLiveVoicePanelOpen(false);
+    }
+  }, [liveVoiceCall.busy, liveVoiceCall.chatId, liveVoiceCall.mode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -295,15 +288,14 @@ export function AppShell() {
   );
 
   useEffect(() => {
-    const isReplacingCurrentChat = route.view === "chat" && Boolean(chatId) && chatId === replacingLiveVoiceChatId;
     if (route.view === "chat" && chatId) {
-      if (missingRouteTarget && !isReplacingCurrentChat) notePerformanceChatOpenFailure(chatId, "error");
+      if (missingRouteTarget) notePerformanceChatOpenFailure(chatId, "error");
       else if (chatInspection?.chatId === chatId) {
         notePerformanceChatOpenFailure(chatId, "aborted");
       }
     }
-    if (missingRouteTarget && !isReplacingCurrentChat) navigateWithinShell(HOME_ROUTE);
-  }, [chatId, chatInspection, missingRouteTarget, navigateWithinShell, replacingLiveVoiceChatId, route.view]);
+    if (missingRouteTarget) navigateWithinShell(HOME_ROUTE);
+  }, [chatId, chatInspection, missingRouteTarget, navigateWithinShell, route.view]);
 
   const automationHistory = useAutomationHistory(selectedAutomation?.config.id, automations.hasHistoryRecord);
   const { dismissModals: dismissShellModals } = dialogs;
@@ -578,7 +570,15 @@ export function AppShell() {
     notificationSettings: capabilities.controllerAdministration ? notificationSettings : null,
     voiceActions,
     voiceControls: liveVoice.busy && !liveVoiceExpanded
-      ? <LiveVoiceControls voice={liveVoice} expanded={false} onToggleExpanded={expandLiveVoice} /> : null,
+      ? (
+        <LiveVoiceControls
+          voice={liveVoice}
+          expanded={false}
+          onToggleExpanded={expandLiveVoice}
+          conversationPanelOpen={liveVoicePanelOpen}
+          onToggleConversationPanel={toggleLiveVoicePanel}
+        />
+      ) : null,
   }), [
     presentedTrash,
     presentedSidebar,
@@ -607,7 +607,9 @@ export function AppShell() {
     notificationSettings,
     liveVoice,
     liveVoiceExpanded,
+    liveVoicePanelOpen,
     expandLiveVoice,
+    toggleLiveVoicePanel,
   ]);
   const header = useShellHeader({
     route,
@@ -643,10 +645,26 @@ export function AppShell() {
           sidebar={sidebarComposition.sidebar}
           mainOverlay={<>
             <ShellRuntimeObserver onOwnerChange={setIsOwner} onConfigChange={setFrameworkConfig} />
+            <LiveVoiceConversationPanel
+              voice={liveVoice}
+              open={liveVoicePanelOpen}
+              barExpanded={liveVoiceExpanded}
+              promoting={promotingLiveVoice}
+              onClose={() => setLiveVoicePanelOpen(false)}
+              onPromoteToQuickChat={() => void handlePromoteLiveVoiceToQuickChat()}
+            />
             <LiveCameraPreview voice={liveVoice} barExpanded={liveVoiceExpanded} />
           </>}
           mainFooter={liveVoice.busy && liveVoiceExpanded
-            ? <LiveVoiceControls voice={liveVoice} expanded onToggleExpanded={() => setLiveVoiceExpanded(false)} />
+            ? (
+              <LiveVoiceControls
+                voice={liveVoice}
+                expanded
+                onToggleExpanded={() => setLiveVoiceExpanded(false)}
+                conversationPanelOpen={liveVoicePanelOpen}
+                onToggleConversationPanel={toggleLiveVoicePanel}
+              />
+            )
             : null}
           routes={routes}
           onRouteChange={handleRouteChange}

@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
-import type { LiveVoiceCallState, LiveVoiceMode } from "@/shared";
+import type { Chat, LiveVoiceCallState, LiveVoiceMode } from "@/shared";
 import type { ControlClientContext } from "@/shared/control-interactions";
 import { apiRequest } from "../lib/api-client";
 import {
@@ -144,6 +144,7 @@ export interface UseLiveVoiceResult extends LiveVoiceUiState {
   callId: string | null;
   start: () => Promise<void>;
   startNewConversation: () => Promise<void>;
+  promoteToQuickChat: () => Promise<{ chatId: string; workspaceId: string; chat: Chat } | null>;
   end: () => Promise<void>;
   toggleMute: () => void;
   toggleCamera: () => Promise<void>;
@@ -189,7 +190,7 @@ export function useLiveVoice(options: {
     return context.current;
   }, []);
 
-  const endSession = useCallback(async (endOptions?: { playCue?: boolean }): Promise<void> => {
+  const endSession = useCallback(async (endOptions?: { playCue?: boolean; skipServerClose?: boolean }): Promise<void> => {
     if (endOptions?.playCue === false) {
       cancelLiveVoiceCues();
     }
@@ -212,7 +213,7 @@ export function useLiveVoice(options: {
         catch (error) {
           if (!(error instanceof Error && error.name === "AbortError")) failure ??= String(error);
         }
-        if (call.browser.callId) {
+        if (call.browser.callId && !endOptions?.skipServerClose) {
           const result = await apiRequest<LiveVoiceCallState>(
             `/api/voice/live/${encodeURIComponent(call.browser.callId)}/close`,
             { method: "POST", keepalive: true, signal: AbortSignal.timeout(15_000),
@@ -537,6 +538,38 @@ export function useLiveVoice(options: {
     await call.heartbeat?.();
   }, [getContext, syncMediaState]);
 
+  const promoteToQuickChat = useCallback(async (): Promise<{ chatId: string; workspaceId: string; chat: Chat } | null> => {
+    const call = active.current;
+    if (!call || call.starting || call.ending || !call.browser.callId) return null;
+    const targetCallId = call.browser.callId;
+    clearTimeout(call.timer);
+    clearTimeout(call.mediaSyncRetryTimer);
+    call.mediaSyncRetryTimer = undefined;
+    try {
+      const promoted = await apiRequest<{ chatId: string; workspaceId: string; chat: Chat }>(
+        `/api/voice/live/${encodeURIComponent(targetCallId)}/promote`,
+        {
+          method: "POST",
+          signal: AbortSignal.any([call.controller.signal, AbortSignal.timeout(30_000)]),
+          body: JSON.stringify({ clientId: getClankyClientId() }),
+          headers: { "Content-Type": "application/json" },
+          action: "Continue Live conversation in chat",
+          fallbackMessage: "Could not continue this Live conversation in chat.",
+        },
+      );
+      await endSession({ playCue: false, skipServerClose: true });
+      return promoted;
+    } catch (error) {
+      if (mounted.current && !call.controller.signal.aborted) {
+        toast.error(String(error));
+      }
+      if (!call.ending && !call.starting && active.current === call) {
+        call.timer = setTimeout(() => void call.heartbeat?.(), 10_000);
+      }
+      return null;
+    }
+  }, [endSession, toast]);
+
   useEffect(() => { void active.current?.heartbeat?.(); }, [routeJson]);
   useEffect(() => {
     mounted.current = true;
@@ -756,6 +789,7 @@ export function useLiveVoice(options: {
     callId,
     start,
     startNewConversation,
+    promoteToQuickChat,
     end,
     toggleMute,
     toggleCamera,

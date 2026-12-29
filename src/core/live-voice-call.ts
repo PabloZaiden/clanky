@@ -107,6 +107,7 @@ export class LiveVoiceCall {
     clientId: string;
     user: CurrentUser;
     credentials: LiveVoiceCredentials;
+    onTurnActivity?: () => void;
   },
   private readonly ended: () => void,
   history: readonly LiveVoiceHistoryMessage[] = [],
@@ -132,6 +133,7 @@ export class LiveVoiceCall {
       callId: scope.id,
       chatId: scope.chat.id,
       delegationMode: this.chatRedactorMode ? "redactor" : "client",
+      ephemeral: scope.mode === "global",
       initialStatus: scope.chat.status,
       initialMessages: initialChatMessages,
       initialPaused: this.state.paused,
@@ -148,6 +150,7 @@ export class LiveVoiceCall {
           this.setProcessing(processing, intention);
         }
       },
+      onTurnActivity: scope.onTurnActivity,
       onChatNameChange: (name) => { this.state.chatName = name; },
       onChatDeleted: () => {
         this.chatDeleted = true;

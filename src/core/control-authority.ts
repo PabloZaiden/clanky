@@ -19,6 +19,7 @@ import { managedContextIdentityResolver } from "./managed-context-identity";
 import type { ExecutionControlIdentity } from "./control-tool-transport";
 import {
   isHomeDispatchAgentChat,
+  isLiveVoiceAgentChat,
   resolveChatAgentCatalog,
   type AgentCatalog,
 } from "./automation-agent-tools";
@@ -31,8 +32,8 @@ import { getExecutionHostByRef } from "../persistence/execution-hosts";
 
 export const CONTROL_INTERACTION_TAG = "clanky-control-interaction";
 const WORKSPACE_RESOURCES = new Set(["chat", "workspace"]);
-const HOME_DISPATCH_BLOCKED_TAGS = new Set(["files", "execution", "terminal"]);
-const HOME_DISPATCH_BLOCKED_PATH_RE = /\/(?:files|filesystem|exec|terminal|diff|plan|status-file|attachments\/upload)(?:\/|$)/;
+const EPHEMERAL_BLOCKED_TAGS = new Set(["files", "execution", "terminal"]);
+const EPHEMERAL_BLOCKED_PATH_RE = /\/(?:files|filesystem|exec|terminal|diff|plan|status-file|attachments\/upload)(?:\/|$)/;
 const HOME_DISPATCH_BLOCKED_POST_PATHS = new Set([
   "/api/chats",
   "/api/chats/import-cli-session",
@@ -42,11 +43,20 @@ const HOME_DISPATCH_BLOCKED_POST_PATHS = new Set([
   "/api/chats/:id/messages",
 ]);
 
+function isAllowedForEphemeralBase(entry: RouteCatalogEntry): boolean {
+  if (entry.tags.some((tag) => EPHEMERAL_BLOCKED_TAGS.has(tag))) return false;
+  if (EPHEMERAL_BLOCKED_PATH_RE.test(entry.path)) return false;
+  return true;
+}
+
 function isAllowedForHomeDispatch(entry: RouteCatalogEntry, method: HttpMethod): boolean {
-  if (entry.tags.some((tag) => HOME_DISPATCH_BLOCKED_TAGS.has(tag))) return false;
-  if (HOME_DISPATCH_BLOCKED_PATH_RE.test(entry.path)) return false;
+  if (!isAllowedForEphemeralBase(entry)) return false;
   if (method === "POST" && HOME_DISPATCH_BLOCKED_POST_PATHS.has(entry.path)) return false;
   return true;
+}
+
+function isAllowedForLiveVoice(entry: RouteCatalogEntry): boolean {
+  return isAllowedForEphemeralBase(entry);
 }
 
 export interface ControlGrant {
@@ -59,6 +69,7 @@ export interface ControlGrant {
   readonly executionHostBinding?: ExecutionHostBinding;
   readonly htmlArtifacts?: 1;
   readonly homeDispatch?: true;
+  readonly liveVoice?: true;
 }
 
 export async function requireControlWorker(grant: ControlGrant, workerNodeId: string): Promise<void> {
@@ -126,7 +137,8 @@ export async function resolveExecutionControlGrant(
     throw new DomainError("control_context_unavailable", "The originating execution host binding has changed.");
   }
   const isHomeDispatch = identity.contextType === "chat" && isHomeDispatchAgentChat(identity.contextId);
-  const general = isHomeDispatch || workspace.allowClankyContext === true;
+  const isLiveVoice = identity.contextType === "chat" && isLiveVoiceAgentChat(identity.contextId);
+  const general = isHomeDispatch || isLiveVoice || workspace.allowClankyContext === true;
   const host = workspace.executionHostBinding.host;
   const htmlArtifacts = !isHomeDispatch && (host.kind === "local"
     || ((await getExecutionHostByRef(user.id, host))?.runtime.capabilities["htmlArtifacts"] ?? 0) >= 1);
@@ -147,6 +159,7 @@ export async function resolveExecutionControlGrant(
     ...(automationAgent ? { automationAgent } : {}),
     ...(htmlArtifacts ? { htmlArtifacts: 1 as const } : {}),
     ...(isHomeDispatch ? { homeDispatch: true as const } : {}),
+    ...(isLiveVoice ? { liveVoice: true as const } : {}),
     executionHostBinding: Object.freeze({
       ...workspace.executionHostBinding, host: Object.freeze({ ...workspace.executionHostBinding.host }),
     }),
@@ -185,12 +198,16 @@ export class ControlOperationAuthority implements OperationAuthority {
     return this.options.grant.homeDispatch === true || this.current.homeDispatch === true;
   }
 
+  private get isLiveVoice(): boolean {
+    return this.options.grant.liveVoice === true || this.current.liveVoice === true;
+  }
+
   get executionAccess(): boolean {
     return this.general && !!this.options.grant.managedContext && !!this.current.managedContext;
   }
 
   private get fileTransportAccess(): boolean {
-    return this.executionAccess && !this.isHomeDispatch;
+    return this.executionAccess && !this.isHomeDispatch && !this.isLiveVoice;
   }
 
   automationFor = (entry: RouteCatalogEntry, method: HttpMethod): EffectiveRouteAutomationMetadata => {
@@ -209,6 +226,7 @@ export class ControlOperationAuthority implements OperationAuthority {
   allows = (entry: RouteCatalogEntry, method: HttpMethod): boolean => {
     if (this.released || !entry.methods.includes(method)) return false;
     if (this.isHomeDispatch && !isAllowedForHomeDispatch(entry, method)) return false;
+    if (this.isLiveVoice && !isAllowedForLiveVoice(entry)) return false;
     for (const { user } of [this.options.grant, this.current]) {
       if (entry.auth === "admin" && !user.isAdmin || entry.auth === "owner" && !user.isOwner) return false;
     }

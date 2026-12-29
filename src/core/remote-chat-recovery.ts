@@ -50,7 +50,7 @@ class RemoteChatRecovery {
   }
 
   private eligible(chat: ChatMetadata): boolean {
-    if (chat.config.scope === "home_dispatch") return false;
+    if (chat.config.scope === "home_dispatch" || chat.config.scope === "live_voice") return false;
     return hasRemoteChatContinuity(chat) && chat.state.connectionStatus !== "connected"
       && (chat.state.interruptRequested || !["done", "stopped", "blocked", "failed", "interrupting"].includes(chat.state.status));
   }

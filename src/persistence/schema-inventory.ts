@@ -156,6 +156,7 @@ export const SCHEMA_TABLE_INVENTORY: readonly SchemaTableDefinition[] = [
   currentTable("conversation_attachment_locations", "clanky"),
   { ...currentTable("html_renders", "clanky"), introspectable: false },
   currentTable("home_dispatches", "clanky"),
+  currentTable("live_voice_contexts", "clanky"),
   currentTable("chat_agent_bundles", "clanky"),
   currentTable("chat_transcript_meta", "clanky", {
     resource: "chat",

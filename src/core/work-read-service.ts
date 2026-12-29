@@ -32,7 +32,6 @@ function workMetadata(row: StoredWorkReadRow, resource: WorkReadResource, hosts:
     } : { kind: "workspace", workspaceId: row.workspaceId },
     ...(row.automationId ? { automationId: row.automationId, chatId: row.chatId } : {}),
     ...(row.parentChatId ? { parentChatId: row.parentChatId } : {}),
-    ...(row.liveVoiceGlobal ? { liveVoiceGlobal: true } : {}),
     ...(row.stateAvailable ? {
       needsInput: row.pendingQuestions + row.pendingPermissions > 0,
       interventionReasons: [

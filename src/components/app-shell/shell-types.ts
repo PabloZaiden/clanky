@@ -77,7 +77,6 @@ export type SidebarChatHistoryItem = Extract<SidebarActiveWorkItem, { kind: "cha
 
 interface BuildActiveWorkSidebarItemsOptions {
   executionHostNodes?: SidebarExecutionHostNode[];
-  includeLiveVoiceGlobal?: boolean;
 }
 
 export type CodeExplorerTarget =
@@ -312,9 +311,6 @@ export function buildActiveWorkSidebarItems(
       }
 
       for (const chatNode of workspaceNode.chats) {
-        if (!options.includeLiveVoiceGlobal && chatNode.chat.config.liveVoiceGlobal) {
-          continue;
-        }
         items.push({
           kind: "chat",
           key: `chat:${chatNode.chat.config.id}`,

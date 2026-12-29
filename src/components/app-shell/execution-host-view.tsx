@@ -86,7 +86,7 @@ export function ExecutionHostView({
   const sessionCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const chat of presented.allChats) {
-      if (!isStandaloneChat(chat) || !isWorkspaceChat(chat) || chat.config.liveVoiceGlobal) continue;
+      if (!isStandaloneChat(chat) || !isWorkspaceChat(chat)) continue;
       if (chat.config.executionHostBinding && chat.config.executionHostBinding.targetKey !== host.targetKey) continue;
       const workspaceId = getChatWorkspaceId(chat);
       counts.set(workspaceId, (counts.get(workspaceId) ?? 0) + 1);

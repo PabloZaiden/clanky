@@ -47,8 +47,15 @@ interface HomeDispatchBinding {
   onMutation?: (event: HomeDispatchMutationEvent) => void;
 }
 
+interface LiveVoiceBinding {
+  contextId: string;
+  instructions: string;
+  catalog: AgentCatalog;
+}
+
 const bindings = new Map<string, AgentBinding>();
 const homeDispatchBindings = new Map<string, HomeDispatchBinding>();
+const liveVoiceBindings = new Map<string, LiveVoiceBinding>();
 
 export function registerHomeDispatchAgent(options: {
   chatId: string;
@@ -101,6 +108,45 @@ export function getHomeDispatchInstructions(chatId: string): string | undefined 
 
 export function recordHomeDispatchMutation(chatId: string, event: HomeDispatchMutationEvent): void {
   homeDispatchBindings.get(chatId)?.onMutation?.(event);
+}
+
+export function registerLiveVoiceAgent(options: {
+  chatId: string;
+  contextId: string;
+  instructions: string;
+  policy: AutomationToolPolicy;
+  providerTools: AutomationProviderTools;
+}): () => void {
+  const { chatId, contextId, instructions, policy, providerTools } = options;
+  const binding: LiveVoiceBinding = {
+    contextId,
+    instructions,
+    catalog: {
+      id: `live_voice:${contextId}:${chatId}`,
+      policy,
+      providerTools,
+      skills: { inheritBase: false, bundles: [] },
+      custom: new Map(),
+    },
+  };
+  liveVoiceBindings.set(chatId, binding);
+  return () => {
+    if (liveVoiceBindings.get(chatId) === binding) {
+      liveVoiceBindings.delete(chatId);
+    }
+  };
+}
+
+export function unregisterLiveVoiceAgent(chatId: string): void {
+  liveVoiceBindings.delete(chatId);
+}
+
+export function isLiveVoiceAgentChat(chatId: string): boolean {
+  return liveVoiceBindings.has(chatId);
+}
+
+export function getLiveVoiceInstructions(chatId: string): string | undefined {
+  return liveVoiceBindings.get(chatId)?.instructions;
 }
 
 export function registerAutomationAgent(options: {
@@ -209,9 +255,19 @@ export async function resolveChatAgentCatalog(
   if (homeDispatch) {
     return homeDispatch.catalog;
   }
+  const liveVoice = liveVoiceBindings.get(identity.contextId);
+  if (liveVoice) {
+    return liveVoice.catalog;
+  }
   const bundle = await loadChatAgentBundle(identity.contextId);
   if (!bundle) {
     const chat = await loadChatMetadata(identity.contextId);
+    if (chat?.config.scope === "home_dispatch" || chat?.config.scope === "live_voice") {
+      throw new DomainError(
+        "control_context_unavailable",
+        "The ephemeral agent binding for this session is not active.",
+      );
+    }
     if (chat?.config.agentProfile) {
       throw new DomainError(
         "agent_bundle_missing",

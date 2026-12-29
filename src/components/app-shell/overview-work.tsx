@@ -57,7 +57,6 @@ export function OverviewWork({
   const activeItems = useMemo(
     () => buildActiveWorkSidebarItems(presented.sidebarWorkspaceGroups, {
       executionHostNodes: presented.executionHostNodes,
-      includeLiveVoiceGlobal: true,
     }),
     [presented.executionHostNodes, presented.sidebarWorkspaceGroups],
   );
@@ -80,10 +79,7 @@ export function OverviewWork({
     || attentionAutomations.length > 0
     || failedJobs.length > 0
     || Boolean(presented.approvals?.length);
-  const recentItems = useMemo(() => activeItems.filter((item) => {
-    const isChatItem = item.kind === "chat" || item.kind === "execution-host-chat";
-    return !getOverviewAttention(item) && !(isChatItem && item.chatNode.chat.config.liveVoiceGlobal === true);
-  }).slice(0, RECENT_ACTIVITY_LIMIT), [activeItems]);
+  const recentItems = useMemo(() => activeItems.filter((item) => !getOverviewAttention(item)).slice(0, RECENT_ACTIVITY_LIMIT), [activeItems]);
   const [activityRendered, setActivityRendered] = useState(recentItems.length > 0);
   const [doneRendered, setDoneRendered] = useState(doneItems.length > 0);
   const showWorkColumn = recentItems.length > 0 || doneItems.length > 0 || activityRendered || doneRendered;

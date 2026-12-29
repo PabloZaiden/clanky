@@ -104,6 +104,7 @@ export const LiveVoiceHeartbeatSchema = z.object({
   context: ControlClientContextSchema,
 }).strict();
 export const LiveVoiceCloseSchema = z.object({ clientId: z.string().uuid() }).strict();
+export const LiveVoicePromoteSchema = z.object({ clientId: z.string().uuid() }).strict();
 export const LiveVoiceVideoSourceSchema = z.enum(["off", "camera", "screen"]);
 
 export const LiveVoiceCameraStateSchema = z.object({
