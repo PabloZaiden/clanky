@@ -99,6 +99,8 @@ export function SubagentChatTranscript({
             onLoadMoreTranscript={resource.loadMoreTranscript}
             onLoadFullTranscript={resource.loadFullTranscript}
             loadingTranscript={resource.loadingTranscript}
+            isResyncing={resource.isResyncing}
+            resyncVersion={resource.resyncVersion}
             onReadAloud={speechAvailable ? (messageId) => void playback.play(initialChat.id, messageId) : undefined}
             playingReadAloudKey={playback.playingKey}
             readAloudStatus={playback.status === "idle" ? null : playback.status}

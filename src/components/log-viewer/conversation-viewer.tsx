@@ -1,13 +1,16 @@
-import { useCallback, useMemo, useRef, memo } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, memo } from "react";
 import { Button, useToast } from "@pablozaiden/webapp/web";
 import type { VoiceTranslationResponse } from "@/contracts/schemas";
 import type { TranscriptMessage } from "@/shared";
 import { VOICE_TRANSLATION_LANGUAGE_NAMES, type VoiceTranslationLanguage } from "@/shared";
+import { isDocumentVisible, useDocumentVisibility } from "../../hooks/useDocumentVisibility";
 import { useForegroundPresentation } from "../../hooks/useForegroundPresentation";
 import { apiRequest } from "../../lib/api-client";
 import { isAbortError } from "../../lib/request-lifecycle";
+import { getStreamingTextStart, markStreamingText } from "../../lib/streaming-text";
+import { ArrowDownIcon } from "../common/Icons";
 import { ImageViewerModal } from "../ImageViewerModal";
-import type { ConversationViewerProps } from "./types";
+import type { ConversationViewerProps, DisplayEntry } from "./types";
 import {
   buildIncrementalDisplayEntries,
   getEntrySpacingClass,
@@ -19,7 +22,7 @@ import { ToolGroupEntry } from "./tool-group-entry";
 import { ReasoningGroupEntry } from "./reasoning-group-entry";
 import { WorkingGroupEntry } from "./working-group-entry";
 import { LogEntryItem } from "./log-entry-item";
-import { useStickyBottomScroll } from "./use-sticky-bottom-scroll";
+import { useStickyBottomScroll, type CatchUpScrollRequest } from "./use-sticky-bottom-scroll";
 import { useTranscriptImagePreview } from "./use-transcript-image-preview";
 import { useLocalDayKey } from "./use-local-day-key";
 import { useTranslationLanguages } from "../../context/translation-languages-context";
@@ -27,6 +30,50 @@ import { ActivityIndicator } from "./activity-indicator";
 import { ConversationMinimap } from "./conversation-minimap";
 import { GitHubReferenceProvider } from "./github-reference-links";
 import "./conversation.css";
+
+const RESYNC_HAIRLINE_DELAY_MS = 200;
+const MAX_ANIMATED_CATCH_UP_ROWS = 8;
+
+function getDisplayEntryId(entry: DisplayEntry): string {
+  return entry.type === "message" || entry.type === "log" ? entry.data.id : entry.id;
+}
+
+function findTrailingAssistantMessage(
+  messages: readonly TranscriptMessage[],
+): { id: string; content: string } | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    if (message.role === "assistant") {
+      return { id: message.id, content: message.content };
+    }
+  }
+  return null;
+}
+
+function findMessageFromEnd(
+  messages: readonly TranscriptMessage[],
+  id: string,
+): TranscriptMessage | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]!.id === id) return messages[index];
+  }
+  return undefined;
+}
+
+function useDelayedResyncHairline(isResyncing: boolean, visible: boolean): boolean {
+  const [shown, setShown] = useState(false);
+
+  useEffect(() => {
+    if (!isResyncing || !visible) {
+      setShown(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShown(true), RESYNC_HAIRLINE_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [isResyncing, visible]);
+
+  return isResyncing && visible && shown;
+}
 
 export const ConversationViewer = memo(function ConversationViewer(props: ConversationViewerProps) {
   const presentation = useForegroundPresentation(props);
@@ -55,7 +102,11 @@ const ConversationPresentation = memo(function ConversationPresentation({
   onLoadMoreTranscript,
   onLoadFullTranscript,
   loadingTranscript = false,
+  isResyncing = false,
+  resyncVersion = 0,
 }: ConversationViewerProps) {
+  const visible = useDocumentVisibility();
+  const showResyncHairline = useDelayedResyncHairline(isResyncing, visible);
   const localDayKey = useLocalDayKey();
   const translationLanguages = useTranslationLanguages();
   const { error: notifyError } = useToast();
@@ -114,12 +165,88 @@ const ConversationPresentation = memo(function ConversationPresentation({
   const isEmpty = visibleEntries.length === 0;
   const hasActiveWorkRow = hasActiveWork && hasActiveWorkEntry(visibleEntries);
   const shouldShowWorkingIndicator = hasActiveWork && !hasActiveWorkRow;
+
+  const wasVisibleRef = useRef(visible);
+  const pendingResumeCatchUpRef = useRef(false);
+  const entryAnimationsRef = useRef<Animation[]>([]);
+  const previousTranscriptRef = useRef<{
+    chatId: string | undefined;
+    entryIds: Set<string>;
+    lastAssistantMessage: { id: string; content: string } | null;
+    resyncVersion: number;
+  } | null>(null);
+
+  const justResumed = visible && !wasVisibleRef.current;
+  if (justResumed) {
+    pendingResumeCatchUpRef.current = true;
+  }
+  const previousTranscript = previousTranscriptRef.current;
+  const sameChat = previousTranscript !== null && previousTranscript.chatId === chatId;
+  if (!sameChat) {
+    pendingResumeCatchUpRef.current = false;
+  }
+  const isCatchUpEligible = sameChat
+    && visible
+    && previousTranscript.entryIds.size > 0
+    && visibleEntries.length > 0
+    && (
+      justResumed
+      || pendingResumeCatchUpRef.current
+      || resyncVersion !== previousTranscript.resyncVersion
+    );
+
+  let catchUpAnimation: { firstNewRowIndex: number; newEntryCount: number } | null = null;
+  let catchUpScroll: CatchUpScrollRequest | null = null;
+
+  if (isCatchUpEligible) {
+    let lastKnownIndex = -1;
+    for (let index = visibleEntries.length - 1; index >= 0; index -= 1) {
+      if (previousTranscript.entryIds.has(getDisplayEntryId(visibleEntries[index]!))) {
+        lastKnownIndex = index;
+        break;
+      }
+    }
+    const firstNewEntryIndex = lastKnownIndex >= 0 && lastKnownIndex + 1 < visibleEntries.length
+      ? lastKnownIndex + 1
+      : null;
+    const newEntryCount = firstNewEntryIndex !== null
+      ? visibleEntries.length - firstNewEntryIndex
+      : 0;
+
+    let hasGrownMessage = false;
+    if (previousTranscript.lastAssistantMessage) {
+      const updatedMessage = findMessageFromEnd(messages, previousTranscript.lastAssistantMessage.id);
+      if (
+        updatedMessage
+        && updatedMessage.content.length > previousTranscript.lastAssistantMessage.content.length
+        && updatedMessage.content.startsWith(previousTranscript.lastAssistantMessage.content)
+      ) {
+        hasGrownMessage = true;
+        if (getStreamingTextStart(updatedMessage) === undefined) {
+          markStreamingText(updatedMessage, undefined, previousTranscript.lastAssistantMessage.content.length);
+        }
+      }
+    }
+
+    if (newEntryCount > 0 || hasGrownMessage) {
+      const firstNewRowIndex = firstNewEntryIndex !== null
+        ? firstNewEntryIndex + (hasOlderTranscript ? 1 : 0)
+        : null;
+      if (firstNewRowIndex !== null && newEntryCount > 0) {
+        catchUpAnimation = { firstNewRowIndex, newEntryCount };
+      }
+      catchUpScroll = { firstNewRowIndex, hasGrownMessage };
+    }
+  }
+
   const {
     containerRef,
     contentRef,
     preserveScrollPosition,
     cancelPreservedScrollPosition,
     releaseBottomPin,
+    showJumpToLatest,
+    jumpToLatest,
   } = useStickyBottomScroll([
     visibleEntries,
     isActive,
@@ -127,7 +254,77 @@ const ConversationPresentation = memo(function ConversationPresentation({
     isEmpty,
     shouldShowWorkingIndicator,
     markdownEnabled,
-  ], chatId);
+  ], chatId, catchUpScroll);
+
+  const cancelEntryAnimations = useCallback(() => {
+    for (const animation of entryAnimationsRef.current) {
+      animation.onfinish = null;
+      animation.cancel();
+    }
+    entryAnimationsRef.current = [];
+  }, []);
+
+  useLayoutEffect(() => () => cancelEntryAnimations(), [cancelEntryAnimations, chatId]);
+
+  useEffect(() => {
+    if (visible && !isResyncing) {
+      pendingResumeCatchUpRef.current = false;
+    }
+  }, [visible, isResyncing]);
+
+  useLayoutEffect(() => {
+    wasVisibleRef.current = visible;
+    if (!visible) {
+      cancelEntryAnimations();
+      return;
+    }
+    previousTranscriptRef.current = {
+      chatId,
+      entryIds: new Set(visibleEntries.map(getDisplayEntryId)),
+      lastAssistantMessage: findTrailingAssistantMessage(messages),
+      resyncVersion,
+    };
+    if (catchUpScroll) {
+      pendingResumeCatchUpRef.current = false;
+    }
+
+    if (
+      !catchUpAnimation
+      || !isDocumentVisible()
+      || window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      return;
+    }
+
+    const content = contentRef.current;
+    if (!content) return;
+    cancelEntryAnimations();
+
+    const rows = content.children;
+    const count = Math.min(catchUpAnimation.newEntryCount, MAX_ANIMATED_CATCH_UP_ROWS);
+    const animations: Animation[] = [];
+    for (let offset = 0; offset < count; offset += 1) {
+      const row = rows.item(catchUpAnimation.firstNewRowIndex + offset);
+      if (!(row instanceof HTMLElement)) continue;
+      const animation = row.animate(
+        [
+          { opacity: 0, transform: "translateY(6px)" },
+          { opacity: 1, transform: "translateY(0)" },
+        ],
+        {
+          duration: 220,
+          delay: Math.min(offset * 30, 120),
+          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+          fill: "backwards",
+        },
+      );
+      animation.onfinish = () => {
+        entryAnimationsRef.current = entryAnimationsRef.current.filter((item) => item !== animation);
+      };
+      animations.push(animation);
+    }
+    entryAnimationsRef.current = animations;
+  });
 
   const handleLoadTranscript = useCallback(
     async (load: (() => Promise<void>) | undefined): Promise<void> => {
@@ -202,6 +399,12 @@ const ConversationPresentation = memo(function ConversationPresentation({
         className={`clanky-thread-shell relative flex min-w-0 ${!maxHeight ? "flex-1 min-h-0" : ""}`}
         style={maxHeight ? { maxHeight } : undefined}
       >
+        <div
+          className="clanky-resync-hairline"
+          data-visible={showResyncHairline ? "true" : "false"}
+          data-testid="chat-resync-hairline"
+          aria-hidden="true"
+        />
         <div
           ref={containerRef}
           id={id}
@@ -296,6 +499,19 @@ const ConversationPresentation = memo(function ConversationPresentation({
           {scrollContentFooter?.(renderMessage)}
         </div>
         </div>
+        <button
+          type="button"
+          className="clanky-jump-latest"
+          data-visible={showJumpToLatest ? "true" : "false"}
+          data-testid="chat-jump-to-latest"
+          aria-label="Jump to latest"
+          title="Jump to latest"
+          tabIndex={showJumpToLatest ? 0 : -1}
+          aria-hidden={!showJumpToLatest}
+          onClick={jumpToLatest}
+        >
+          <ArrowDownIcon className="h-4 w-4" />
+        </button>
         <ConversationMinimap
           messages={messages}
           localDayKey={localDayKey}

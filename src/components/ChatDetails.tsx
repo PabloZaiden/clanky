@@ -146,6 +146,8 @@ export function ChatDetails({
     transcript: liveTranscript,
     loading,
     loadingTranscript,
+    isResyncing,
+    resyncVersion,
     error,
     notFound,
     isActive,
@@ -759,6 +761,8 @@ export function ChatDetails({
             onLoadMoreTranscript={loadMoreTranscript}
             onLoadFullTranscript={loadFullTranscript}
             loadingTranscript={loadingTranscript}
+            isResyncing={isResyncing}
+            resyncVersion={resyncVersion}
             onChatSnapshot={applyChatSnapshot}
             onQuestionAnswerFocusChange={setQuestionAnswerInputFocused}
             transcriptionAvailable={voice.composer.available && conversationVisible}

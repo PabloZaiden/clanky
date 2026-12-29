@@ -1,6 +1,23 @@
-import { useCallback, useLayoutEffect, useRef, type DependencyList } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type DependencyList } from "react";
 import { isDocumentVisible, useDocumentVisibility } from "../../hooks/useDocumentVisibility";
 import { isEditableShortcutTarget } from "../app-shell/shell-shortcuts";
+
+export interface CatchUpScrollRequest {
+  firstNewRowIndex: number | null;
+  hasGrownMessage: boolean;
+}
+
+interface ActiveSmoothScroll {
+  rafId: number;
+  targetTop: number;
+  pinOnFinish: boolean;
+  followBottom: boolean;
+}
+
+const SHORT_CATCH_UP_VIEWPORT_RATIO = 0.85;
+const GROWN_MESSAGE_TOP_OFFSET_RATIO = 0.25;
+const NEW_ENTRY_TOP_MARGIN_PX = 16;
+const JUMP_BUTTON_THRESHOLD_PX = 24;
 
 // A size query around the history makes WebKit restyle every message on every
 // frame of a sidebar toggle. Only the breakpoint and scrollbar affect the CSS.
@@ -30,44 +47,139 @@ function readingAnchor(container: HTMLElement, content: HTMLElement) {
   return row && { row, offset: row.getBoundingClientRect().top - top };
 }
 
-export function useStickyBottomScroll(dependencies: DependencyList, chatId?: string) {
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined"
+    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+export function useStickyBottomScroll(
+  dependencies: DependencyList,
+  chatId?: string,
+  catchUpScroll?: CatchUpScrollRequest | null,
+) {
   const visible = useDocumentVisibility();
   const containerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const isPinnedToBottomRef = useRef(true);
   const wasVisibleRef = useRef(visible);
   const lastVisibleScrollTopRef = useRef(0);
+  const lastCommittedScrollHeightRef = useRef(0);
   const pendingPrependScrollRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+  const smoothScrollRef = useRef<ActiveSmoothScroll | null>(null);
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+
+  const cancelSmoothScroll = useCallback(() => {
+    const active = smoothScrollRef.current;
+    if (!active) return;
+    cancelAnimationFrame(active.rafId);
+    smoothScrollRef.current = null;
+  }, []);
+
+  const startSmoothScroll = useCallback((
+    container: HTMLElement,
+    targetTop: number,
+    options: { pinOnFinish: boolean; followBottom: boolean; duration: number },
+  ) => {
+    cancelSmoothScroll();
+    const resolveTarget = () => {
+      const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
+      const raw = options.followBottom ? maxTop : targetTop;
+      return Math.max(0, Math.min(raw, maxTop));
+    };
+    const finalTarget = resolveTarget();
+    if (prefersReducedMotion() || options.duration <= 0 || Math.abs(finalTarget - container.scrollTop) < 2) {
+      container.scrollTop = finalTarget;
+      lastVisibleScrollTopRef.current = container.scrollTop;
+      isPinnedToBottomRef.current = options.pinOnFinish;
+      if (options.pinOnFinish) setShowJumpToLatest(false);
+      return;
+    }
+
+    const startTop = container.scrollTop;
+    const startedAt = performance.now();
+    const state: ActiveSmoothScroll = {
+      rafId: 0,
+      targetTop: finalTarget,
+      pinOnFinish: options.pinOnFinish,
+      followBottom: options.followBottom,
+    };
+
+    const step = (now: number) => {
+      if (smoothScrollRef.current !== state) return;
+      if (!isDocumentVisible()) {
+        smoothScrollRef.current = null;
+        return;
+      }
+      const nextTarget = resolveTarget();
+      state.targetTop = nextTarget;
+      const progress = Math.min(1, (now - startedAt) / options.duration);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      container.scrollTop = startTop + (nextTarget - startTop) * eased;
+      lastVisibleScrollTopRef.current = container.scrollTop;
+      if (progress < 1) {
+        state.rafId = requestAnimationFrame(step);
+      } else {
+        smoothScrollRef.current = null;
+        container.scrollTop = nextTarget;
+        lastVisibleScrollTopRef.current = container.scrollTop;
+        isPinnedToBottomRef.current = options.pinOnFinish;
+        if (options.pinOnFinish) setShowJumpToLatest(false);
+      }
+    };
+
+    smoothScrollRef.current = state;
+    state.rafId = requestAnimationFrame(step);
+  }, [cancelSmoothScroll]);
 
   const preserveScrollPosition = useCallback(() => {
     const container = containerRef.current;
     if (!container) {
       return;
     }
+    cancelSmoothScroll();
     pendingPrependScrollRef.current = {
       scrollHeight: container.scrollHeight,
       scrollTop: container.scrollTop,
     };
-  }, []);
+  }, [cancelSmoothScroll]);
 
   const releaseBottomPin = useCallback(() => {
+    cancelSmoothScroll();
     isPinnedToBottomRef.current = false;
     if (containerRef.current) {
       lastVisibleScrollTopRef.current = containerRef.current.scrollTop;
     }
-  }, []);
+  }, [cancelSmoothScroll]);
 
   const cancelPreservedScrollPosition = useCallback(() => {
     pendingPrependScrollRef.current = null;
   }, []);
+
+  const jumpToLatest = useCallback(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    setShowJumpToLatest(false);
+    isPinnedToBottomRef.current = true;
+    startSmoothScroll(container, container.scrollHeight, {
+      pinOnFinish: true,
+      followBottom: true,
+      duration: 280,
+    });
+  }, [startSmoothScroll]);
+
+  useLayoutEffect(() => () => cancelSmoothScroll(), [cancelSmoothScroll]);
 
   useLayoutEffect(() => {
     const container = containerRef.current;
     if (!container || !chatId) return;
     fitTranscript(container);
     const followLatest = () => {
+      cancelSmoothScroll();
+      setShowJumpToLatest(false);
       isPinnedToBottomRef.current = true;
       container.scrollTop = container.scrollHeight;
+      lastVisibleScrollTopRef.current = container.scrollTop;
+      lastCommittedScrollHeightRef.current = container.scrollHeight;
     };
     followLatest();
     // Selecting the current chat does not change the route or remount the transcript.
@@ -80,11 +192,12 @@ export function useStickyBottomScroll(dependencies: DependencyList, chatId?: str
     };
     document.addEventListener("click", handleSelection);
     return () => document.removeEventListener("click", handleSelection);
-  }, [chatId]);
+  }, [cancelSmoothScroll, chatId]);
 
   useLayoutEffect(() => {
     // WebKit can deliver a resumed scroll before its visibility event.
     if (!visible) {
+      cancelSmoothScroll();
       return;
     }
     const container = containerRef.current;
@@ -103,7 +216,14 @@ export function useStickyBottomScroll(dependencies: DependencyList, chatId?: str
       clientHeight = container.clientHeight;
       clientWidth = container.clientWidth;
       scrollTop = container.scrollTop;
+      lastCommittedScrollHeightRef.current = scrollHeight;
       anchor = content && !isPinnedToBottomRef.current ? readingAnchor(container, content) : null;
+    };
+    const interruptSmoothScroll = () => {
+      if (!smoothScrollRef.current) return;
+      cancelSmoothScroll();
+      isPinnedToBottomRef.current = container.scrollHeight - container.clientHeight - container.scrollTop <= 1;
+      lastVisibleScrollTopRef.current = container.scrollTop;
     };
     const startScrollingUp = () => {
       if (container.scrollHeight > container.clientHeight) releaseBottomPin();
@@ -111,7 +231,11 @@ export function useStickyBottomScroll(dependencies: DependencyList, chatId?: str
     const handleWheel = (event: WheelEvent) => {
       if (event.defaultPrevented || !event.deltaY) return;
       userScrolling = true;
+      interruptSmoothScroll();
       if (event.deltaY < 0) startScrollingUp();
+    };
+    const handlePointerDown = () => {
+      interruptSmoothScroll();
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || isEditableShortcutTarget(event.target)) {
@@ -122,19 +246,23 @@ export function useStickyBottomScroll(dependencies: DependencyList, chatId?: str
         || event.key === " " && event.shiftKey
       ) {
         userScrolling = true;
+        interruptSmoothScroll();
         startScrollingUp();
       } else if (event.key === "ArrowDown" || event.key === "PageDown" || event.key === "End" || event.key === " ") {
         userScrolling = true;
+        interruptSmoothScroll();
       }
     };
     let touchY: number | null = null;
     const handleTouchStart = (event: TouchEvent) => {
+      interruptSmoothScroll();
       touchY = event.touches.length === 1 ? event.touches[0]?.clientY ?? null : null;
     };
     const handleTouchMove = (event: TouchEvent) => {
       const currentY = event.touches.length === 1 ? event.touches[0]?.clientY ?? null : null;
       if (touchY !== null && currentY !== null && currentY !== touchY) {
         userScrolling = true;
+        interruptSmoothScroll();
         if (currentY > touchY) startScrollingUp();
       }
       touchY = currentY;
@@ -143,6 +271,11 @@ export function useStickyBottomScroll(dependencies: DependencyList, chatId?: str
 
     const updatePinnedState = () => {
       if (!isDocumentVisible()) {
+        return;
+      }
+      if (smoothScrollRef.current && !userScrolling) {
+        scrollTop = container.scrollTop;
+        lastVisibleScrollTopRef.current = container.scrollTop;
         return;
       }
       lastVisibleScrollTopRef.current = container.scrollTop;
@@ -159,26 +292,35 @@ export function useStickyBottomScroll(dependencies: DependencyList, chatId?: str
         if (container.scrollTop === Math.min(scrollTop, container.scrollHeight - container.clientHeight)) return;
       }
       // Only allow for fractional scrollTop rounding, not the start of a swipe.
-      isPinnedToBottomRef.current = container.scrollHeight - container.clientHeight - container.scrollTop <= 1;
+      const atBottom = container.scrollHeight - container.clientHeight - container.scrollTop <= 1;
+      isPinnedToBottomRef.current = atBottom;
+      if (atBottom) setShowJumpToLatest(false);
       recordLayout();
     };
 
     container.addEventListener("scroll", updatePinnedState, { passive: true });
     container.addEventListener("scrollend", handleScrollEnd);
     container.addEventListener("wheel", handleWheel, { passive: true });
+    container.addEventListener("pointerdown", handlePointerDown, { passive: true });
     container.addEventListener("keydown", handleKeyDown);
     container.addEventListener("touchstart", handleTouchStart, { passive: true });
     container.addEventListener("touchmove", handleTouchMove, { passive: true });
     const observer = typeof ResizeObserver !== "undefined" && content
       ? new ResizeObserver(() => {
         if (chatId) fitTranscript(container);
+        const widthChanged = clientWidth !== container.clientWidth;
+        if (widthChanged && smoothScrollRef.current) {
+          cancelSmoothScroll();
+        }
         // Correct the position before paint. Waiting for another animation
         // frame exposes earlier messages throughout a sidebar transition.
-        if (isPinnedToBottomRef.current) {
-          container.scrollTop = container.scrollHeight;
-        } else if (anchor && clientWidth !== container.clientWidth && anchor.row.parentElement === content) {
-          container.scrollTop += anchor.row.getBoundingClientRect().top
-            - container.getBoundingClientRect().top - anchor.offset;
+        if (!smoothScrollRef.current) {
+          if (isPinnedToBottomRef.current) {
+            container.scrollTop = container.scrollHeight;
+          } else if (anchor && widthChanged && anchor.row.parentElement === content) {
+            container.scrollTop += anchor.row.getBoundingClientRect().top
+              - container.getBoundingClientRect().top - anchor.offset;
+          }
         }
         recordLayout();
       })
@@ -195,12 +337,13 @@ export function useStickyBottomScroll(dependencies: DependencyList, chatId?: str
       container.removeEventListener("scroll", updatePinnedState);
       container.removeEventListener("scrollend", handleScrollEnd);
       container.removeEventListener("wheel", handleWheel);
+      container.removeEventListener("pointerdown", handlePointerDown);
       container.removeEventListener("keydown", handleKeyDown);
       container.removeEventListener("touchstart", handleTouchStart);
       container.removeEventListener("touchmove", handleTouchMove);
       observer?.disconnect();
     };
-  }, [visible, chatId, releaseBottomPin]);
+  }, [cancelSmoothScroll, visible, chatId, releaseBottomPin]);
 
   useLayoutEffect(() => {
     const resuming = visible && !wasVisibleRef.current;
@@ -208,18 +351,79 @@ export function useStickyBottomScroll(dependencies: DependencyList, chatId?: str
     if (!visible || !isDocumentVisible()) return;
     const container = containerRef.current;
     if (!container) return;
+
+    const prevScrollHeight = lastCommittedScrollHeightRef.current;
+    const nextScrollHeight = container.scrollHeight;
+    const clientHeight = container.clientHeight;
+    const maxScrollTop = Math.max(0, nextScrollHeight - clientHeight);
+    const addedHeight = prevScrollHeight > 0 ? nextScrollHeight - prevScrollHeight : 0;
+
     const pendingPrependScroll = pendingPrependScrollRef.current;
     if (pendingPrependScroll) {
       pendingPrependScrollRef.current = null;
       container.scrollTop = pendingPrependScroll.scrollTop
-        + container.scrollHeight
+        + nextScrollHeight
         - pendingPrependScroll.scrollHeight;
-    } else if (isPinnedToBottomRef.current) {
-      container.scrollTop = container.scrollHeight;
+      lastVisibleScrollTopRef.current = container.scrollTop;
+      lastCommittedScrollHeightRef.current = nextScrollHeight;
+      return;
+    }
+
+    if (catchUpScroll && addedHeight > 1) {
+      if (isPinnedToBottomRef.current) {
+        const content = contentRef.current;
+        const firstNewRow = catchUpScroll.firstNewRowIndex !== null
+          ? content?.children.item(catchUpScroll.firstNewRowIndex)
+          : null;
+        const firstNewTop = firstNewRow instanceof HTMLElement
+          ? container.scrollTop + firstNewRow.getBoundingClientRect().top - container.getBoundingClientRect().top
+          : null;
+        const fitsInViewport = addedHeight <= clientHeight * SHORT_CATCH_UP_VIEWPORT_RATIO
+          && (firstNewTop === null || maxScrollTop <= firstNewTop);
+
+        if (fitsInViewport) {
+          setShowJumpToLatest(false);
+          startSmoothScroll(container, maxScrollTop, {
+            pinOnFinish: true,
+            followBottom: true,
+            duration: 260,
+          });
+        } else {
+          isPinnedToBottomRef.current = false;
+          const prevScrollTop = container.scrollTop;
+          const targetTop = firstNewTop !== null
+            && (!catchUpScroll.hasGrownMessage || firstNewTop - prevScrollHeight <= clientHeight * 0.5)
+            ? Math.max(prevScrollTop, Math.min(maxScrollTop, firstNewTop - NEW_ENTRY_TOP_MARGIN_PX))
+            : Math.max(prevScrollTop, Math.min(maxScrollTop, prevScrollHeight - clientHeight * GROWN_MESSAGE_TOP_OFFSET_RATIO));
+          startSmoothScroll(container, targetTop, {
+            pinOnFinish: false,
+            followBottom: false,
+            duration: 300,
+          });
+          setShowJumpToLatest(maxScrollTop - targetTop > JUMP_BUTTON_THRESHOLD_PX);
+        }
+      } else {
+        if (resuming && container.scrollTop !== lastVisibleScrollTopRef.current) {
+          container.scrollTop = lastVisibleScrollTopRef.current;
+        }
+        if (maxScrollTop - container.scrollTop > JUMP_BUTTON_THRESHOLD_PX) {
+          setShowJumpToLatest(true);
+        }
+      }
+      lastCommittedScrollHeightRef.current = nextScrollHeight;
+      return;
+    }
+
+    if (isPinnedToBottomRef.current) {
+      if (!smoothScrollRef.current) {
+        container.scrollTop = nextScrollHeight;
+        lastVisibleScrollTopRef.current = container.scrollTop;
+      }
     } else if (resuming && container.scrollTop !== lastVisibleScrollTopRef.current) {
       container.scrollTop = lastVisibleScrollTopRef.current;
     }
-  }, [...dependencies, visible]);
+    lastCommittedScrollHeightRef.current = nextScrollHeight;
+  }, [...dependencies, visible, catchUpScroll, startSmoothScroll]);
 
   return {
     containerRef,
@@ -227,5 +431,7 @@ export function useStickyBottomScroll(dependencies: DependencyList, chatId?: str
     preserveScrollPosition,
     cancelPreservedScrollPosition,
     releaseBottomPin,
+    showJumpToLatest,
+    jumpToLatest,
   };
 }

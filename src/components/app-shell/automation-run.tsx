@@ -35,7 +35,8 @@ function StepConversation({ chatId, active }: { chatId: string; active: boolean 
     isActive={active} markdownEnabled={markdownEnabled} githubReferenceScope={githubReferenceScope}
     onLoadToolDetails={resource.loadToolDetails}
     hasOlderTranscript={transcript.hasOlder} onLoadMoreTranscript={resource.loadMoreTranscript}
-    onLoadFullTranscript={resource.loadFullTranscript} loadingTranscript={resource.loadingTranscript} />;
+    onLoadFullTranscript={resource.loadFullTranscript} loadingTranscript={resource.loadingTranscript}
+    isResyncing={resource.isResyncing} resyncVersion={resource.resyncVersion} />;
 }
 
 function StepTiming({ step, run, now }: { step: AutomationStepRun; run: AutomationRun; now: number }) {

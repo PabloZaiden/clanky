@@ -43,6 +43,8 @@ export interface ChatLifecycleResult {
   loadMoreTranscript: () => Promise<void>;
   loadFullTranscript: () => Promise<void>;
   loadingTranscript: boolean;
+  isResyncing: boolean;
+  resyncVersion: number;
   applyChatSnapshot: (nextChat: Chat) => void;
   markChatStarting: () => void;
   handleContinueFromHistory: () => Promise<boolean>;
@@ -62,6 +64,8 @@ export interface ChatTranscriptProps {
   onLoadMoreTranscript: () => Promise<void>;
   onLoadFullTranscript: () => Promise<void>;
   loadingTranscript: boolean;
+  isResyncing?: boolean;
+  resyncVersion?: number;
   onChatSnapshot: (nextChat: Chat) => void;
   onQuestionAnswerFocusChange: (focused: boolean) => void;
   transcriptionAvailable: boolean;
