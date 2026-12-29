@@ -11,6 +11,10 @@ import { ServerSettingsForm } from "../server-settings-form";
 import { WorkspaceMcpSection } from "../workspace-mcp";
 import { WorkspaceSecretsSection } from "../workspace-secrets";
 import {
+  hasManagedWorkspaceEnvironment,
+  WorkspaceEnvironmentSettingsSection,
+} from "../workspace-environment";
+import {
   AGENT_INSTRUCTIONS_MAX_LENGTH,
   AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE,
 } from "@/shared/agent-instructions";
@@ -31,11 +35,13 @@ const CATEGORIES: SettingsCategory[] = [
 ];
 
 export function WorkspaceSettingsForm({
-  workspace, status, onSave, onWorkspaceIconChanged, onTest,
+  workspace, status, executionHosts, provisioning, onNavigate,
+  onSave, onWorkspaceIconChanged, onTest,
   onDeleteWorkspace,
   saving = false, testing = false, remoteOnly = false,
   formId = "workspace-settings-form", onDeleted,
 }: WorkspaceSettingsFormProps) {
+  const managedEnvironment = hasManagedWorkspaceEnvironment(workspace);
   const model = useWorkspaceSettingsDraft(workspace);
   const [category, setCategory] = useState("general");
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -244,6 +250,14 @@ export function WorkspaceSettingsForm({
       keywords: ["tokens", "keys", "credentials", "passwords", "certificates"],
       targetId: "ws-secrets",
     },
+    ...(managedEnvironment ? [{
+      id: "ws-environment",
+      categoryId: "maintenance",
+      title: "Environment",
+      subtitle: "Maintenance",
+      keywords: ["container", "docker", "devcontainer", "start", "stop", "restart", "rebuild", "remove"],
+      targetId: "ws-environment",
+    }] : []),
     ...(onDeleteWorkspace ? [{
       id: "ws-delete-workspace",
       categoryId: "maintenance",
@@ -257,7 +271,7 @@ export function WorkspaceSettingsForm({
       title: "Maintenance",
       targetId: "ws-maintenance",
     }]),
-  ], [onDeleteWorkspace, onWorkspaceIconChanged, workspace.workspaceType]);
+  ], [managedEnvironment, onDeleteWorkspace, onWorkspaceIconChanged, workspace.workspaceType]);
 
   return (
     <SettingsLayout
@@ -302,7 +316,16 @@ export function WorkspaceSettingsForm({
       <div hidden={category !== "secrets"}>
         {category === "secrets" ? <WorkspaceSecretsSection workspaceId={workspace.id} /> : null}
       </div>
-      <div hidden={category !== "maintenance"}>
+      <div hidden={category !== "maintenance"} className="space-y-6">
+        {category === "maintenance" && managedEnvironment ? (
+          <WorkspaceEnvironmentSettingsSection
+            workspace={workspace}
+            executionHosts={executionHosts}
+            provisioning={provisioning}
+            onNavigate={onNavigate}
+            disabled={busy}
+          />
+        ) : null}
         <FormSection title="Maintenance" settingId="ws-maintenance">
           {onDeleteWorkspace ? <DeleteWorkspaceSection workspace={workspace} onDeleteWorkspace={onDeleteWorkspace}
             saving={busy} onDeleted={() => {

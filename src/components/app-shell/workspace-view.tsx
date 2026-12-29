@@ -3,12 +3,14 @@ import {
   supportsStandaloneSubscriptionLimits,
   type Automation,
   type Chat,
+  type ExecutionHostDescriptor,
   type PublicWorkspace,
   type SubscriptionLimitsSnapshot,
   type Workspace,
 } from "@/shared";
 import type { WorkspaceSubscriptionLimitsResponse } from "@/contracts/schemas/harness-usage";
 import type { useChats } from "../../hooks";
+import type { UseProvisioningJobResult } from "../../hooks/useProvisioningJob";
 import type { UseTerminalSessionsResult } from "../../hooks/useTerminalSessions";
 import { ActivityIcon, Badge, Button, EditIcon, SlidersIcon } from "../common";
 import {
@@ -35,6 +37,7 @@ import { normalizeGitHubRepositoryUrl } from "../../lib/github-repository-url";
 import { isWorkspaceReadOnly } from "@/shared/workspace";
 import { buildWorkspaceWorkItems } from "./shell-types";
 import { WorkspaceEnvironmentPanel } from "../WorkspaceEnvironmentPanel";
+import { hasManagedWorkspaceEnvironment } from "../workspace-environment";
 import { SshKeyAccess } from "../SshKeyAccess";
 import { useWorkspaceRepositories } from "../common/repository-base-fields";
 import { SubscriptionLimitsList } from "../token-usage";
@@ -297,6 +300,8 @@ function WorkspaceSubscriptionPanel({
 
 export function WorkspaceView({
   workspace,
+  executionHosts,
+  provisioning,
   relatedChats,
   relatedTerminalSessions,
   relatedAutomations,
@@ -310,6 +315,8 @@ export function WorkspaceView({
   showPrivateItems = false,
 }: {
   workspace: Workspace;
+  executionHosts?: readonly ExecutionHostDescriptor[];
+  provisioning?: Pick<UseProvisioningJobResult, "jobs" | "starting" | "error" | "startJob">;
   relatedChats: ReturnType<typeof useChats>["chats"];
   relatedTerminalSessions: UseTerminalSessionsResult["sessions"];
   relatedAutomations: Automation[];
@@ -430,6 +437,14 @@ export function WorkspaceView({
               </div>
             </Panel>
           ) : null}
+      {hasManagedWorkspaceEnvironment(workspace) ? (
+        <WorkspaceEnvironmentPanel
+          workspace={workspace}
+          executionHosts={executionHosts}
+          provisioning={provisioning}
+          onNavigate={onNavigate}
+        />
+      ) : null}
       <div className="grid items-start gap-5 @min-[740px]:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] @min-[740px]:gap-12">
         <div className="min-w-0 space-y-5">
           <DestinationSection data-testid="workspace-activity-card" title="Activity" icon={<ActivityIcon />}>
@@ -473,9 +488,6 @@ export function WorkspaceView({
         </DestinationSection>
       </div>
 
-      {workspace.sourceDirectory && workspace.provisioningHostBinding && (!workspace.access || workspace.access === "admin") ? (
-        <WorkspaceEnvironmentPanel workspaceId={workspace.id} name={workspace.name} />
-      ) : null}
       {subscriptionUsage || canRefreshSubscriptionLimits || !workspace.access || workspace.access === "admin" ? (
         <DestinationSection title="Workspace" icon={<SlidersIcon />}>
           {subscriptionUsage || canRefreshSubscriptionLimits ? (

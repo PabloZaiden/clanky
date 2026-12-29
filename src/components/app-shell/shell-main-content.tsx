@@ -552,6 +552,8 @@ function renderMainContent(props: ShellMainContentProps) {
     return (
       <WorkspaceView
         workspace={selectedWorkspace}
+        executionHosts={executionHosts}
+        provisioning={props.provisioning}
         relatedChats={relatedChats}
         relatedTerminalSessions={relatedTerminalSessions}
         relatedAutomations={relatedAutomations}
@@ -622,6 +624,8 @@ function renderMainContent(props: ShellMainContentProps) {
     return (
       <WorkspaceSettingsView
         selectedWorkspace={selectedWorkspace}
+        executionHosts={executionHosts}
+        provisioning={props.provisioning}
         workspaceSettings={workspaceSettings}
         dashboardData={dashboardData}
         refreshWorkspaces={refreshWorkspaces}
