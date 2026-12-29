@@ -438,7 +438,7 @@ export function WorkspaceView({
             ) : <EmptyState title="No active items" />}
           </DestinationSection>
           {historyItems.length > 0 ? (
-            <DestinationSection data-testid="workspace-history-card" title="History" icon={<DestinationIcon name="check" />}>
+            <DestinationSection data-testid="workspace-done-card" title="Done" icon={<DestinationIcon name="check" />}>
               <DataList>{historyItems.map((item) => renderWorkItem(item, { activity: true }))}</DataList>
             </DestinationSection>
           ) : null}
