@@ -28,8 +28,8 @@ test("an MCP client reads its project and a user approves a requested change", a
     const host = (await human<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
       .find((entry) => entry.ref["kind"] === "local");
     if (!host) throw new Error("Local execution host unavailable");
-    const longDescription = `Facturación y webhooks de suscripción para clientes — ${"scope ".repeat(95)}end`;
-    expect(Buffer.byteLength(longDescription, "utf8")).toBeGreaterThan(512);
+    const longDescription = `${"—".repeat(682)}ab`;
+    expect(Buffer.byteLength(longDescription, "utf8")).toBe(2048);
     const workspace = await human<{ id: string; description?: string }>("/api/workspaces", "POST", {
       name: "MCP project", description: `  ${longDescription}  `,
       directory: application.runDirectory, executionHost: host.ref,
@@ -39,6 +39,29 @@ test("an MCP client reads its project and a user approves a requested change", a
     expect(workspace.description).toBe(longDescription);
     const listedWorkspaces = await human<Array<{ id: string; description?: string }>>("/api/workspaces");
     expect(listedWorkspaces.find((entry) => entry.id === workspace.id)?.description).toBe(longDescription);
+    const compactBudgetPage = await human<{
+      items: Array<{ id?: string; name?: string; archived?: boolean; description?: string; code?: string }>;
+    }>("/api/workspaces?view=compact&maxBytes=1024&limit=1");
+    expect(compactBudgetPage.items[0]).toMatchObject({
+      id: workspace.id,
+      name: "MCP project",
+      archived: false,
+      code: "read_item_requires_details",
+    });
+    expect(compactBudgetPage.items[0]?.description).toBeUndefined();
+    await human("/api/provisioning-jobs", "POST", {
+      name: "MCP project",
+      description: "Only allowed when provisioning",
+      executionHost: host.ref,
+      repoUrl: "",
+      basePath: application.runDirectory,
+      devcontainerSubpath: null,
+      provider: "copilot",
+      adapter: "copilot",
+      mode: "restart",
+      targetDirectory: application.runDirectory,
+      workspaceId: workspace.id,
+    }, 400);
     const consentOptions = await human<{ workspaces: Array<{ id: string; name: string; description?: string }> }>(
       "/api/control/consent-options",
     );
@@ -72,7 +95,7 @@ test("an MCP client reads its project and a user approves a requested change", a
     expect(toolNames).not.toContain("clanky_exec_server");
     const page = await call<{ items: Array<{ id: string }> }>("clanky_list_chats", {});
     expect(page.items.map((entry) => entry.id)).toContain(chat.config.id);
-    const mcpWorkspaces = await call<{ items: Array<{ id: string; name?: string; description?: string }> }>(
+    const mcpWorkspaces = await call<{ items: Array<{ id: string; name?: string; description?: string; archived?: boolean }> }>(
       "clanky_list_workspaces",
       {},
     );
@@ -80,6 +103,7 @@ test("an MCP client reads its project and a user approves a requested change", a
       id: workspace.id,
       name: "MCP project",
       description: longDescription,
+      archived: false,
     });
     const generalCredential = await human<{ token: string }>("/api/control/credentials", "POST", {
       name: "General integration", grant: { level: "general" },
@@ -112,6 +136,8 @@ test("an MCP client reads its project and a user approves a requested change", a
         ok: true,
         data: { description: "Analytics pipelines and warehouse models" },
       });
+      if (!createdWorkspace.data?.id) throw new Error("Expected MCP-created workspace ID");
+      await human(`/api/workspaces/${encodeURIComponent(createdWorkspace.data.id)}`, "PUT", { archived: true });
       const allMcpWorkspacesResult = await generalClient.callTool({
         name: "clanky_list_workspaces",
         arguments: {},
@@ -120,11 +146,16 @@ test("an MCP client reads its project and a user approves a requested change", a
       const allMcpWorkspacesText = (allMcpWorkspacesResult.content as Array<{ type: string; text?: string }>)
         .find((entry) => entry.type === "text")?.text;
       const allMcpWorkspaces = JSON.parse(allMcpWorkspacesText ?? "{}") as {
-        items: Array<{ id: string; description?: string }>;
+        items: Array<{ id: string; description?: string; archived?: boolean }>;
       };
-      expect(allMcpWorkspaces.items.find((entry) => entry.id === workspace.id)?.description).toBe(longDescription);
-      expect(allMcpWorkspaces.items.find((entry) => entry.id === createdWorkspace.data?.id)?.description)
-        .toBe("Analytics pipelines and warehouse models");
+      expect(allMcpWorkspaces.items.find((entry) => entry.id === workspace.id)).toMatchObject({
+        description: longDescription,
+        archived: false,
+      });
+      expect(allMcpWorkspaces.items.find((entry) => entry.id === createdWorkspace.data?.id)).toMatchObject({
+        description: "Analytics pipelines and warehouse models",
+        archived: true,
+      });
     } finally {
       await generalClient.close().catch(() => {});
     }

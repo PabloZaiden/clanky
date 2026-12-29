@@ -34,7 +34,6 @@ export function GeneralSettingsSection({ workspace, draft, onChange, icon, iconC
             aria-label="Workspace description"
             rows={3}
             value={draft.description}
-            maxLength={WORKSPACE_DESCRIPTION_MAX_LENGTH}
             error={descriptionTooLong ? WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE : undefined}
             onChange={(event) => onChange({ description: event.currentTarget.value })}
           />

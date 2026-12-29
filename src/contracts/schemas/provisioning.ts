@@ -47,7 +47,10 @@ export const CreateProvisioningJobRequestSchema = z.object({
   /** For rebuild/restart: existing workspace ID */
   workspaceId: z.string().trim().nullable(),
   channel: WorkerUpdateModeSchema.optional(),
-}).strict().refine((data) => !data.sshKeyIds?.length || (data.mode === "provision" && !data.workspaceWorkerEnrollmentId), {
+}).strict().refine((data) => data.description === undefined || data.mode === "provision", {
+  message: "Workspace description can only be provided when provisioning a new workspace",
+  path: ["description"],
+}).refine((data) => !data.sshKeyIds?.length || (data.mode === "provision" && !data.workspaceWorkerEnrollmentId), {
   message: "Initial SSH keys can only be selected when provisioning a managed workspace",
   path: ["sshKeyIds"],
 }).refine((data) => AgentSettingsSchema.safeParse({ adapter: data.adapter, provider: data.provider }).success, {

@@ -2388,6 +2388,7 @@ Create a provisioning job.
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `name` | string | Yes | Provisioning job name |
+| `description` | string \| null | No | Optional short workspace description for `provision` mode (maximum 1,000 characters after trimming) |
 | `executionHost` | object | Yes | Provisioning host reference, such as `{ "kind": "local", "nodeId": "..." }` or `{ "kind": "mesh", "nodeId": "..." }`; new workspaces require an automatic managed worker |
 | `channel` | string | No | `default`, `stable`, or `latest` for the dedicated worker. New workspaces inherit the saved global channel in Default; Restart/Rebuild preserve the workspace's channel. Explicit choices persist only for that workspace. |
 | `workerEnrollmentRoute` | string | No | `direct` or `relay` for a new worker; when omitted, the controller selects its configured default |

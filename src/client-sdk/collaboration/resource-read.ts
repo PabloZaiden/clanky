@@ -79,7 +79,7 @@ export function fitReadText(text: string, fits: (part: string) => boolean): stri
 }
 
 const SUMMARY_FIELDS = [
-  "id", "name", "title", "description", "creator", "workspaceId", "chatId",
+  "id", "name", "title", "description", "archived", "creator", "workspaceId", "chatId",
   "automationId", "runId", "providerId", "modelId", "displayName", "kind", "type",
   "status", "createdAt", "updatedAt", "lastActivityAt", "startedAt", "completedAt",
   "directory", "resolvedDirectory", "targetDirectory", "workspaceAction",
@@ -117,11 +117,12 @@ export function compactResource(value: unknown): unknown {
   for (const field of SUMMARY_FIELDS) {
     const entry = state[field] ?? config[field];
     if (entry === undefined) continue;
-    const limit = field === "description" ? DESCRIPTION_FIELD_MAX_BYTES : SUMMARY_FIELD_MAX_BYTES;
-    if (readBytes(entry) <= limit) {
+    if (field === "description" && typeof entry === "string") {
+      summary[field] = utf8ByteLength(entry) <= DESCRIPTION_FIELD_MAX_BYTES
+        ? entry
+        : fitReadText(entry, (part) => utf8ByteLength(part) <= DESCRIPTION_FIELD_MAX_BYTES);
+    } else if (readBytes(entry) <= SUMMARY_FIELD_MAX_BYTES) {
       summary[field] = entry;
-    } else if (field === "description" && typeof entry === "string") {
-      summary[field] = fitReadText(entry, (part) => readBytes(part) <= limit);
     }
   }
   const harness = isReadRecord(state["harness"]) ? state["harness"] : undefined;
@@ -161,8 +162,8 @@ export function resourceKey(value: unknown): string {
 export function fitCompactMetadata(value: Record<string, unknown>, maxBytes: number): Record<string, unknown> {
   if (readBytes(value) <= maxBytes) return value;
   const result: Record<string, unknown> = { details: value["details"], code: "read_item_requires_details" };
-  const priority = ["id", "status", "needsInput", "interventionReasons", "stateUnavailable", "pendingQuestions", "pendingPermissions", "pendingInputs", "name", "description", "workspaceId"];
-  for (const key of [...priority, ...Object.keys(value).filter((key) => !priority.includes(key) && key !== "details")]) {
+  const priority = ["id", "status", "archived", "needsInput", "interventionReasons", "stateUnavailable", "pendingQuestions", "pendingPermissions", "pendingInputs", "name", "workspaceId", "description"];
+  for (const key of [...priority, ...Object.keys(value).filter((key) => !priority.includes(key) && key !== "details" && key !== "code")]) {
     if (value[key] !== undefined && readBytes({ ...result, [key]: value[key] }) <= maxBytes) result[key] = value[key];
   }
   return result;
@@ -235,8 +236,16 @@ export function collectionReadPage(input: {
       if (items.length) break;
       const details = isReadRecord(projected) && isReadRecord(projected["details"]) ? projected["details"]
         : { section: input.options.section ?? "details", item: keys[position - start] };
-      projected = { details, code: "read_item_requires_details" };
+      const itemBudget = maxBytes - readBytes(page(position + 1));
+      projected = isReadRecord(projected) && itemBudget > 0
+        ? fitCompactMetadata({ ...projected, details }, itemBudget)
+        : { details, code: "read_item_requires_details" };
       items.push(projected);
+      if (readBytes(page(position + 1)) > maxBytes) {
+        items.pop();
+        projected = { details, code: "read_item_requires_details" };
+        items.push(projected);
+      }
       if (readBytes(page(position + 1)) > maxBytes) throw new DomainError("read_budget_too_small", "Increase maxBytes for this page.");
     }
     position++;

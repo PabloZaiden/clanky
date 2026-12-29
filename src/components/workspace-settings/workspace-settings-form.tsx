@@ -124,9 +124,10 @@ export function WorkspaceSettingsForm({
     setSubmitting(true);
     try {
       if (model.settingsDirty) {
+        const descriptionChanged = submitted.description.trim() !== model.seed.description.trim();
         const success = await onSave({
           name: submitted.name.trim(),
-          description: submitted.description.trim(),
+          ...(descriptionChanged ? { description: submitted.description.trim() } : {}),
           archived: submitted.archived,
           allowClankyContext: submitted.allowClankyContext,
           allowWorktrees: submitted.allowWorktrees,

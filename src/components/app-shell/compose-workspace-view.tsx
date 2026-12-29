@@ -242,7 +242,6 @@ export function ComposeWorkspaceView(props: ComposeWorkspaceViewProps) {
             label="Description (optional)"
             rows={2}
             value={workspaceDescription}
-            maxLength={WORKSPACE_DESCRIPTION_MAX_LENGTH}
             error={descriptionTooLong ? WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE : undefined}
             onChange={(event) => setWorkspaceDescription(event.target.value)}
             placeholder="Short summary of what this workspace is for"
