@@ -128,7 +128,7 @@ function QuestionField({
   directSubmit, availableQueuedMessages, linkedQueuedMessage, focusNonce,
   canSubmit, submitting, onSubmit,
   onValues, onCustom, onAttachments, onProcessingChange, onSelectQueuedMessage, onUnlinkQueuedMessage,
-  voice, onDictate,
+  voice, canSendVoice, onDictate,
 }: {
   question: QuestionInfo; index: number; requestId: string; values: string[]; custom: string;
   disabled: boolean; numbered: boolean;
@@ -145,6 +145,7 @@ function QuestionField({
   onSelectQueuedMessage: (message: QueuedChatMessage) => void;
   onUnlinkQueuedMessage: () => void;
   voice?: UseVoiceRecorderResult;
+  canSendVoice: boolean;
   onDictate?: () => void;
 }) {
   const name = `question-${requestId}-${index}`;
@@ -239,7 +240,13 @@ function QuestionField({
           </span>
         </label>
       ))}
-      {voice ? <VoiceListeningPanel voice={voice} /> : question.custom !== false && (
+      {voice ? (
+        <VoiceListeningPanel
+          voice={voice}
+          sendLabel="Send answer"
+          sendDisabled={!canSendVoice}
+        />
+      ) : question.custom !== false && (
         <div className="space-y-1.5">
           <label htmlFor={inputId} className="sr-only">
             {label}
@@ -448,6 +455,8 @@ function QuestionForm({
   onChatSnapshot: (chat: Chat) => void;
 }) {
   const [values, setValues] = useState<string[][]>(() => request.questions.map(() => []));
+  const valuesRef = useRef(values);
+  valuesRef.current = values;
   const [drafts] = useState(() => request.questions.map((question, index) => {
     if (!allowsTextQuestionAnswer(question)) return;
     const id = answerDraftId(chatId, request.requestId, index);
@@ -475,24 +484,41 @@ function QuestionForm({
   const operation = useRef<AbortController | null>(null);
   useEffect(() => () => operation.current?.abort(), []);
   const disabled = readOnly || submitting || externalSubmitting || stopping || request.status !== "pending";
-  const answers = values.map((selection, index) => custom[index]?.trim() ? [...selection, custom[index]!] : selection);
+  const buildAnswers = (
+    nextValues: readonly string[][],
+    nextCustom: readonly string[],
+  ): string[][] => nextValues.map((selection, idx) => (
+    nextCustom[idx]?.trim() ? [...selection, nextCustom[idx]!] : selection
+  ));
+  const isQuestionAnswerValid = (
+    questionIndex: number,
+    answer: readonly string[],
+    customText: string,
+  ): boolean => {
+    const question = request.questions[questionIndex]!;
+    if (allowsTextQuestionAnswer(question) && customText.length > getQuestionAnswerLimit(question)) return false;
+    return answer.length > 0 || attachmentsRef.current[questionIndex]!.length > 0 || question.required === false;
+  };
+  const answers = buildAnswers(values, custom);
   const [voiceIndex, setVoiceIndex] = useState(0);
   const canDictate = transcriptionAvailable && !disabled;
+  const submitRef = useRef<(override?: { index: number; customText: string }) => Promise<void>>(async () => {});
   const voice = useVoiceRecorder({
     enabled: canDictate,
-    onTranscript(text) {
+    onTranscript(text, action) {
       if (!canDictate) return;
-      const current = custom[voiceIndex]!;
+      const current = customRef.current[voiceIndex]!;
       const answer = current && !/\s$/.test(current) ? `${current} ${text}` : current + text;
       updateCustom(voiceIndex, answer);
+      if (action === "send") {
+        void submitRef.current({ index: voiceIndex, customText: answer });
+      }
     },
   });
   const dictating = voice.status !== "idle";
-  const canSubmit = !disabled && !dictating && !processing.some(Boolean) && answers.every((answer, index) => {
-    const question = request.questions[index]!;
-    if (allowsTextQuestionAnswer(question) && custom[index]!.length > getQuestionAnswerLimit(question)) return false;
-    return answer.length > 0 || attachments[index]!.length > 0 || question.required === false;
-  });
+  const canSubmit = !disabled && !dictating && !processing.some(Boolean) && answers.every((answer, index) => (
+    isQuestionAnswerValid(index, answer, custom[index]!)
+  ));
   const cancelVoice = voice.cancel;
   useEffect(() => {
     if (dictating && !canDictate) cancelVoice();
@@ -646,8 +672,20 @@ function QuestionForm({
     fillFromQueuedMessage(index, queuedMessage);
   }
 
-  async function submit(): Promise<void> {
-    if (!canSubmit) return;
+  async function submit(override?: { index: number; customText: string }): Promise<void> {
+    const nextCustom = override
+      ? customRef.current.map((value, pos) => pos === override.index ? override.customText : value)
+      : customRef.current;
+    const nextValues = override && override.customText && !request.questions[override.index]!.multiple
+      ? valuesRef.current.map((value, pos) => pos === override.index ? [] : value)
+      : valuesRef.current;
+    const nextAnswers = buildAnswers(nextValues, nextCustom);
+    const allowed = override
+      ? (!disabled && !processing.some(Boolean) && nextAnswers.every((answer, pos) => (
+          isQuestionAnswerValid(pos, answer, nextCustom[pos]!)
+        )))
+      : canSubmit;
+    if (!allowed) return;
     const consumedQueuedMessageIds = [
       ...new Set(
         linkedQueuedIds.filter((id): id is string => id !== null && eligibleQueuedById.has(id)),
@@ -658,7 +696,8 @@ function QuestionForm({
     setSubmitting(true);
     setError(undefined);
     try {
-      const flatComposerAttachments = attachments.flat();
+      const currentAttachments = attachmentsRef.current;
+      const flatComposerAttachments = currentAttachments.flat();
       const uploadedFlat = flatComposerAttachments.length > 0
         ? await uploadComposerAttachments(
             `/api/chats/${encodeURIComponent(chatId)}`,
@@ -667,7 +706,7 @@ function QuestionForm({
           )
         : [];
       let uploadOffset = 0;
-      const uploadedGroups = attachments.map((group) =>
+      const uploadedGroups = currentAttachments.map((group) =>
         group.map(() => uploadedFlat[uploadOffset++]!),
       );
       const { chat } = await apiRequest<{ chat: Chat }>(
@@ -675,7 +714,7 @@ function QuestionForm({
         {
           method: "POST",
           body: JSON.stringify({
-            answers,
+            answers: nextAnswers,
             attachments: uploadedGroups,
             clientId: getClankyClientId(),
             ...(consumedQueuedMessageIds.length > 0 ? { consumedQueuedMessageIds } : {}),
@@ -686,7 +725,7 @@ function QuestionForm({
       );
       drafts.forEach((draft) => draft?.clear());
       setLinkedQueuedIds(request.questions.map(() => null));
-      attachments.forEach((group) => revokeComposerAttachments(group));
+      currentAttachments.forEach((group) => revokeComposerAttachments(group));
       setAttachments(request.questions.map(() => []));
       onChatSnapshot(chat);
     } catch (failure) {
@@ -695,6 +734,7 @@ function QuestionForm({
       if (!controller.signal.aborted) setSubmitting(false);
     }
   }
+  submitRef.current = submit;
 
   async function stopSubagent(): Promise<void> {
     if (readOnly || stopping || request.scope.kind !== "child") return;
@@ -732,6 +772,9 @@ function QuestionForm({
         }
         const availableQueued = eligibleQueuedMessages.filter((entry) => !excludedIds.has(entry.message.id));
         const directSubmit = request.questions.length === 1 && !question.multiple && Boolean(onDirectSubmitQueuedAnswer);
+        const canSendVoice = !disabled && !processing.some(Boolean) && answers.every((answer, pos) => (
+          pos === index || isQuestionAnswerValid(pos, answer, custom[pos]!)
+        ));
         return (
           <QuestionField key={index} question={question} index={index} requestId={request.requestId}
             numbered={request.questions.length > 1}
@@ -745,6 +788,7 @@ function QuestionForm({
             values={values[index]!} custom={custom[index]!} disabled={disabled || processing[index]!}
             attachments={attachments[index]!} otherAttachments={attachments.flatMap((group, position) => position === index ? [] : group)}
             voice={dictating && voiceIndex === index ? voice : undefined}
+            canSendVoice={canSendVoice}
             onDictate={canDictate && !dictating ? () => {
               setVoiceIndex(index);
               setError(undefined);

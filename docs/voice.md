@@ -264,12 +264,12 @@ camera remains available across platforms):
 
 ### Dictate from the composer
 
-Choose **Dictate** (the microphone). Confirm the recording to fill the editor
-or append a new paragraph after existing text. Your attachments stay in place.
-Cancel to discard only the recording. Review or edit the text before sending.
-If transcription fails, you can retry. While the agent is working, sending
-queues the message just like a typed draft. Live Voice and dictation cannot
-use audio at the same time.
+Choose **Dictate** (the microphone). Choose **Stop** to transcribe the
+recording into the editor (appending a new paragraph after existing text) for
+review, or **Send** to transcribe and send it directly. Your attachments stay
+in place. Cancel to discard only the recording. If transcription fails, you can
+retry. While the agent is working, sending queues the message just like a typed
+draft. Live Voice and dictation cannot use audio at the same time.
 
 Alternatively, hold the **send arrow** until a
 microphone button appears above it. Drag the mouse or finger onto that button
@@ -279,8 +279,8 @@ The gesture is unavailable while the conversation is active, another composer
 operation is busy, or Live owns audio.
 
 For a free-text answer to an agent's question, use **Dictate answer** beside
-the field. Confirming appends the transcription to that answer without
-sending it.
+the field. Choose **Stop** to append the transcription without sending, or
+**Send** to transcribe and submit the answer directly when the form is ready.
 
 ### Continuing and resetting a Live conversation
 

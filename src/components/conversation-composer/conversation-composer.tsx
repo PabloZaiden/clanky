@@ -116,6 +116,9 @@ function ConversationComposerInner(
   );
   const audioOwner = useVoiceAudioOwner();
   const canDictate = voice.available && !audioOwner && !controlsDisabled;
+  const sendLabel = active ? "Queue message" : "Send";
+  const sendDisabled = controlsDisabled
+    || (!active && selectedModel.length > 0 && !selectedModelEnabled);
   const voicePanelWasVisibleRef = useRef(false);
   const [effortTrayOpen, setEffortTrayOpen] = useState(false);
   const [discoveredVariants, setDiscoveredVariants] = useState<Record<string, string[]>>({});
@@ -235,7 +238,11 @@ function ConversationComposerInner(
         onErrorChange={setAttachmentError}
       />
       {showVoicePanel ? (
-        <VoiceListeningPanel voice={voice} />
+        <VoiceListeningPanel
+          voice={voice}
+          sendLabel={sendLabel}
+          sendDisabled={sendDisabled}
+        />
       ) : (
         <form
           ref={composerFormRef}
@@ -388,11 +395,8 @@ function ConversationComposerInner(
                   </FocusPreservingButton>
                 ) : (
                   <ComposerSendButton
-                    disabled={
-                      controlsDisabled
-                      || (!active && selectedModel.length > 0 && !selectedModelEnabled)
-                    }
-                    label={active ? "Queue message" : "Send"}
+                    disabled={sendDisabled}
+                    label={sendLabel}
                     empty={!hasContent && !hasModelChange}
                     onStartVoice={canDictate && !active ? voice.start : undefined}
                   >

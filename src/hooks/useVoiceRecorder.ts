@@ -14,10 +14,12 @@ export type VoiceRecorderStatus =
   | "transcribing"
   | "error";
 
+export type VoiceTranscriptAction = "draft" | "send";
+
 interface UseVoiceRecorderOptions {
   enabled: boolean;
   canStart?: () => boolean;
-  onTranscript: (text: string) => void;
+  onTranscript: (text: string, action: VoiceTranscriptAction) => void;
 }
 
 export interface UseVoiceRecorderResult {
@@ -29,6 +31,7 @@ export interface UseVoiceRecorderResult {
   start: () => Promise<void>;
   retry: () => Promise<void>;
   stop: () => void;
+  stopAndSend: () => void;
   cancel: () => void;
   dismissError: () => void;
 }
@@ -75,6 +78,8 @@ export function useVoiceRecorder({
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const retainedAudioRef = useRef<Blob | null>(null);
+  const pendingActionRef = useRef<VoiceTranscriptAction>("draft");
+  const stopRequestedRef = useRef(false);
   const recordedBytesRef = useRef(0);
   const recordingErrorRef = useRef<string | null>(null);
   const startedAtRef = useRef(0);
@@ -135,12 +140,14 @@ export function useVoiceRecorder({
     catch (error) { fail(String(error)); return; }
     const release = releaseAudioRef.current;
     if (audio.size <= 0) {
+      pendingActionRef.current = "draft";
       retainedAudioRef.current = null;
       setCanRetryTranscription(false);
       fail("No audio was captured.");
       return;
     }
     if (audio.size > VOICE_RECORDING_MAX_BYTES) {
+      pendingActionRef.current = "draft";
       retainedAudioRef.current = null;
       setCanRetryTranscription(false);
       fail("The recording exceeds the 20 MB limit.");
@@ -173,11 +180,13 @@ export function useVoiceRecorder({
         fail("No speech was detected in the recording.");
         return;
       }
-      onTranscriptRef.current(text);
+      const action = pendingActionRef.current;
+      pendingActionRef.current = "draft";
       retainedAudioRef.current = null;
       setCanRetryTranscription(false);
       setError(null);
       setStatus("idle");
+      onTranscriptRef.current(text, action);
     } catch (transcriptionError) {
       if (!mountedRef.current || controller.signal.aborted) {
         return;
@@ -197,12 +206,14 @@ export function useVoiceRecorder({
     if (recorderRef.current !== recorder) {
       return;
     }
+    stopRequestedRef.current = false;
     const chunks = chunksRef.current;
     const mimeType = recorder?.mimeType ?? "audio/webm";
     const recordingError = recordingErrorRef.current;
     clearRecorder();
     recordingErrorRef.current = null;
     if (recordingError) {
+      pendingActionRef.current = "draft";
       releaseOwnership();
       retainedAudioRef.current = null;
       if (mountedRef.current) {
@@ -214,6 +225,7 @@ export function useVoiceRecorder({
       return;
     }
     if (!mountedRef.current) {
+      pendingActionRef.current = "draft";
       releaseOwnership();
       return;
     }
@@ -225,18 +237,30 @@ export function useVoiceRecorder({
     void transcribeAudio(audio);
   }, [clearRecorder, transcribeAudio, releaseOwnership]);
 
-  const stop = useCallback((): void => {
+  const stopWithAction = useCallback((action: VoiceTranscriptAction): void => {
     const recorder = recorderRef.current;
-    if (!recorder || recorder.state === "inactive") {
+    if (!recorder || recorder.state === "inactive" || stopRequestedRef.current) {
       return;
     }
+    stopRequestedRef.current = true;
+    pendingActionRef.current = action;
     setStatus("transcribing");
     recorder.stop();
   }, []);
 
+  const stop = useCallback((): void => {
+    stopWithAction("draft");
+  }, [stopWithAction]);
+
+  const stopAndSend = useCallback((): void => {
+    stopWithAction("send");
+  }, [stopWithAction]);
+
   const cancel = useCallback((): void => {
     generationRef.current += 1;
     startLockGenerationRef.current = null;
+    stopRequestedRef.current = false;
+    pendingActionRef.current = "draft";
     recordingErrorRef.current = null;
     requestControllerRef.current?.abort();
     retainedAudioRef.current = null;
@@ -264,6 +288,8 @@ export function useVoiceRecorder({
     const generation = generationRef.current + 1;
     generationRef.current = generation;
     startLockGenerationRef.current = generation;
+    stopRequestedRef.current = false;
+    pendingActionRef.current = "draft";
     retainedAudioRef.current = null;
     setCanRetryTranscription(false);
     if (!enabled) {
@@ -387,6 +413,7 @@ export function useVoiceRecorder({
 
   const dismissError = useCallback((): void => {
     if (status === "error") {
+      pendingActionRef.current = "draft";
       retainedAudioRef.current = null;
       setCanRetryTranscription(false);
       setStatus("idle");
@@ -412,6 +439,7 @@ export function useVoiceRecorder({
     start,
     retry,
     stop,
+    stopAndSend,
     cancel,
     dismissError,
   };

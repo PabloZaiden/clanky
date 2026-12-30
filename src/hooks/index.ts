@@ -35,6 +35,7 @@ export {
   useVoiceRecorder,
   VOICE_MAX_RECORDING_MS,
   type VoiceRecorderStatus,
+  type VoiceTranscriptAction,
   type UseVoiceRecorderResult,
 } from "./useVoiceRecorder";
 export {
