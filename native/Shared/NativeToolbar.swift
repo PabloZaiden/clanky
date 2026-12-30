@@ -137,10 +137,23 @@ final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWit
         let scalePercent: Int
     }
 
-    private static let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
-    private static let maxTemplatePNGBytes = 256 * 1024
-    private static let minTemplatePNGPixels = 84
-    private static let maxTemplatePNGPixels = 512
+    private enum TemplateLoadError: LocalizedError {
+        case permanent(String)
+        case transient(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .permanent(let message), .transient(let message):
+                return message
+            }
+        }
+    }
+
+    nonisolated private static let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    nonisolated private static let maxTemplatePNGBytes = 256 * 1024
+    nonisolated private static let minTemplatePNGPixels = 84
+    nonisolated private static let maxTemplatePNGPixels = 512
+    private static let maxOptionalTemplateAttempts = 2
 
     @Published private(set) var snapshot: NativeToolbarSnapshot?
     @Published private(set) var placement: Placement = .unavailable
@@ -148,6 +161,9 @@ final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWit
     @Published private(set) var templateImages: [URL: UIImage] = [:]
     @Published private(set) var backgroundColor: UIColor = .clear
     private var renderedTemplateImages: [TemplateImageCacheKey: UIImage] = [:]
+    private var permanentlyFailedTemplates: Set<URL> = []
+    private var optionalTemplateAttempts: [URL: Int] = [:]
+    private var inFlightOptionalTemplates: Set<URL> = []
     private var generation = 0
     private weak var webView: WKWebView?
     private var onError: ((String) -> Void)?
@@ -208,7 +224,7 @@ final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWit
         } == true
     }
 
-    private static func decodeTemplatePNG(_ data: Data) -> UIImage? {
+    nonisolated private static func decodeTemplatePNG(_ data: Data) -> UIImage? {
         guard data.count >= pngSignature.count,
               data.count <= maxTemplatePNGBytes,
               data.prefix(pngSignature.count).elementsEqual(pngSignature),
@@ -220,6 +236,56 @@ final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWit
             return nil
         }
         return image
+    }
+
+    nonisolated private static func fetchTemplatePNG(from url: URL) async throws -> UIImage {
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 5))
+        } catch {
+            throw TemplateLoadError.transient("Unable to load the bundled template toolbar icon.")
+        }
+        guard let statusCode = (response as? HTTPURLResponse)?.statusCode else {
+            throw TemplateLoadError.transient("Unable to load the bundled template toolbar icon.")
+        }
+        guard statusCode == 200 else {
+            if (400..<500).contains(statusCode) {
+                throw TemplateLoadError.permanent("Unable to load the bundled template toolbar icon.")
+            }
+            throw TemplateLoadError.transient("Unable to load the bundled template toolbar icon.")
+        }
+        guard let image = decodeTemplatePNG(data) else {
+            throw TemplateLoadError.permanent("Unable to load the bundled template toolbar icon.")
+        }
+        return image
+    }
+
+    private func loadOptionalTemplateImages(_ urls: Set<URL>) {
+        for url in urls {
+            guard templateImages[url] == nil,
+                  !permanentlyFailedTemplates.contains(url),
+                  !inFlightOptionalTemplates.contains(url),
+                  optionalTemplateAttempts[url, default: 0] < Self.maxOptionalTemplateAttempts else {
+                continue
+            }
+            inFlightOptionalTemplates.insert(url)
+            optionalTemplateAttempts[url, default: 0] += 1
+            Task { [weak self] in
+                do {
+                    let image = try await Self.fetchTemplatePNG(from: url)
+                    self?.inFlightOptionalTemplates.remove(url)
+                    self?.templateImages[url] = image
+                } catch let error as TemplateLoadError {
+                    self?.inFlightOptionalTemplates.remove(url)
+                    if case .permanent = error {
+                        self?.permanentlyFailedTemplates.insert(url)
+                    }
+                } catch {
+                    self?.inFlightOptionalTemplates.remove(url)
+                }
+            }
+        }
     }
 
     func renderedTemplateImage(for url: URL, pointSize: CGFloat, displayScale: CGFloat) -> UIImage? {
@@ -341,6 +407,7 @@ final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWit
             let requiredTemplateURLs = Set(items.compactMap { item in
                 item.systemImage == nil ? item.templateImageURL : nil
             })
+            let optionalTemplateURLs = templateImageURLs.subtracting(requiredTemplateURLs)
             guard imageURLs.union(templateImageURLs).allSatisfy({
                 $0.scheme == origin.scheme && $0.host == origin.host &&
                     $0.port == origin.port && $0.user == nil && $0.password == nil
@@ -353,7 +420,7 @@ final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWit
             Task {
                 do {
                     var loaded = images
-                    var loadedTemplates = templateImages
+                    var loadedTemplates: [URL: UIImage] = [:]
                     if supported {
                         for url in imageURLs where loaded[url] == nil {
                             let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 5))
@@ -365,20 +432,17 @@ final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWit
                             }
                             loaded[url] = image
                         }
-                        for url in templateImageURLs where loadedTemplates[url] == nil {
+                        for url in requiredTemplateURLs where templateImages[url] == nil && loadedTemplates[url] == nil {
+                            if permanentlyFailedTemplates.contains(url) {
+                                throw TemplateLoadError.permanent("Unable to load the bundled template toolbar icon.")
+                            }
                             do {
-                                let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 5))
-                                guard (response as? HTTPURLResponse)?.statusCode == 200,
-                                      let image = Self.decodeTemplatePNG(data) else {
-                                    throw NSError(domain: "Clanky.NativeToolbar", code: 2, userInfo: [
-                                        NSLocalizedDescriptionKey: "Unable to load the bundled template toolbar icon."
-                                    ])
+                                loadedTemplates[url] = try await Self.fetchTemplatePNG(from: url)
+                            } catch let error as TemplateLoadError {
+                                if case .permanent = error {
+                                    permanentlyFailedTemplates.insert(url)
                                 }
-                                loadedTemplates[url] = image
-                            } catch {
-                                if requiredTemplateURLs.contains(url) {
-                                    throw error
-                                }
+                                throw error
                             }
                         }
                     }
@@ -387,11 +451,13 @@ final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWit
                         return
                     }
                     if loaded.count != images.count { images = loaded }
-                    if loadedTemplates.count != templateImages.count {
-                        templateImages = loadedTemplates
-                        renderedTemplateImages.removeAll()
+                    if !loadedTemplates.isEmpty {
+                        templateImages.merge(loadedTemplates) { current, _ in current }
                     }
                     if snapshot != next { snapshot = next }
+                    if supported, !optionalTemplateURLs.isEmpty {
+                        loadOptionalTemplateImages(optionalTemplateURLs)
+                    }
                     replyHandler(supported, nil)
                 } catch {
                     if generation == publication { clear() }
