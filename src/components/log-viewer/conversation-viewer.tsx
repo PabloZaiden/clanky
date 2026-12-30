@@ -374,6 +374,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
     }
 
     let settleTimerId: ReturnType<typeof setTimeout> | null = null;
+    let wheelActiveUntil = 0;
 
     const clearSettleTimer = () => {
       if (settleTimerId !== null) {
@@ -387,6 +388,16 @@ const ConversationPresentation = memo(function ConversationPresentation({
       return container.scrollTop < 0 || container.scrollTop > maxScrollTop + 1;
     };
 
+    const hasRemainingContainerTouch = (touches: TouchList) => {
+      for (let index = 0; index < touches.length; index += 1) {
+        const target = touches[index]?.target;
+        if (target instanceof Node && container.contains(target)) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     const markScrollSettled = () => {
       clearSettleTimer();
       isScrollSettlingRef.current = false;
@@ -398,7 +409,12 @@ const ConversationPresentation = memo(function ConversationPresentation({
       isScrollSettlingRef.current = true;
       settleTimerId = setTimeout(() => {
         settleTimerId = null;
-        if (isTouchActiveRef.current || isOverscrolled() || isSmoothScrolling()) {
+        if (
+          isTouchActiveRef.current
+          || isOverscrolled()
+          || isSmoothScrolling()
+          || performance.now() < wheelActiveUntil
+        ) {
           scheduleSettleCheck(OVERSCROLL_RECHECK_DELAY_MS);
           return;
         }
@@ -419,7 +435,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
     };
 
     const handleTouchEnd = (event: TouchEvent) => {
-      if (event.touches.length > 0) {
+      if (hasRemainingContainerTouch(event.touches)) {
         return;
       }
       isTouchActiveRef.current = false;
@@ -438,18 +454,18 @@ const ConversationPresentation = memo(function ConversationPresentation({
       if (event.defaultPrevented || !event.deltaY) {
         return;
       }
-      const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
-      const canMove = (event.deltaY < 0 && container.scrollTop > 0)
-        || (event.deltaY > 0 && container.scrollTop < maxScrollTop);
-      if (!canMove) {
-        return;
-      }
+      wheelActiveUntil = performance.now() + SCROLL_SETTLE_DELAY_MS;
       onHydrationPauseRef.current?.();
       scheduleSettleCheck(SCROLL_SETTLE_DELAY_MS);
     };
 
     const handleScrollEnd = () => {
-      if (isTouchActiveRef.current || isOverscrolled() || isSmoothScrolling()) {
+      if (
+        isTouchActiveRef.current
+        || isOverscrolled()
+        || isSmoothScrolling()
+        || performance.now() < wheelActiveUntil
+      ) {
         return;
       }
       markScrollSettled();
