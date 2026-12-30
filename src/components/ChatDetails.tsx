@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { type TranscriptFileLinkContext, type TranscriptFileLinkTarget } from "./log-viewer";
 import {
   getChatWorkspaceId,
@@ -171,9 +171,39 @@ export function ChatDetails({
     : null;
   const chat = preservedSnapshot ? preservedSnapshot.chat : liveChat;
   const transcript = preservedSnapshot ? preservedSnapshot.transcript : liveTranscript;
+  const [readyChatId, setReadyChatId] = useState<string | null>(null);
+  const contentReady = readyChatId === chatId;
+  const hasChatContent = Boolean(chat && (!loading || transcript.revision));
+  useEffect(() => {
+    if (!hasChatContent || contentReady) {
+      return;
+    }
+    if (
+      typeof window === "undefined"
+      || typeof window.requestAnimationFrame !== "function"
+      || (typeof document !== "undefined" && document.visibilityState === "hidden")
+    ) {
+      startTransition(() => {
+        setReadyChatId(chatId);
+      });
+      return;
+    }
+    // Let the route transition and header paint before mounting the full transcript.
+    let frameId: number | null = window.requestAnimationFrame(() => {
+      frameId = null;
+      startTransition(() => {
+        setReadyChatId(chatId);
+      });
+    });
+    return () => {
+      if (frameId !== null) {
+        window.cancelAnimationFrame(frameId);
+      }
+    };
+  }, [chatId, contentReady, hasChatContent]);
   const noteChatPaint = useCallback(() => notePerformanceChatOpenPaint(chatId), [chatId]);
   usePerformanceContent("chat", !isEmbedded && contentView === "conversation"
-    && Boolean(chat && transcript.revision) && !activityVisible, transcript.position, transcriptPositionRevision, { onPaint: noteChatPaint });
+    && Boolean(chat && transcript.revision) && contentReady && !activityVisible, transcript.position, transcriptPositionRevision, { onPaint: noteChatPaint });
   useEffect(() => {
     if (!isEmbedded && notFound && !isDeleting) {
       onMissingEntity?.();
@@ -565,6 +595,10 @@ export function ChatDetails({
         </div>
       </div>
     );
+  }
+
+  if (!contentReady) {
+    return <ChatLoadingState routePending={!isEmbedded} />;
   }
 
   const authBannerTarget = (() => {
