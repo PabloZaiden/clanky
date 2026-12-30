@@ -134,6 +134,7 @@ final class WebContentView: UIView {
     }
 
     func setAwaitingPagePaint(_ waiting: Bool) {
+        guard awaitingPagePaint != waiting else { return }
         awaitingPagePaint = waiting
         if waiting {
             webView.alpha = 0
@@ -210,6 +211,7 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
     }
     private var transfers: [ObjectIdentifier: Transfer] = [:]
     private var stopped = false
+    private var navigationGeneration: UInt64 = 0
     #if os(iOS)
     private var microphoneCaptureObservation: NSKeyValueObservation?
     private weak var contentView: WebContentView?
@@ -232,6 +234,46 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
         #else
         webView.alphaValue = waiting ? 0 : 1
         #endif
+    }
+
+    private func waitForThemedPaint(in webView: WKWebView, generation: UInt64) {
+        // Reveal only after stylesheets load and at least one styled frame has painted
+        // (two rAF ticks: first before paint, second after paint), without waiting on
+        // slow subresources like eager images that can delay didFinish.
+        let script = """
+        await new Promise((resolve) => {
+          const afterPaint = () => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
+          const waitForStyles = () => {
+            const pending = Array.from(document.querySelectorAll('link[rel="stylesheet"]'))
+              .filter((el) => !el.disabled && !el.sheet);
+            if (pending.length === 0) {
+              afterPaint();
+              return;
+            }
+            let remaining = pending.length;
+            const done = () => {
+              if (--remaining === 0) afterPaint();
+            };
+            for (const el of pending) {
+              el.addEventListener('load', done, { once: true });
+              el.addEventListener('error', done, { once: true });
+            }
+          };
+          if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', waitForStyles, { once: true });
+          } else {
+            waitForStyles();
+          }
+        });
+        """
+        webView.callAsyncJavaScript(script, arguments: [:], in: nil, in: .defaultClient) { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self, !self.stopped, self.navigationGeneration == generation else { return }
+                if case .success = result {
+                    self.setAwaitingPagePaint(false)
+                }
+            }
+        }
     }
 
     func attach() -> WKWebView {
@@ -469,6 +511,7 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard !stopped else { return }
         if webView === browser.webView {
+            navigationGeneration &+= 1
             setAwaitingPagePaint(true)
             browser.contentProcessTerminated()
         } else if browser.popup?.webView === webView {
@@ -489,10 +532,13 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard !stopped, webView === browser.webView else { return }
+        navigationGeneration &+= 1
+        let generation = navigationGeneration
         setAwaitingPagePaint(true)
         if let url = webView.url {
             browser.rememberConnection(url)
         }
+        waitForThemedPaint(in: webView, generation: generation)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
