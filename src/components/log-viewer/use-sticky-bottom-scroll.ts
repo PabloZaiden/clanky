@@ -153,6 +153,7 @@ export function useStickyBottomScroll(
   } | null>(null);
   const lastProgrammaticPrependScrollRef = useRef<{ scrollTop: number; expiresAt: number } | null>(null);
   const prependScrollRemainderRef = useRef(0);
+  const prependSubpixelPadRef = useRef(0);
   const syncRecordedLayoutRef = useRef<(() => void) | null>(null);
   const smoothScrollRef = useRef<ActiveSmoothScroll | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
@@ -306,6 +307,8 @@ export function useStickyBottomScroll(
     pendingAnchorPrependRef.current = null;
     lastProgrammaticPrependScrollRef.current = null;
     prependScrollRemainderRef.current = 0;
+    prependSubpixelPadRef.current = 0;
+    contentRef.current?.style.removeProperty("--prepend-subpixel-pad");
     if (container && container.style.overflowAnchor === "none") {
       container.style.overflowAnchor = "";
     }
@@ -520,6 +523,25 @@ export function useStickyBottomScroll(
             const nextTopInContent = pendingAnchorPrepend.element.getBoundingClientRect().top
               - content.getBoundingClientRect().top;
             const deltaY = nextTopInContent - pendingAnchorPrepend.prevTopInContent;
+            let adjustedDelta = deltaY;
+            if (deltaY !== 0) {
+              // Absorb fractional prepended height in top padding ([0, 1) CSS px) so every
+              // batch shifts content by an exact integer CSS pixel and integer-quantized
+              // scrollTop (e.g. WebKit / 3x Retina) never vibrates visible text by ±1px.
+              const frac = deltaY - Math.floor(deltaY);
+              let nextExtraPad = ((prependSubpixelPadRef.current - frac) % 1 + 1) % 1;
+              if (nextExtraPad < 1e-4 || 1 - nextExtraPad < 1e-4) {
+                nextExtraPad = 0;
+              }
+              const padDelta = nextExtraPad - prependSubpixelPadRef.current;
+              prependSubpixelPadRef.current = nextExtraPad;
+              if (nextExtraPad > 0) {
+                content.style.setProperty("--prepend-subpixel-pad", `${nextExtraPad}px`);
+              } else {
+                content.style.removeProperty("--prepend-subpixel-pad");
+              }
+              adjustedDelta = Math.round(deltaY + padDelta);
+            }
             if (isPinnedToBottomRef.current && !smoothScrollRef.current) {
               container.scrollTop = container.scrollHeight;
               prependScrollRemainderRef.current = 0;
@@ -527,19 +549,19 @@ export function useStickyBottomScroll(
                 scrollTop: container.scrollTop,
                 expiresAt: performance.now() + 120,
               };
-            } else if (deltaY !== 0) {
+            } else if (adjustedDelta !== 0) {
               // Guard against double-shifting if the browser applied native scroll anchoring
               // despite overflow-anchor: none.
               const actualScrollChange = container.scrollTop - pendingAnchorPrepend.prevScrollTop;
-              const nativeAnchorHandled = deltaY > 0 && Math.abs(actualScrollChange - deltaY) <= 2;
-              const adjustment = nativeAnchorHandled ? deltaY - actualScrollChange : deltaY;
+              const nativeAnchorHandled = adjustedDelta > 0 && Math.abs(actualScrollChange - adjustedDelta) <= 2;
+              const adjustment = nativeAnchorHandled ? adjustedDelta - actualScrollChange : adjustedDelta;
               if (smoothScrollRef.current) {
                 smoothScrollRef.current.startTop += adjustment;
                 smoothScrollRef.current.targetTop += adjustment;
               }
               const desiredScrollTop = container.scrollTop + adjustment + prependScrollRemainderRef.current;
               container.scrollTop = desiredScrollTop;
-              // Carry subpixel rounding error forward so drift stays bounded <= 0.5px across batches.
+              // Carry any residual subpixel rounding error forward so drift stays bounded.
               prependScrollRemainderRef.current = desiredScrollTop - container.scrollTop;
               lastProgrammaticPrependScrollRef.current = {
                 scrollTop: container.scrollTop,

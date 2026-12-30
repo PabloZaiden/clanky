@@ -53,7 +53,7 @@
 .clanky-thread-history {
   --thread-gutter: 20px;
   --thread-gutter-end: var(--thread-gutter);
-  padding: 4px var(--thread-gutter-end) 10px var(--thread-gutter);
+  padding: calc(4px + var(--prepend-subpixel-pad, 0px)) var(--thread-gutter-end) 10px var(--thread-gutter);
 }
 
 /* A non-overlay scrollbar consumes part of the composer's end gutter. */
