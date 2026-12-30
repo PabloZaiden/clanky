@@ -133,7 +133,7 @@ export interface VoiceSettings {
   };
   languageHints: VoiceLanguageHint[];
   capabilities: Record<VoiceCapability, VoiceCapabilityStatus>;
-  piper: {
+  localSpeech: {
     available: boolean;
   };
   live: LiveVoiceSettings;

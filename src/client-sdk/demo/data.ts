@@ -146,7 +146,7 @@ const unconfiguredVoice = {
 export const DEMO_VOICE: VoiceSettings = {
   baseUrl: "", apiKeyConfigured: false, models: { transcription: "", text: "" }, languageHints: [],
   capabilities: { transcription: unconfiguredVoice, text: unconfiguredVoice, live: unconfiguredVoice },
-  piper: { available: false },
+  localSpeech: { available: false },
   live: { useVoiceProvider: true, baseUrl: "", apiKeyConfigured: false, model: "", voice: "", personalInstructions: "", configured: false, globalConfigured: false },
 };
 

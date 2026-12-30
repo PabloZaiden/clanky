@@ -166,7 +166,7 @@ export function useVoicePlayback(): UseVoicePlaybackResult {
   }, [releaseAudio]);
 
   const retryPlayback = useCallback(async (): Promise<void> => {
-    try { releaseOwnershipRef.current ??= acquireVoiceAudio("piper", stop); }
+    try { releaseOwnershipRef.current ??= acquireVoiceAudio("speech", stop); }
     catch (error) { notifyError(String(error)); return; }
     const recovery = playbackRecovery;
     const audio = audioRef.current;
@@ -210,7 +210,7 @@ export function useVoicePlayback(): UseVoicePlaybackResult {
       return;
     }
     stop();
-    try { releaseOwnershipRef.current = acquireVoiceAudio("piper", stop); }
+    try { releaseOwnershipRef.current = acquireVoiceAudio("speech", stop); }
     catch (error) { notifyError(String(error)); return; }
     unlockAudio();
     activeKeyRef.current = key;

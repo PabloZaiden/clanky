@@ -540,11 +540,17 @@ export function useConversationComposer({
     }
   }
 
+  const submitMessageRef = useRef(submitMessage);
+  submitMessageRef.current = submitMessage;
+
   const { registerDraft, cancel: cancelVoice } = voice;
-  useEffect(() => registerDraft((text) => {
+  useEffect(() => registerDraft((text, action) => {
     const current = messageRef.current;
     const separator = current.endsWith("\n\n") ? "" : current.endsWith("\n") ? "\n" : "\n\n";
     setMessage(current.trim() ? `${current}${separator}${text}` : text);
+    if (action === "send") {
+      void submitMessageRef.current();
+    }
   }), [setMessage, registerDraft]);
 
   useEffect(() => cancelVoice, [cancelVoice, draftId]);

@@ -89,6 +89,8 @@ export function HomeComposer({
   const [uploadProgress, setUploadProgress] = useState<AttachmentUploadProgress | null>(null);
   const attachmentControlRef = useRef<ImageAttachmentControlHandle | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const messageRef = useRef(message);
+  messageRef.current = message;
   const attachmentsRef = useRef<ComposerAttachment[]>(attachments);
   attachmentsRef.current = attachments;
 
@@ -96,15 +98,6 @@ export function HomeComposer({
   const showVoicePanel = voice.status !== "idle";
   const audioOwner = useVoiceAudioOwner();
   const { surfaceRef, measureRef } = useComposerLayout(textareaRef, message, !showVoicePanel);
-
-  useEffect(() => {
-    const unregister = voice.registerDraft((transcript) => {
-      setMessage((current) => appendVoiceTranscript(current, transcript));
-      setSubmissionError(null);
-      requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
-    });
-    return unregister;
-  }, [voice]);
 
   useEffect(() => {
     onDraftChange?.(message.trim().length > 0 || attachments.length > 0);
@@ -134,16 +127,16 @@ export function HomeComposer({
     attachmentControlRef.current?.handlePaste(event);
   }, []);
 
-  const submitCurrent = useCallback(async () => {
-    if (submitting || !hasContent) return;
+  const submitCurrent = useCallback(async (promptOverride?: string) => {
+    const promptToSend = (promptOverride ?? messageRef.current).trim();
+    const attachmentsToSend = attachmentsRef.current;
+    if (submitting || (promptToSend.length === 0 && attachmentsToSend.length === 0)) return;
     if (!target) {
       setSubmissionError("Choose a workspace to send this message.");
       onOpenWorkspacePicker();
       return;
     }
 
-    const promptToSend = message.trim();
-    const attachmentsToSend = attachments;
     setSubmitting(true);
     setSubmissionError(null);
     setUploadProgress(null);
@@ -163,6 +156,7 @@ export function HomeComposer({
           attachments: attachmentsToSend,
         });
       }
+      messageRef.current = "";
       setMessage("");
       setAttachments([]);
       setAttachmentError(null);
@@ -175,15 +169,28 @@ export function HomeComposer({
       setUploadProgress(null);
     }
   }, [
-    attachments,
-    hasContent,
-    message,
     onOpenWorkspacePicker,
     onSubmitAuto,
     onSubmitWorkspace,
     submitting,
     target,
   ]);
+
+  const submitCurrentRef = useRef(submitCurrent);
+  submitCurrentRef.current = submitCurrent;
+
+  const { registerDraft } = voice;
+  useEffect(() => registerDraft((transcript, action) => {
+    const nextMessage = appendVoiceTranscript(messageRef.current, transcript);
+    messageRef.current = nextMessage;
+    setMessage(nextMessage);
+    setSubmissionError(null);
+    if (action === "send") {
+      void submitCurrentRef.current(nextMessage);
+      return;
+    }
+    requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
+  }), [registerDraft]);
 
   const handleSubmit = useCallback((event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -217,7 +224,10 @@ export function HomeComposer({
         onErrorChange={setAttachmentError}
       />
       {showVoicePanel ? (
-        <VoiceListeningPanel voice={voice} />
+        <VoiceListeningPanel
+          voice={voice}
+          sendDisabled={controlsDisabled || target === null}
+        />
       ) : (
         <form onSubmit={handleSubmit}>
           <div className="clanky-composer-dock !p-0">

@@ -9,7 +9,10 @@ z.config({ jitless: true });
 
 try {
   const args = Bun.argv.slice(2);
-  if (args[0] === "auth" && ["setup", "status", "help"].includes(args[1] ?? "")) {
+  if (args[0] === "_local-tts-worker") {
+    const { runLocalTtsWorkerCli } = await import("./core/local-tts-worker");
+    process.exitCode = await runLocalTtsWorkerCli();
+  } else if (args[0] === "auth" && ["setup", "status", "help"].includes(args[1] ?? "")) {
     const { runLocalAuthCommand } = await import("./cli/auth-setup");
     const result = await runLocalAuthCommand(args.slice(1));
     if (result.output !== undefined) process.stdout.write(`${result.output}\n`);

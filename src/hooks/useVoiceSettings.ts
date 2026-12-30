@@ -37,7 +37,7 @@ function createDefaultSettings(): VoiceSettings {
       text: createDefaultCapability(),
       live: createDefaultCapability(),
     },
-    piper: { available: false },
+    localSpeech: { available: false },
     live: {
       useVoiceProvider: true,
       baseUrl: "",
