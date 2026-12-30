@@ -66,8 +66,28 @@ red styling without duplicating them below). Render remaining actions in native
 SwiftUI `Section`s with optional `groupLabel` headers on non-destructive
 groups, merging items that share a `group` key and keeping remaining destructive
 actions headerless and last using SwiftUI's `.destructive` role without
-overriding their red tint. Do not create separate capsules. Use semantic labels
-and SF Symbols so actions remain recognizable in the menu. On macOS, the shell also bridges `window.webappNativeContextMenu` to
+overriding their red tint. Do not create separate capsules. Use semantic labels and SF Symbols (`systemImage`) by default so actions remain
+recognizable in the toolbar and menu. Built-in SF Symbols are free, already
+supported and tested, and adapt automatically across display scales and Dynamic
+Type. Use `templateImageURL` strictly as a last resort when no suitable SF
+Symbol exists, and always keep `systemImage` populated as a fallback for older
+iOS binaries or asset-load failures.
+
+Custom `templateImageURL` assets must be same-origin bundled monochrome
+alpha-mask PNGs (`image/png`, single-color ink on transparent background,
+`<= 256 KiB`). Based on measured iOS 27.2 Duo toolbar metrics (`UIScreen.scale = 3.0`,
+toolbar SF Symbols `24.7–30.7 pt` and Home logo `28 × 28 pt`; menu SF Symbols
+`19.3–23.7 pt`), logical target sizes are `28 × 28 pt` on the toolbar and
+`22 × 22 pt` inside the page-actions `Menu`. Export custom template PNGs at
+`84 × 84 px` (`28 × 28 pt` at `@3x`; minimum `84 px` longest edge to prevent
+blurry upscaling, maximum `512 × 512 px`). `NativeToolbar` validates the
+same-origin URL, PNG signature and pixel bounds, then resamples the `CGImage`
+with high-quality aspect-fit at the active `@Environment(\.displayScale)` into
+`.alwaysTemplate` mode (1:1 on `@3x` toolbar slots, crisp downsampling on `@2x`,
+inside `22 × 22 pt` menus, or for supersampled assets) so icons inherit native
+accent, active, disabled and `.destructive` tinting.
+
+On macOS, the shell also bridges `window.webappNativeContextMenu` to
 AppKit `NSMenu` with SF Symbols, `NSMenuItem.sectionHeader(title:)` group
 headers, section separators, and red destructive items for sidebar and file-tree
 right-click menus.
