@@ -10,10 +10,11 @@ import { request as httpRequest, type IncomingMessage, type RequestOptions } fro
 import { request as httpsRequest } from "node:https";
 import pngToIco from "png-to-ico";
 import { PNG, type PNGWithMetadata } from "pngjs";
-import type {
-  Workspace,
-  WorkspaceIconMetadata,
-  WorkspaceIconMimeType,
+import {
+  WORKSPACE_ICON_MAX_BYTES,
+  type Workspace,
+  type WorkspaceIconMetadata,
+  type WorkspaceIconMimeType,
 } from "@/shared/workspace";
 import type { WorkspaceIconCandidate } from "@/contracts/schemas";
 import { isPublicIpAddress } from "@/shared/ip-address";
@@ -47,7 +48,7 @@ export interface WorkspaceIconCandidateList {
   truncated: boolean;
 }
 
-export const WORKSPACE_ICON_MAX_BYTES = 4 * 1024 * 1024;
+export { WORKSPACE_ICON_MAX_BYTES };
 
 const MAX_CANDIDATES = 200;
 const MAX_CANDIDATE_LIST_BYTES = 2 * 1024 * 1024;

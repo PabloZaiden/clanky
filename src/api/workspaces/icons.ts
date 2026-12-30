@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { defineRoutes } from "@/platform/server";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { executionAutomation } from "../execution-automation";
@@ -60,10 +61,46 @@ function reportWorkspaceIconFailure(
   return response;
 }
 
+function computeIconEtag(mimeType: string, content: Uint8Array): string {
+  const digest = createHash("sha256")
+    .update(mimeType)
+    .update("\0")
+    .update(content)
+    .digest("base64url");
+  return `"${digest}"`;
+}
+
+function matchesIfNoneMatch(headerValue: string | null, etag: string): boolean {
+  if (!headerValue) return false;
+  const trimmed = headerValue.trim();
+  if (trimmed === "*") return true;
+  const normalizedTarget = etag.replace(/^W\//, "");
+  return trimmed.split(",").some((candidate) => (
+    candidate.trim().replace(/^W\//, "") === normalizedTarget
+  ));
+}
+
+function imageHeaders(
+  mimeType: string,
+  cacheControl: string,
+  etag?: string,
+): Record<string, string> {
+  return {
+    "Cache-Control": cacheControl,
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "X-Content-Type-Options": "nosniff",
+    ...(etag ? { ETag: etag } : {}),
+    ...(mimeType === "image/svg+xml" ? {
+      "Content-Security-Policy": "sandbox; script-src 'none'; frame-ancestors 'none'",
+    } : {}),
+  };
+}
+
 function imageResponse(
   content: Uint8Array,
   mimeType: string,
   cacheControl: string,
+  etag?: string,
 ): Response {
   const body = content.buffer.slice(
     content.byteOffset,
@@ -71,14 +108,9 @@ function imageResponse(
   ) as ArrayBuffer;
   return new Response(body, {
     headers: {
-      "Cache-Control": cacheControl,
+      ...imageHeaders(mimeType, cacheControl, etag),
       "Content-Length": String(content.byteLength),
       "Content-Type": mimeType,
-      "Cross-Origin-Resource-Policy": "same-origin",
-      "X-Content-Type-Options": "nosniff",
-      ...(mimeType === "image/svg+xml" ? {
-        "Content-Security-Policy": "sandbox; script-src 'none'; frame-ancestors 'none'",
-      } : {}),
     },
   });
 }
@@ -159,7 +191,7 @@ export const workspaceIconRoutes = defineRoutes({
         automation: { policy: "write" },
       },
     },
-    async GET(_req: Request, ctx) {
+    async GET(req: Request, ctx) {
       const workspaceResult = await requireWorkspace(workspaceIdFromContext(ctx));
       if (workspaceResult instanceof Response) {
         return workspaceResult;
@@ -173,7 +205,15 @@ export const workspaceIconRoutes = defineRoutes({
             404,
           );
         }
-        return imageResponse(icon.content, icon.mimeType, "private, max-age=0, must-revalidate");
+        const etag = computeIconEtag(icon.mimeType, icon.content);
+        const cacheControl = "private, no-cache";
+        if (matchesIfNoneMatch(req.headers.get("If-None-Match"), etag)) {
+          return new Response(null, {
+            status: 304,
+            headers: imageHeaders(icon.mimeType, cacheControl, etag),
+          });
+        }
+        return imageResponse(icon.content, icon.mimeType, cacheControl, etag);
       } catch (error) {
         return reportWorkspaceIconFailure("read", workspaceResult.id, error, {
           error: "workspace_icon_read_failed",

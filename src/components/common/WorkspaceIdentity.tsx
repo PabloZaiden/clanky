@@ -1,5 +1,5 @@
 import type { Workspace } from "@/shared/workspace";
-import { ResourceImage } from "@pablozaiden/webapp/web";
+import { useWorkspaceIcon } from "../../lib/workspace-icon-cache";
 import { ProviderIcon } from "./ProviderIcon";
 
 const MONOGRAM_COLORS = ["#9af37b", "#60c3ff", "#bd9cff", "#ffb96c", "#ed95ba", "#7cddc9", "#90a9ff", "#d6e898"];
@@ -34,23 +34,37 @@ export function WorkspaceIconMark({
   size?: string;
   className?: string;
 }) {
+  const { snapshot, onImageLoad, onImageError } = useWorkspaceIcon(workspace.id, workspace.workspaceIcon);
   if (!workspace.workspaceIcon) {
     return <NameMark name={workspace.name} size={size} className={className} />;
   }
 
-  const iconUrl =
-    `/api/workspaces/${encodeURIComponent(workspace.id)}/icon?updatedAt=${
-      encodeURIComponent(workspace.workspaceIcon.updatedAt)
-    }`;
+  const imageClassName = `${size} shrink-0 rounded-sm object-contain ${className}`.trim();
+  if (snapshot.status === "error") {
+    return (
+      <span
+        className={imageClassName}
+        role="img"
+        title={snapshot.error.message}
+        aria-label={snapshot.error.message}
+      >
+        !
+      </span>
+    );
+  }
+  if (snapshot.status === "loading") {
+    return <span className={imageClassName} aria-hidden="true" />;
+  }
   return (
-    <ResourceImage
-      className={`${size} shrink-0 rounded-sm object-contain ${className}`.trim()}
-      src={iconUrl}
+    <img
+      className={imageClassName}
+      src={snapshot.url}
       alt=""
       aria-hidden="true"
-      loading="lazy"
       decoding="async"
       referrerPolicy="no-referrer"
+      onLoad={() => onImageLoad(snapshot.url)}
+      onError={() => onImageError(snapshot.url)}
     />
   );
 }
