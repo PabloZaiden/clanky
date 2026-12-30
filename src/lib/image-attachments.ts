@@ -104,15 +104,37 @@ export function stripComposerAttachmentPreviewUrls(
 export function hydrateComposerAttachments(
   attachments: readonly ComposerAttachment[],
 ): ComposerAttachment[] {
-  const restored = attachments.filter(isRestoredComposerAttachment);
-  const hydratedRestored = createRestoredComposerAttachments(
-    restored.map((item) => item.existingAttachment),
-  );
-  let restoredIndex = 0;
+  let inlinePreviewBytes = 0;
+  for (const attachment of attachments) {
+    if (
+      isRestoredComposerAttachment(attachment)
+      && getMessageAttachmentKind(attachment.existingAttachment) === "image"
+      && isInlineMessageAttachment(attachment.existingAttachment)
+      && attachment.previewUrl
+    ) {
+      inlinePreviewBytes += attachment.size;
+    }
+  }
   return attachments.map((attachment) => {
+    if (attachment.previewUrl) {
+      return attachment;
+    }
     if (isRestoredComposerAttachment(attachment)) {
-      const next = hydratedRestored[restoredIndex++]!;
-      return { ...next, id: attachment.id };
+      const original = attachment.existingAttachment;
+      const kind = getMessageAttachmentKind(original);
+      if (
+        kind === "image"
+        && isInlineMessageAttachment(original)
+        && original.size <= MAX_RESTORED_PREVIEW_IMAGE_BYTES
+        && inlinePreviewBytes + original.size <= MAX_RESTORED_PREVIEW_TOTAL_BYTES
+      ) {
+        const previewUrl = createInlineImagePreviewUrl(original.data, original.mimeType);
+        if (previewUrl) {
+          inlinePreviewBytes += original.size;
+          return { ...attachment, previewUrl };
+        }
+      }
+      return attachment;
     }
     const kind = getMessageAttachmentKind(attachment);
     return {
@@ -141,13 +163,16 @@ export const MAX_RESTORED_PREVIEW_CONCURRENCY = 2;
 
 export function createRestoredComposerAttachments(
   attachments: readonly MessageAttachment[],
+  options?: { createPreviews?: boolean },
 ): RestoredComposerAttachment[] {
+  const createPreviews = options?.createPreviews ?? true;
   let inlinePreviewBytes = 0;
   return attachments.map((attachment) => {
     const kind = getMessageAttachmentKind(attachment);
     let previewUrl: string | undefined;
     if (
-      kind === "image"
+      createPreviews
+      && kind === "image"
       && isInlineMessageAttachment(attachment)
       && attachment.size <= MAX_RESTORED_PREVIEW_IMAGE_BYTES
       && inlinePreviewBytes + attachment.size <= MAX_RESTORED_PREVIEW_TOTAL_BYTES
