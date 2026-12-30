@@ -82,6 +82,7 @@ export const ConversationMinimap = memo(function ConversationMinimap({
   renderedEntryCount,
   isHydrating = false,
   onEnsureTurnRendered,
+  onScrubbingChange,
 }: {
   messages: TranscriptMessage[];
   localDayKey: number;
@@ -91,6 +92,7 @@ export const ConversationMinimap = memo(function ConversationMinimap({
   renderedEntryCount?: number;
   isHydrating?: boolean;
   onEnsureTurnRendered?: (turnId: string) => boolean;
+  onScrubbingChange?: (scrubbing: boolean) => void;
 }) {
   const userTurnsCacheRef = useRef<{
     userMessages: TranscriptMessage[];
@@ -185,7 +187,7 @@ export const ConversationMinimap = memo(function ConversationMinimap({
     const containerRect = container.getBoundingClientRect();
     const referenceY = containerRect.top + Math.min(120, containerRect.height * 0.25);
     if (!anchors.length) {
-      setActiveTurnId(turns[0]!.id);
+      setActiveTurnId((isHydrating ? turns[turns.length - 1] : turns[0])?.id ?? null);
       return;
     }
     if (anchors[0]!.getBoundingClientRect().top > referenceY) {
@@ -209,7 +211,7 @@ export const ConversationMinimap = memo(function ConversationMinimap({
     }
     const activeId = anchors[best]!.dataset["messageAnchor"];
     setActiveTurnId(activeId && turnsById.has(activeId) ? activeId : turns[0]!.id);
-  }, [containerRef, turns, turnsById]);
+  }, [containerRef, isHydrating, turns, turnsById]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -429,10 +431,20 @@ export const ConversationMinimap = memo(function ConversationMinimap({
 
   const clearTouchScrub = useCallback(() => {
     stopScrubAutoScroll();
+    const wasScrubbing = touchScrubRef.current !== null;
     touchScrubRef.current = null;
     setIsScrubbing(false);
     setHoveredTurn(null);
-  }, [stopScrubAutoScroll]);
+    if (wasScrubbing) {
+      onScrubbingChange?.(false);
+    }
+  }, [onScrubbingChange, stopScrubAutoScroll]);
+
+  useEffect(() => () => {
+    if (touchScrubRef.current !== null) {
+      onScrubbingChange?.(false);
+    }
+  }, [onScrubbingChange]);
 
   useEffect(() => {
     if (!visible) {
@@ -562,8 +574,9 @@ export const ConversationMinimap = memo(function ConversationMinimap({
       lastClientY: event.clientY,
     };
     setIsScrubbing(true);
+    onScrubbingChange?.(true);
     showTooltipForTick(hit.turn, hit.element);
-  }, [resolveTurnAtPoint, showTooltipForTick, turnsById]);
+  }, [onScrubbingChange, resolveTurnAtPoint, showTooltipForTick, turnsById]);
 
   const handleRailPointerMove = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     const scrub = touchScrubRef.current;

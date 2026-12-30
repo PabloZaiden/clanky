@@ -146,11 +146,30 @@ export function useStickyBottomScroll(
   const lastVisibleScrollTopRef = useRef(0);
   const lastCommittedScrollHeightRef = useRef(0);
   const pendingPrependScrollRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
-  const pendingAnchorPrependRef = useRef<{ element: HTMLElement; prevTopInContent: number } | null>(null);
+  const pendingAnchorPrependRef = useRef<{
+    element: HTMLElement;
+    prevTopInContent: number;
+    prevScrollTop: number;
+  } | null>(null);
+  const lastProgrammaticPrependScrollRef = useRef<{ scrollTop: number; expiresAt: number } | null>(null);
   const prependScrollRemainderRef = useRef(0);
   const syncRecordedLayoutRef = useRef<(() => void) | null>(null);
   const smoothScrollRef = useRef<ActiveSmoothScroll | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+
+  const isSmoothScrolling = useCallback(() => smoothScrollRef.current !== null, []);
+
+  const consumeProgrammaticPrependScroll = useCallback((currentScrollTop: number): boolean => {
+    const entry = lastProgrammaticPrependScrollRef.current;
+    if (!entry) {
+      return false;
+    }
+    lastProgrammaticPrependScrollRef.current = null;
+    if (performance.now() > entry.expiresAt) {
+      return false;
+    }
+    return Math.abs(currentScrollTop - entry.scrollTop) <= 2;
+  }, []);
 
   const cancelSmoothScroll = useCallback(() => {
     const active = smoothScrollRef.current;
@@ -238,26 +257,26 @@ export function useStickyBottomScroll(
       return;
     }
     // Suppress browser scroll anchoring while we shift scrollTop manually by the
-    // exact subpixel prepended delta so Chromium cannot double-adjust scrollTop.
+    // exact subpixel prepended delta so Chromium/WebKit cannot double-adjust scrollTop.
     container.style.overflowAnchor = "none";
     pendingAnchorPrependRef.current = {
       element: firstChild,
       prevTopInContent: firstChild.getBoundingClientRect().top - content.getBoundingClientRect().top,
+      prevScrollTop: container.scrollTop,
     };
   }, []);
 
-  const clearOverflowAnchorSuppression = useCallback(() => {
+  const cancelAnchorPrepend = useCallback(() => {
+    pendingAnchorPrependRef.current = null;
+    prependScrollRemainderRef.current = 0;
     const container = containerRef.current;
     if (container && container.style.overflowAnchor === "none") {
       container.style.overflowAnchor = "";
     }
-    prependScrollRemainderRef.current = 0;
   }, []);
 
   const releaseBottomPin = useCallback(() => {
     cancelSmoothScroll();
-    pendingAnchorPrependRef.current = null;
-    prependScrollRemainderRef.current = 0;
     isPinnedToBottomRef.current = false;
     if (containerRef.current) {
       lastVisibleScrollTopRef.current = containerRef.current.scrollTop;
@@ -285,6 +304,7 @@ export function useStickyBottomScroll(
   useLayoutEffect(() => {
     const container = containerRef.current;
     pendingAnchorPrependRef.current = null;
+    lastProgrammaticPrependScrollRef.current = null;
     prependScrollRemainderRef.current = 0;
     if (container && container.style.overflowAnchor === "none") {
       container.style.overflowAnchor = "";
@@ -350,7 +370,12 @@ export function useStickyBottomScroll(
       }
     };
     const startScrollingUp = () => {
-      if (container.scrollHeight > container.clientHeight) releaseBottomPin();
+      if (
+        container.scrollHeight > container.clientHeight
+        && (isPinnedToBottomRef.current || smoothScrollRef.current)
+      ) {
+        releaseBottomPin();
+      }
     };
     const handleWheel = (event: WheelEvent) => {
       if (event.defaultPrevented || !event.deltaY) return;
@@ -485,36 +510,53 @@ export function useStickyBottomScroll(
 
     const pendingAnchorPrepend = pendingAnchorPrependRef.current;
     if (pendingAnchorPrepend) {
-      pendingAnchorPrependRef.current = null;
       const content = contentRef.current;
-      try {
-        if (content && pendingAnchorPrepend.element.parentElement === content) {
-          const nextTopInContent = pendingAnchorPrepend.element.getBoundingClientRect().top
-            - content.getBoundingClientRect().top;
-          const deltaY = nextTopInContent - pendingAnchorPrepend.prevTopInContent;
-          if (isPinnedToBottomRef.current && !smoothScrollRef.current) {
-            container.scrollTop = container.scrollHeight;
-            prependScrollRemainderRef.current = 0;
-          } else if (deltaY !== 0) {
-            if (smoothScrollRef.current) {
-              smoothScrollRef.current.startTop += deltaY;
-              smoothScrollRef.current.targetTop += deltaY;
+      const stillAttached = Boolean(content && pendingAnchorPrepend.element.parentElement === content);
+      // Keep the anchor armed if an unrelated render committed before the prepend inserted nodes.
+      if (!stillAttached || content!.firstElementChild !== pendingAnchorPrepend.element) {
+        pendingAnchorPrependRef.current = null;
+        try {
+          if (stillAttached && content) {
+            const nextTopInContent = pendingAnchorPrepend.element.getBoundingClientRect().top
+              - content.getBoundingClientRect().top;
+            const deltaY = nextTopInContent - pendingAnchorPrepend.prevTopInContent;
+            if (isPinnedToBottomRef.current && !smoothScrollRef.current) {
+              container.scrollTop = container.scrollHeight;
+              prependScrollRemainderRef.current = 0;
+              lastProgrammaticPrependScrollRef.current = {
+                scrollTop: container.scrollTop,
+                expiresAt: performance.now() + 120,
+              };
+            } else if (deltaY !== 0) {
+              // Guard against double-shifting if the browser applied native scroll anchoring
+              // despite overflow-anchor: none.
+              const actualScrollChange = container.scrollTop - pendingAnchorPrepend.prevScrollTop;
+              const nativeAnchorHandled = deltaY > 0 && Math.abs(actualScrollChange - deltaY) <= 2;
+              const adjustment = nativeAnchorHandled ? deltaY - actualScrollChange : deltaY;
+              if (smoothScrollRef.current) {
+                smoothScrollRef.current.startTop += adjustment;
+                smoothScrollRef.current.targetTop += adjustment;
+              }
+              const desiredScrollTop = container.scrollTop + adjustment + prependScrollRemainderRef.current;
+              container.scrollTop = desiredScrollTop;
+              // Carry subpixel rounding error forward so drift stays bounded <= 0.5px across batches.
+              prependScrollRemainderRef.current = desiredScrollTop - container.scrollTop;
+              lastProgrammaticPrependScrollRef.current = {
+                scrollTop: container.scrollTop,
+                expiresAt: performance.now() + 120,
+              };
             }
-            const desiredScrollTop = container.scrollTop + deltaY + prependScrollRemainderRef.current;
-            container.scrollTop = desiredScrollTop;
-            // Carry subpixel rounding error forward so drift stays bounded <= 0.5px across batches.
-            prependScrollRemainderRef.current = desiredScrollTop - container.scrollTop;
+            lastVisibleScrollTopRef.current = container.scrollTop;
+            lastCommittedScrollHeightRef.current = container.scrollHeight;
+            syncRecordedLayoutRef.current?.();
+            return;
           }
-          lastVisibleScrollTopRef.current = container.scrollTop;
-          lastCommittedScrollHeightRef.current = container.scrollHeight;
-          syncRecordedLayoutRef.current?.();
-          return;
-        }
-      } finally {
-        // Restore browser scroll anchoring immediately after the synchronous prepend
-        // adjustment so async height changes (images/Mermaid) between batches stay anchored.
-        if (container.style.overflowAnchor === "none") {
-          container.style.overflowAnchor = "";
+        } finally {
+          // Restore browser scroll anchoring immediately after the synchronous prepend
+          // adjustment so async height changes (images/Mermaid) between batches stay anchored.
+          if (container.style.overflowAnchor === "none") {
+            container.style.overflowAnchor = "";
+          }
         }
       }
     }
@@ -593,7 +635,9 @@ export function useStickyBottomScroll(
     preserveScrollPosition,
     cancelPreservedScrollPosition,
     anchorPrependBeforeUpdate,
-    clearOverflowAnchorSuppression,
+    cancelAnchorPrepend,
+    consumeProgrammaticPrependScroll,
+    isSmoothScrolling,
     releaseBottomPin,
     showJumpToLatest,
     jumpToLatest,
