@@ -587,6 +587,25 @@ function trimTrailingPathPunctuation(value: string): { candidate: string; traili
   return { candidate, trailing };
 }
 
+const EXTENSIONLESS_FILE_NAME_PATTERN = new RegExp(
+  `\\b(?:${[...EXTENSIONLESS_FILE_NAME_SET].join("|")})\\b`,
+);
+// A dot can only participate in a file link candidate when followed by an
+// alphanumeric character (an extension like `.ts` or a dotfile like `.env`).
+const FILE_LINK_TEXT_PRECHECK_PATTERN = /\/|\.[A-Za-z0-9]/;
+const FILE_PATH_CANDIDATE_PATTERN = /(^|[\s([{<])([([{<]*)([^\s`<>"'|;&$([{<][^\s`<>"'|;&$]*)/g;
+const CODE_TOKEN_PATTERN =
+  /((?:^|\r?\n) {0,3}(?:(`{3,})[^`\n]*\r?\n[\s\S]*?(?:\r?\n {0,3}\2`*[ \t]*(?=\r?\n|$)|$)|(~{3,})[^\n]*\r?\n[\s\S]*?(?:\r?\n {0,3}\3~*[ \t]*(?=\r?\n|$)|$)))|`([^`\n\r]+)`/g;
+
+function mayContainFileLinkCandidate(text: string): boolean {
+  return FILE_LINK_TEXT_PRECHECK_PATTERN.test(text)
+    || EXTENSIONLESS_FILE_NAME_PATTERN.test(text);
+}
+
+function mayContainGitHubReference(text: string): boolean {
+  return text.includes("#") || text.includes("github.com/");
+}
+
 export interface TranscriptTextRenderOptions {
   enableGitHubReferences?: boolean;
   deferTrailingGitHubReference?: boolean;
@@ -619,16 +638,18 @@ function splitPlainTextPathParts({
     return [renderRevealedText(segment, segmentOffset, revealFrom)];
   };
 
-  if (!fileLinkContext) {
+  if (!fileLinkContext || !mayContainFileLinkCandidate(content)) {
     return renderSegment(content, offset, true);
   }
 
   const result: ReactNode[] = [];
-  const filePathCandidatePattern = /(^|[\s([{<])([([{<]*)([^\s`<>"'|;&$([{<][^\s`<>"'|;&$]*)/g;
   let currentIndex = 0;
 
-  for (const match of content.matchAll(filePathCandidatePattern)) {
+  for (const match of content.matchAll(FILE_PATH_CANDIDATE_PATTERN)) {
     const [fullMatch, prefix = "", leadingDelimiters = "", rawCandidate = ""] = match;
+    if (!FILE_LINK_TEXT_PRECHECK_PATTERN.test(rawCandidate) && !EXTENSIONLESS_FILE_NAME_PATTERN.test(rawCandidate)) {
+      continue;
+    }
     const matchIndex = match.index ?? 0;
     const candidateStartIndex = matchIndex + prefix.length + leadingDelimiters.length;
     const { candidate, trailing } = trimTrailingPathPunctuation(rawCandidate);
@@ -720,6 +741,11 @@ export function renderTranscriptTextNodes(
     const childDeferTrailing = deferTrailing && isLastChild;
 
     if (typeof child === "string") {
+      const mightHaveFileLink = Boolean(fileLinkContext) && mayContainFileLinkCandidate(child);
+      const mightHaveGitHubRef = enableGitHubReferences && mayContainGitHubReference(child);
+      if (!mightHaveFileLink && !mightHaveGitHubRef) {
+        return child;
+      }
       return (
         <TranscriptInlineTextContent
           content={child}
@@ -775,12 +801,15 @@ export function TranscriptTextContent({
   isStreaming?: boolean;
 }) {
   const parts = useMemo(() => {
+    if (!content.includes("`") && !content.includes("~~~")) {
+      return content.length > 0
+        ? [{ type: "text" as const, value: content, offset: 0 }]
+        : [];
+    }
     const result: Array<{ type: "text" | "code" | "fenced"; value: string; offset: number }> = [];
-    const codeTokenPattern =
-      /((?:^|\r?\n) {0,3}(?:(`{3,})[^`\n]*\r?\n[\s\S]*?(?:\r?\n {0,3}\2`*[ \t]*(?=\r?\n|$)|$)|(~{3,})[^\n]*\r?\n[\s\S]*?(?:\r?\n {0,3}\3~*[ \t]*(?=\r?\n|$)|$)))|`([^`\n\r]+)`/g;
     let currentIndex = 0;
 
-    for (const match of content.matchAll(codeTokenPattern)) {
+    for (const match of content.matchAll(CODE_TOKEN_PATTERN)) {
       const [fullMatch, fencedValue, , , inlineCodeValue] = match;
       const matchIndex = match.index ?? 0;
       if (matchIndex > currentIndex) {
@@ -800,6 +829,20 @@ export function TranscriptTextContent({
 
     return result;
   }, [content]);
+
+  if (
+    parts.length === 1
+    && parts[0]!.type === "text"
+    && revealFrom >= content.length
+    && (!fileLinkContext || !mayContainFileLinkCandidate(content))
+    && !mayContainGitHubReference(content)
+  ) {
+    return (
+      <div className={className} data-dimmed={dimmed ? "true" : "false"}>
+        {content}
+      </div>
+    );
+  }
 
   return (
     <div className={className} data-dimmed={dimmed ? "true" : "false"}>

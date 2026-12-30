@@ -73,13 +73,14 @@ export const MessageEntry = memo(function MessageEntry({
     ? translationRequest
     : null;
   const renderedContent = currentTranslation?.text ?? sourceText;
-  const hasMessageText = sourceText.trim().length > 0;
+  const trimmedSourceLength = sourceText.trim().length;
+  const hasMessageText = trimmedSourceLength > 0;
   const demo = getDemoStorage() !== undefined;
   const canReadAloud = !demo && !isUser && Boolean(onReadAloud) && hasMessageText;
   const canTranslate = !demo && msg.role === "assistant"
     && translationLanguages.length > 0
     && hasMessageText
-    && sourceText.trim().length <= VOICE_MAX_TEXT_CHARS;
+    && trimmedSourceLength <= VOICE_MAX_TEXT_CHARS;
   const isReadAloudActive = playingReadAloudKey === msg.id;
   const isGeneratingReadAloud = isReadAloudActive && readAloudStatus === "generating";
   const isTranslationBusy = currentTranslationRequest !== null;
