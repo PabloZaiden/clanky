@@ -161,11 +161,14 @@ Application signed with Hardened Runtime and secure timestamps, notarized and
 verified before upload.
 The app's ticket is stapled and validated before the final ZIP is created.
 Normal publication does not build or attach an unsigned iOS app.
-Published versioned releases separately archive, sign and upload an
-internal-only iOS build to TestFlight after Mac and CLI publication succeeds.
+Published versioned releases separately archive, sign and upload an iOS build
+to TestFlight after Mac and CLI publication succeeds (stable `vX.Y.Z` releases
+upload as `APP_STORE_ELIGIBLE` and pre-stage the App Store Connect draft;
+prereleases upload as `INTERNAL_ONLY`).
 Main and rolling `latest` never upload to TestFlight. For a private device
 build, see [Deploy an existing CI build](#deploy-an-existing-ci-build).
-Public App Store submission uses a separate manual workflow.
+Public App Store submission promotes the already-tested TestFlight build via a
+separate manual workflow without rebuilding.
 
 ### CI signing and notarization
 
@@ -264,12 +267,16 @@ The job reuses `CLANKY_APPLE_NOTARY_KEY_P8`, `CLANKY_APPLE_NOTARY_KEY_ID` and
 A Developer-role key can upload builds; it must actually have access to the app,
 group and build APIs. Keep unrelated signing/OTA credentials and profiles intact.
 
-`bun scripts/ios-testflight.ts vX.Y.Z[-prerelease]` owns the publication:
+`bun scripts/ios-testflight.ts vX.Y.Z[-prerelease]` owns TestFlight uploads:
 it passes the full release version to the canonical bundled-web build without
-changing `package.json`. On Linux CI (`ubuntu-24.04`), it builds the Release
+changing `package.json`. Stable releases (`vX.Y.Z`, non-prerelease) omit
+`TFInternalTestingOnly` / `testFlightInternalTestingOnly` so Apple processes
+them as `APP_STORE_ELIGIBLE` while still distributing automatically to the
+internal TestFlight group. Prereleases (`--prerelease` or `-prerelease` suffix)
+remain `INTERNAL_ONLY`. On Linux CI (`ubuntu-24.04`), it builds the Release
 arm64 bundle with `build:apple:ios:linux`, embeds the compiled icon assets from
-`native/Configuration/ios-assets/` and App Store `DT*` / `TFInternalTestingOnly`
-metadata into `Info.plist`, decodes the provisioning profile with `openssl cms`,
+`native/Configuration/ios-assets/` and App Store `DT*` metadata into
+`Info.plist`, decodes the provisioning profile with `openssl cms`,
 signs with `rcodesign` (producing XML + DER entitlements and an Apple
 timestamp), packages `Payload/Clanky.app` into `Clanky.ipa`, and uploads via
 App Store Connect's `POST /v1/buildUploads` and `buildUploadFiles` REST API
@@ -277,8 +284,8 @@ App Store Connect's `POST /v1/buildUploads` and `buildUploadFiles` REST API
 `xcodebuild archive` / `-exportArchive` / `xcrun altool` path. Native marketing
 version is the numeric release core; the next major build number comes from
 Apple's existing builds for that version. The shared CI concurrency queue
-serializes uploads, including reruns, so the same marketing/build pair is never
-deliberately reused.
+serializes uploads and promotions, including reruns, so the same marketing/build
+pair is never deliberately reused.
 Xcode's automatic version/build management is disabled.
 
 Both archive and extracted IPA must match the actual iOS Bundle ID, release
@@ -293,28 +300,36 @@ non-exempt encryption: native hashing, client signing and transport use
 CryptoKit/Web Crypto/system networking. Reassess this declaration before adding
 cryptography not provided by the operating system.
 
-After Xcode exports and uploads the IPA, a Linux job waits for Apple and verifies
-internal readiness for that exact build. Both jobs share one iOS distribution
-queue with the public App Store workflow. The selected internal group must still
-have automatic distribution enabled and at least one tester when the build is
-ready. This automatic-only flow does not manually assign build/group
-relationships, which Apple can reject
-for internal-only uploads even when the build is already available.
+After uploading the IPA, a Linux job waits for Apple and verifies internal
+TestFlight readiness for that exact build. Both jobs share one iOS distribution
+queue with the App Store promotion workflow. The selected internal group must
+still have automatic distribution enabled and at least one tester when the build
+is ready. This automatic-only flow does not manually assign build/group
+relationships. For stable releases, once internal TestFlight is ready, the job
+syncs the release's primary-language What's New to TestFlight
+(`betaBuildLocalizations`) and—when `CLANKY_APP_STORE_KEY_*` secrets are
+configured and no active App Review blocks it—pre-stages the matching App Store
+Connect draft with the verified build attached and automatic release after
+approval configured (without submitting for review). Draft pre-staging issues
+(such as an active earlier review or missing store media) are reported in the
+Actions summary without failing internal TestFlight delivery.
 Apple rejection, compliance/credential/signature problems or timeout
 fail the job, with no automatic uncertain upload retry or unsigned fallback.
-The build cannot be used for external TestFlight or public App Store submission.
 Only a non-secret result goes to the Actions summary; the IPA, temporary signing
 keychain, installed job-owned profile and API-key files are removed, not exposed
 as public release assets.
 
-### Public iOS App Store prerequisites
+### Public iOS App Store promotion
 
-Ordinary published GitHub releases still upload only internal TestFlight
-builds. The separate, manually triggered **Publish latest iOS release to App
-Store** workflow uploads the latest stable versioned release, submits it to
-App Review and requests automatic public release after Apple's approval.
-It never creates a GitHub release or bypasses Apple's review.
-See [App Review preparation](app-store-review.md) for the privacy-policy
+Ordinary published GitHub releases distribute to internal TestFlight and
+pre-stage the App Store Connect draft for stable `vX.Y.Z` releases, without
+submitting to App Review. The separate, manually triggered **Promote iOS
+TestFlight release to App Store** workflow (`ios-app-store.yml`) promotes the
+already-uploaded, already-tested TestFlight build for the latest published
+stable release (or an explicitly entered `release_tag`) directly to App Review
+and enables automatic public release after Apple's approval. It never creates a
+GitHub release, rebuilds the IPA, uploads a new build, or bypasses Apple's
+review. See [App Review preparation](app-store-review.md) for the privacy-policy
 publication, local demonstration, review notes, and remaining readiness gates.
 
 All iOS and macOS builds—including public App Store builds—package the signed
@@ -323,59 +338,61 @@ controller's `/api/frontend/*` package when versions differ (see
 [Controller frontend alignment](#controller-frontend-alignment)). The obsolete
 GitHub Pages frontend updater and `Settings.bundle` channel toggle are removed.
 
-Run it from the default branch only after the tooling has been merged and a
-normal versioned release containing the current App Store tooling has been
-published. The workflow rejects older release sources before building or
-uploading. It pins that latest release's exact tag and commit, excludes
-prereleases and the rolling `latest` channel, and shares the existing iOS
-upload queue. The dispatch's default-branch commit supplies the publication
-tooling, while the app is built from the pinned release commit. This allows
-publication fixes without changing the release tag. The workflow builds Release
-arm64 with an unused build number, verifies the archive and extracted IPA,
-and requires Apple's `VALID` / `APP_STORE_ELIGIBLE` processing result.
+Run the promotion workflow from the default branch once the release's TestFlight
+build has finished processing and been validated internally. It resolves the
+exact published stable release (`draft == false`, `prerelease == false`,
+`vX.Y.Z` tag and commit), shares the `ios-testflight-<repo>` concurrency queue,
+and runs `bun scripts/ios-testflight.ts <tag> --promote`. Promotion selects the
+highest numeric build number for that marketing version in App Store Connect and
+requires Apple's `VALID`, unexpired, `APP_STORE_ELIGIBLE`, OS-only-encryption
+state. Builds that are still processing, expired, or uploaded as `INTERNAL_ONLY`
+are rejected explicitly.
 
 Configure separate `CLANKY_APP_STORE_KEY_P8`, `CLANKY_APP_STORE_KEY_ID` and
 `CLANKY_APP_STORE_ISSUER_ID` secrets for a team App Store Connect key with
-App Manager permissions. These do not replace the existing notary/internal
-TestFlight credentials. The workflow reuses the existing iOS Distribution
-certificate/password and App Store Connect provisioning profile secrets.
-No internal beta group or testers are required for this public export.
+App Manager permissions. These do not replace the existing notary/TestFlight
+upload credentials. The promotion workflow requires only these App Store Connect
+API credentials (no signing certificates, provisioning profile, or Darwin SDK).
 
 The [normal release task](development.md#creating-a-github-release) asks for
 customer-facing App Store **What's New** and preserves it in a dedicated section
-of that release's notes. The public workflow passes the exact selected release's
-notes as data, not shell code.
+of that release's notes. Both TestFlight draft pre-staging and App Store
+promotion pass the exact selected release's notes as data, not shell code.
 
-Before building, the workflow reuses an editable App Store draft matching the
-release number. Prepared copy and media are preserved; missing primary-language
-What's New is filled from the release's dedicated section. If no matching draft
-exists and the only pending iOS version is older and marked Developer Rejected,
-Rejected, or Metadata Rejected, the workflow reuses that record and renumbers it.
-It preserves the listing and screenshots and replaces primary-language What's New
-for an update. Other pending versions or an active review (including unresolved
-issues) block preparation.
+During draft pre-staging and promotion, the tooling reuses an editable App Store
+draft matching the release number. Prepared copy and media (including any manual
+edits made in App Store Connect) are preserved; missing primary-language What's
+New is filled from the release's dedicated section. If no matching draft exists
+and the only pending iOS version is strictly older and editable
+(`PREPARE_FOR_SUBMISSION`, `DEVELOPER_REJECTED`, `REJECTED`, or
+`METADATA_REJECTED`), the tooling writes the new release's What's New and
+atomically renumbers that record while attaching the new build. Other pending
+versions or an active review (including unresolved issues) block submission
+(and cause pre-staging during TestFlight upload to skip gracefully).
 
-If there is no draft to reuse, the workflow creates the matching iOS version using
-Apple's current-version metadata inheritance, copies copyright unchanged from
-the highest iOS version ready for distribution, and sets What's New from the
-selected release. The first App Store draft must still be prepared manually
-because there is no distributed listing to inherit.
+If there is no draft to reuse, the tooling creates the matching iOS version
+using Apple's current-version metadata inheritance, copies copyright unchanged
+from the highest iOS version ready for distribution, sets What's New from the
+selected release, and attaches the verified build with automatic release after
+approval. The first App Store draft must still be prepared manually because
+there is no distributed listing to inherit.
 
 Inherited metadata must pass the same preflight as a prepared draft: copyright,
 primary-language description/keywords/support URL, release notes for updates,
 review details and completed iPhone/iPad screenshots. Missing inherited data or
-missing release-specific What's New fails explicitly before upload. The workflow
-does not invent text, upload replacement media, or change privacy/account/legal
-information. Review inherited content and update screenshots or reviewer access
-in App Store Connect when the shipping behavior changes. Apple additionally
-validates exact screenshot specifications, other locales, privacy, agreements
-and other submission requirements.
+missing release-specific What's New fails promotion explicitly before creating a
+review submission. The tooling does not invent text, upload replacement media,
+or change privacy/account/legal information. Review inherited content and update
+screenshots or reviewer access in App Store Connect when the shipping behavior
+changes. Apple additionally validates exact screenshot specifications, other
+locales, privacy, agreements and other submission requirements.
 
-After Xcode exports and uploads the IPA, a Linux job verifies Apple processing,
-rechecks readiness without creating versions or refilling fields, selects the
-verified build, changes that version to **automatic release after approval**,
-and submits only that app version using the review-submissions API. Existing active iOS review
-submissions block it before upload; it never includes unrelated review items.
+During promotion, the workflow verifies readiness, confirms the verified build
+is attached with **automatic release after approval**, and submits only that app
+version using the review-submissions API. Existing active iOS review submissions
+block it before submission; it never includes unrelated review items. Because
+the draft is already pre-staged with the build attached after TestFlight upload,
+you can alternatively submit directly from App Store Connect.
 The Actions summary records submission, not approval or actual availability.
 Apple handles publication after approval; no runner waits for the review.
 
@@ -394,19 +411,17 @@ Reassess the declaration when native APIs or data handling change.
 
 The same valid Apple Distribution certificate **and private key**, matching
 [App Store Connect provisioning profile](https://developer.apple.com/help/account/provisioning-profiles/create-an-app-store-provisioning-profile/)
-and app record used for internal TestFlight can support public iOS distribution.
+and app record used for TestFlight support public iOS distribution.
 Keep the existing Bundle ID/team; moving to App Store does not itself require
 another certificate, profile or app record. An authorized Developer-role team
 API key can continue uploading builds.
 
 An [internal-only build](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers)
-cannot be submitted to external testers or customers. Export a new
-`app-store-connect` IPA without `testFlightInternalTestingOnly=true` and upload
-it with a new build number. Changing group membership or store metadata cannot
-convert an existing internal-only upload. The default TestFlight path
-enforces internal-only export and processing checks. Its explicit `--app-store`
-path instead requires public eligibility and submits for automatic release;
-never invoke that mode as a dry run.
+(used for prereleases) cannot be submitted to external testers or customers.
+Stable `vX.Y.Z` releases omit `testFlightInternalTestingOnly=true` /
+`TFInternalTestingOnly` at TestFlight upload time so the exact build validated
+by internal testers can be promoted via `--promote` without rebuilding; never
+invoke `--promote` as a dry run.
 
 [Submitting for App Review](https://developer.apple.com/help/app-store-connect/manage-submissions-to-app-review/submit-an-app)
 requires Account Holder, Admin or App Manager permissions. A Developer-role key

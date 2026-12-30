@@ -9,7 +9,7 @@ on:
       source_revision:
         required: true
         type: string
-      app_store:
+      prerelease:
         default: false
         type: boolean
       release_notes:
@@ -28,6 +28,12 @@ on:
         required: true
       apple_issuer_id:
         required: true
+      app_store_key:
+        required: false
+      app_store_key_id:
+        required: false
+      app_store_issuer_id:
+        required: false
       darwin_sdk_url:
         required: true
 
@@ -37,7 +43,7 @@ permissions:
 env:
   IOS_RELEASE_TAG: ${{ inputs.release_tag }}
   IOS_SOURCE_REVISION: ${{ inputs.source_revision }}
-  IOS_MODE: ${{ inputs.app_store && 'app-store' || 'internal' }}
+  IOS_PRERELEASE: ${{ inputs.prerelease && 'true' || 'false' }}
   IOS_TESTFLIGHT_GROUP: ${{ vars.CLANKY_IOS_TESTFLIGHT_GROUP }}
 
 jobs:
@@ -52,27 +58,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.source_revision }}
-          path: release-source
           persist-credentials: false
-
-      - name: Checkout App Store publication tooling
-        if: inputs.app_store && inputs.source_revision != github.sha
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          path: publication-tooling
-          persist-credentials: false
-
-      - name: Require release containing App Store tooling
-        if: inputs.app_store
-        working-directory: release-source
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ ! -f scripts/ios-app-store.ts ]] || [[ ! -f native/Configuration/apple-linux-toolchain.json ]] || [[ -d native/Configuration/Settings.bundle ]]; then
-            echo "The latest release predates current App Store distribution tooling. Create a normal release after merging this tooling first." >&2
-            exit 1
-          fi
 
       - &setup-bun
         name: Setup Bun
@@ -84,56 +70,44 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: /opt/clanky-apple-toolchain
-          key: apple-linux-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('publication-tooling/native/Configuration/apple-linux-toolchain.json', 'release-source/native/Configuration/apple-linux-toolchain.json') }}
+          key: apple-linux-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Configuration/apple-linux-toolchain.json') }}
 
       - name: Install Apple Linux build toolchain and Darwin SDK
-        working-directory: release-source
         env:
           CLANKY_APPLE_DARWIN_SDK_URL: ${{ secrets.darwin_sdk_url }}
-          IOS_TOOLING: ${{ inputs.app_store && inputs.source_revision != github.sha && '../publication-tooling' || '.' }}
         shell: bash
-        run: |
-          "$IOS_TOOLING/.devcontainer/install-apple-toolchain.sh" --install-sdk
+        run: ./.devcontainer/install-apple-toolchain.sh --install-sdk
 
       - name: Install release source dependencies
-        working-directory: release-source
-        run: bun install --frozen-lockfile
-
-      - name: Install publication tooling dependencies
-        if: inputs.app_store && inputs.source_revision != github.sha
-        working-directory: publication-tooling
         run: bun install --frozen-lockfile
 
       - name: Archive, verify and upload
         id: upload
-        working-directory: release-source
         env:
-          IOS_RELEASE_NOTES_JSON: ${{ inputs.release_notes }}
           IOS_SIGNING_CERTIFICATE_BASE64: ${{ secrets.signing_certificate }}
           IOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.signing_password }}
           IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.provisioning_profile }}
           IOS_APP_STORE_KEY_P8: ${{ secrets.apple_key }}
           IOS_APP_STORE_KEY_ID: ${{ secrets.apple_key_id }}
           IOS_APP_STORE_ISSUER_ID: ${{ secrets.apple_issuer_id }}
-          IOS_TOOLING: ${{ inputs.app_store && inputs.source_revision != github.sha && '../publication-tooling' || '.' }}
         shell: bash
         run: |
           set -euo pipefail
           args=(--upload)
-          if [[ "$IOS_MODE" == app-store ]]; then args+=(--app-store); fi
-          receipt="$(GITHUB_SHA="$IOS_SOURCE_REVISION" bun "$IOS_TOOLING/scripts/ios-testflight.ts" "$IOS_RELEASE_TAG" "${args[@]}")"
+          if [[ "$IOS_PRERELEASE" == true ]]; then args+=(--prerelease); fi
+          receipt="$(GITHUB_SHA="$IOS_SOURCE_REVISION" bun scripts/ios-testflight.ts "$IOS_RELEASE_TAG" "${args[@]}")"
           printf 'receipt=%s\n' "$receipt" >> "$GITHUB_OUTPUT"
 
   complete:
-    name: Verify iOS processing and complete distribution
+    name: Verify TestFlight processing and stage App Store draft
     needs: upload
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
-      - name: Checkout exact publication tooling
+      - name: Checkout pinned release source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.app_store && github.sha || inputs.source_revision }}
+          ref: ${{ inputs.source_revision }}
           persist-credentials: false
 
       - *setup-bun
@@ -141,45 +115,50 @@ jobs:
       - name: Install publication tooling dependencies
         run: bun install --frozen-lockfile
 
-      - name: Verify processing and finish the selected distribution
+      - name: Verify TestFlight readiness and stage App Store draft
         env:
           IOS_UPLOAD_RECEIPT: ${{ needs.upload.outputs.receipt }}
+          IOS_RELEASE_NOTES_JSON: ${{ inputs.release_notes }}
           IOS_APP_STORE_KEY_P8: ${{ secrets.apple_key }}
           IOS_APP_STORE_KEY_ID: ${{ secrets.apple_key_id }}
           IOS_APP_STORE_ISSUER_ID: ${{ secrets.apple_issuer_id }}
+          IOS_APP_STORE_DRAFT_KEY_P8: ${{ secrets.app_store_key }}
+          IOS_APP_STORE_DRAFT_KEY_ID: ${{ secrets.app_store_key_id }}
+          IOS_APP_STORE_DRAFT_ISSUER_ID: ${{ secrets.app_store_issuer_id }}
         shell: bash
         run: |
           set -euo pipefail
           result="$RUNNER_TEMP/ios-distribution.json"
           args=(--complete)
-          if [[ "$IOS_MODE" == app-store ]]; then args+=(--app-store); fi
+          if [[ "$IOS_PRERELEASE" == true ]]; then args+=(--prerelease); fi
           bun scripts/ios-testflight.ts "$IOS_RELEASE_TAG" "${args[@]}" > "$result"
-          jq -e --arg frontend_version "${IOS_RELEASE_TAG#v}" --arg source "$IOS_SOURCE_REVISION" '
+          expect_internal=false
+          if [[ "$IOS_PRERELEASE" == true ]] || [[ ! "$IOS_RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            expect_internal=true
+          fi
+          jq -e --arg frontend_version "${IOS_RELEASE_TAG#v}" --arg source "$IOS_SOURCE_REVISION" \
+            --argjson expect_internal "$expect_internal" '
             .frontendVersion == $frontend_version and .sourceRevision == $source
             and .processingState == "VALID" and .configuration == "Release" and .architecture == "arm64"
+            and .internalOnly == $expect_internal
+            and .buildAudienceType == (if $expect_internal then "INTERNAL_ONLY" else "APP_STORE_ELIGIBLE" end)
+            and (.internalBuildState == "READY_FOR_BETA_TESTING" or .internalBuildState == "IN_BETA_TESTING")
+            and .internalTesterCount > 0
           ' "$result" > /dev/null
-          if [[ "$IOS_MODE" == app-store ]]; then
-            jq -e --arg version "${IOS_RELEASE_TAG#v}" '
-              .version == $version and .internalOnly == false
-              and .buildAudienceType == "APP_STORE_ELIGIBLE" and .releaseType == "AFTER_APPROVAL"
-              and (.reviewSubmissionId | length > 0) and (.appStoreVersionId | length > 0)
-              and (.reviewState == "WAITING_FOR_REVIEW" or .reviewState == "IN_REVIEW"
-                or .reviewState == "COMPLETING" or .reviewState == "COMPLETE")
-            ' "$result" > /dev/null
-            jq -r '"### App Review submission\n\n"
-              + "iOS " + .version + " (" + .buildNumber + ") submitted as `" + .reviewSubmissionId + "`.\n\n"
-              + "Review state: `" + .reviewState + "`. Automatic public release is configured after Apple approval.\n\n"
-              + "Source: `" + .sourceRevision + "`. Submission is not proof of approval or publication."
-            ' "$result" >> "$GITHUB_STEP_SUMMARY"
-          else
-            jq -e '
-              .internalOnly == true and .buildAudienceType == "INTERNAL_ONLY"
-              and (.internalBuildState == "READY_FOR_BETA_TESTING" or .internalBuildState == "IN_BETA_TESTING")
-              and .internalTesterCount > 0
-            ' "$result" > /dev/null
-            jq -r '"### Internal TestFlight\n\n"
-              + "iOS " + .version + " (" + .buildNumber + ") is available to **" + .internalGroupName + "**.\n\n"
-              + "Bundled frontend: `" + .frontendVersion + "`.\n\n"
-              + "Source: `" + .sourceRevision + "`. Internal-only; no external testing or App Store submission."
-            ' "$result" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          jq -r '
+            "### TestFlight distribution\n\n"
+            + "iOS " + .version + " (" + .buildNumber + ") is available to **" + .internalGroupName + "**.\n\n"
+            + "Audience: `" + .buildAudienceType + "`. Bundled frontend: `" + .frontendVersion + "`.\n\n"
+            + "Source: `" + .sourceRevision + "`.\n\n"
+            + (
+              if .internalOnly then
+                "Internal-only prerelease build; cannot be promoted to the App Store."
+              elif .appStoreDraft.status == "ready" then
+                "App Store Connect draft `" + .appStoreDraft.appStoreVersionId + "` is pre-staged with this build and automatic release after approval (not submitted for review). Run **Promote iOS TestFlight release to App Store** when ready to submit."
+              elif .appStoreDraft.status == "needs_attention" then
+                "App Store Connect draft `" + .appStoreDraft.appStoreVersionId + "` has this build attached, but needs attention before promotion: " + .appStoreDraft.reason
+              else
+                "App Store Connect draft pre-staging skipped (" + .appStoreDraft.reason + "). The build is App Store-eligible and can still be promoted later."
+              end
+            )
+          ' "$result" >> "$GITHUB_STEP_SUMMARY"

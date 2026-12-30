@@ -3,7 +3,7 @@
 This guide prepares review information for the Apple client. It does not submit
 an app, publish a policy, or establish that Apple has approved an alternative
 review-access arrangement. Build and signing mechanics remain in
-[Apple apps](apple-apps.md#public-ios-app-store-prerequisites).
+[Apple apps](apple-apps.md#public-ios-app-store-promotion).
 
 ## Public references and support
 
@@ -177,18 +177,20 @@ third-party provider content. Preserve applicable software license notices.
 
 ## Distribution and readiness gates
 
-The existing internal TestFlight workflow remains internal-only. Its previous
-uploads cannot be converted into a public-review build. A separately authorized
-App Store Connect export needs a new build number and must omit
-`testFlightInternalTestingOnly=true`.
-The separate manual [App Store workflow](apple-apps.md#public-ios-app-store-prerequisites)
-uses the latest stable versioned release, reuses its prepared App Store draft or
-creates one inheriting the current listing, verifies public eligibility, submits
-the version to review and enables automatic publication after approval. The
-normal release task asks for the new version's What's New; existing draft notes
-are preserved. Inherited metadata and screenshots must pass preflight, and
-changed behavior still needs updated store/reviewer information. The workflow
-must not be run just to validate tooling.
+Published stable `vX.Y.Z` releases upload an `APP_STORE_ELIGIBLE` build to
+TestFlight (delivered automatically to the internal testing group) and
+pre-stage the matching App Store Connect draft with the build attached and
+automatic release after approval configured, without submitting to App Review.
+Prereleases remain `INTERNAL_ONLY` and cannot be promoted.
+The separate manual [App Store promotion workflow](apple-apps.md#public-ios-app-store-promotion)
+selects the already-verified TestFlight build for the latest published stable
+release (or a chosen `release_tag`), reuses its pre-staged App Store draft (or
+creates/renumbers one inheriting the current listing), verifies public
+eligibility and metadata/screenshots, submits the version to review, and enables
+automatic publication after approval. The normal release task asks for the new
+version's What's New; existing draft notes are preserved. Inherited metadata and
+screenshots must pass preflight, and changed behavior still needs updated
+store/reviewer information. The workflow must not be run just to validate tooling.
 
 All iOS builds (both TestFlight and public App Store) omit the obsolete
 frontend `Settings.bundle`, package their bundled frontend, and silently align
