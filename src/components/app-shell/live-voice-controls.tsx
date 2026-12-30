@@ -57,11 +57,7 @@ function AppIconBadge({
 }
 
 function VoiceIndicator({ voice }: { voice: UseLiveVoiceResult }) {
-  if (
-    voice.restarting
-    || voice.status === "connecting"
-    || voice.status === "closing"
-  ) {
+  if (voice.restarting || voice.status === "connecting") {
     return (
       <span aria-hidden="true" className="inline-flex h-5 w-5 items-center justify-center">
         <span className="h-4 w-4 rounded-full border-2 border-current border-t-transparent motion-safe:animate-spin" />
@@ -95,7 +91,6 @@ function VoiceIndicator({ voice }: { voice: UseLiveVoiceResult }) {
 
 function voiceStatusLabel(voice: UseLiveVoiceResult): string {
   const base = voice.status === "connecting" ? "Connecting"
-    : voice.status === "closing" ? "Ending"
     : voice.restarting ? "Starting new conversation"
     : voice.muted ? "Muted"
     : voice.paused ? "Standby"
@@ -462,8 +457,7 @@ export function LiveVoiceControls({
   onToggleConversationPanel?: () => void;
 }) {
   const status = voiceStatusLabel(voice);
-  const stopLabel = voice.status === "connecting" ? "Cancel connecting Live voice"
-    : voice.status === "closing" ? "Ending Live voice" : "Stop Live voice";
+  const stopLabel = voice.status === "connecting" ? "Cancel connecting Live voice" : "Stop Live voice";
   const muteLabel = voice.muted ? "Unmute Live microphone" : "Mute Live microphone";
   const conversationLabel = conversationPanelOpen ? "Hide Live conversation" : "Show Live conversation";
   const placementLabel = expanded ? "Minimize Live voice to sidebar" : "Expand Live voice";
@@ -535,7 +529,7 @@ export function LiveVoiceControls({
           </OutlineIcon>
         </button> : null}
         <button type="button" className={`${CONTROL_BUTTON_CLASS_NAME} clanky-live-end`} title={stopLabel} aria-label={stopLabel}
-          disabled={voice.status === "closing"} onClick={() => void voice.end()}>
+          onClick={() => void voice.end()}>
           <CloseIcon />
         </button>
         <button type="button" className={CONTROL_BUTTON_CLASS_NAME} title={placementLabel} aria-label={placementLabel}

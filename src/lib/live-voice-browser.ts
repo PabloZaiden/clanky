@@ -349,8 +349,6 @@ export class LiveVoiceBrowser {
   private releasing = false;
   private muted = false;
   private lastSpeaking = false;
-  private silentInput?: MediaStream;
-  private oscillator?: OscillatorNode;
   private volumeSource?: MediaStreamAudioSourceNode;
   private remoteStream?: MediaStream;
 
@@ -460,6 +458,7 @@ export class LiveVoiceBrowser {
       try {
         microphone = await this.acquireMicrophone(signal);
       } catch (error) {
+        if (this.stopped || this.releasing || signal.aborted) throw createAbortError();
         if (isMissingMicrophoneError(error) && isAppAudioCapable().supported) {
           this.miclessMode = true;
           this.peer.close();
@@ -591,6 +590,7 @@ export class LiveVoiceBrowser {
     if (this.stopped || this.releasing || signal.aborted) throw createAbortError();
     const remoteDescStartedAt = performance.now();
     await raceWithAbort(this.peer.setRemoteDescription({ type: "answer", sdp: session.sdp }), signal);
+    if (this.stopped || this.releasing || signal.aborted) throw createAbortError();
     const remoteDescMs = Math.round(performance.now() - remoteDescStartedAt);
     const videoSupported = this.videoTransceiver?.currentDirection === "sendonly";
     this.emitCameraState({
@@ -608,6 +608,7 @@ export class LiveVoiceBrowser {
         ready.promise,
         new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("Live did not start in time.")), 10_000); }),
       ]);
+      if (this.stopped || this.releasing || signal.aborted) throw createAbortError();
       const sessionStartedMs = Math.round(performance.now() - sessionStartedWaitAt);
       log.info("Live voice connect timing", {
         callId: session.call.id,
@@ -1408,65 +1409,6 @@ export class LiveVoiceBrowser {
     }
   }
 
-  async releaseMicrophone(): Promise<void> {
-    this.releasing = true;
-    this.audio.pause();
-
-    // Immediately silence outbound audio and release the physical microphone BEFORE
-    // awaiting any asynchronous video or native ScreenCaptureKit teardown.
-    const microphone = this.microphone;
-    this.microphone = undefined;
-    const mixer = this.audioMixer;
-    this.audioMixer = undefined;
-    if (mixer) {
-      mixer.setMuted(true);
-      mixer.outputStream.getAudioTracks().forEach((track) => { track.enabled = false; });
-    }
-    if (microphone) {
-      microphone.getTracks().forEach((input) => { input.onended = null; input.enabled = false; input.stop(); });
-    }
-
-    const teardownTasks: Array<Promise<unknown>> = [];
-    if (!this.stopped && this.callId && (microphone || mixer)) {
-      try {
-        const destination = this.audioContext.createMediaStreamDestination();
-        const oscillator = this.audioContext.createOscillator();
-        this.oscillator = oscillator;
-        oscillator.frequency.value = 0;
-        oscillator.connect(destination);
-        oscillator.start();
-        this.silentInput = destination.stream;
-        const track = destination.stream.getAudioTracks()[0]!;
-        const senders = this.peer.getSenders().filter((sender) => sender.track?.kind === "audio");
-        if (senders.length > 0) {
-          teardownTasks.push(settleWithin(
-            Promise.all(senders.map((sender) => sender.replaceTrack(track))),
-            TEARDOWN_TIMEOUT_MS,
-          ));
-        }
-      } catch {
-        // Peer or audio context already closing.
-      }
-    }
-
-    if (this.videoTransceiver && this.cameraStream) {
-      teardownTasks.push(settleWithin(this.videoTransceiver.sender.replaceTrack(null), TEARDOWN_TIMEOUT_MS));
-    }
-    teardownTasks.push(this.stopCameraTracks());
-    teardownTasks.push(this.stopAppAudioTracks());
-    const bridge = getNativeLiveVoiceMediaBridge();
-    if (bridge) {
-      teardownTasks.push(settleWithin(bridge.stopAll().catch(() => {}), TEARDOWN_TIMEOUT_MS));
-    }
-    if (mixer) {
-      teardownTasks.push(settleWithin(mixer.dispose(), TEARDOWN_TIMEOUT_MS));
-    }
-
-    this.emitCameraState({ active: false, source: "off", switching: false, stream: null, label: null });
-    this.emitAppAudioState({ active: false, switching: false, label: null });
-    await Promise.allSettled(teardownTasks);
-  }
-
   private monitorVolume(stream: MediaStream): void {
     clearInterval(this.volumeTimer);
     this.volumeSource?.disconnect();
@@ -1483,35 +1425,81 @@ export class LiveVoiceBrowser {
     }, 100);
   }
 
-  async dispose(): Promise<void> {
-    if (this.stopped) return;
+  dispose(): Promise<void> {
+    if (this.stopped) return Promise.resolve();
     this.stopped = true;
+    this.releasing = true;
+
+    const shouldStopNativeScreen = this.cameraState.source === "screen" || this.pendingNativeScreenShare;
+    const shouldStopNativeAppAudio = this.appAudioState.active || this.appAudioOpInFlight;
+
     this.nativeSourceEndedUnsub?.();
     this.nativeSourceEndedUnsub = undefined;
+    this.nativeScreenFrameUnsub?.();
+    this.nativeScreenFrameUnsub = undefined;
+    this.nativeAppAudioUnsub?.();
+    this.nativeAppAudioUnsub = undefined;
+    this.latestNativeScreenJpeg = null;
+    this.screenCanvas = undefined;
     navigator.mediaDevices?.removeEventListener?.("devicechange", this.handleDeviceChange);
     clearInterval(this.volumeTimer);
-    try { await this.releaseMicrophone(); }
-    finally {
-      this.attachCaptureVideo(null);
-      this.captureVideo = undefined;
-      this.videoTransceiver = undefined;
-      this.silentInput?.getTracks().forEach((track) => track.stop());
-      try { this.oscillator?.stop(); } catch { /* Already stopped. */ }
-      this.oscillator?.disconnect();
-      this.oscillator = undefined;
-      this.volumeSource?.disconnect();
-      this.remoteStream?.getTracks().forEach((track) => track.stop());
-      this.peer.ontrack = this.peer.onconnectionstatechange = null;
-      if (this.events) {
-        this.events.onopen = this.events.onmessage = this.events.onclose = null;
-        this.events.close();
+    this.volumeTimer = undefined;
+
+    this.audio.pause();
+    this.audio.srcObject = null;
+    this.volumeSource?.disconnect();
+    this.volumeSource = undefined;
+    this.remoteStream?.getTracks().forEach((track) => track.stop());
+    this.remoteStream = undefined;
+
+    const microphone = this.microphone;
+    this.microphone = undefined;
+    if (microphone) {
+      microphone.getTracks().forEach((input) => { input.onended = null; input.enabled = false; input.stop(); });
+    }
+
+    const mixer = this.audioMixer;
+    this.audioMixer = undefined;
+    if (mixer) {
+      mixer.setMuted(true);
+      mixer.outputStream.getAudioTracks().forEach((track) => { track.enabled = false; track.stop(); });
+    }
+
+    this.cameraTransitioning = true;
+    const cameraStream = this.cameraStream;
+    this.cameraStream = undefined;
+    this.attachCaptureVideo(null);
+    this.captureVideo = undefined;
+    if (cameraStream) {
+      cameraStream.getTracks().forEach((track) => { track.onended = null; track.stop(); });
+    }
+    this.cameraTransitioning = false;
+
+    this.videoTransceiver = undefined;
+    this.peer.ontrack = this.peer.onconnectionstatechange = null;
+    if (this.events) {
+      this.events.onopen = this.events.onmessage = this.events.onclose = null;
+      this.events.close();
+      this.events = undefined;
+    }
+    this.peer.close();
+
+    const teardownTasks: Array<Promise<unknown>> = [];
+    const bridge = getNativeLiveVoiceMediaBridge();
+    if (bridge) {
+      if (shouldStopNativeScreen) {
+        teardownTasks.push(settleWithin(bridge.stopScreenShare().catch(() => {}), TEARDOWN_TIMEOUT_MS));
       }
-      this.peer.close();
-      this.audio.pause();
-      this.audio.srcObject = null;
-      if (this.audioContext.state !== "closed") {
-        await settleWithin(this.audioContext.close(), TEARDOWN_TIMEOUT_MS);
+      if (shouldStopNativeAppAudio && typeof bridge.stopSystemAudio === "function") {
+        teardownTasks.push(settleWithin(bridge.stopSystemAudio().catch(() => {}), TEARDOWN_TIMEOUT_MS));
       }
     }
+    if (mixer) {
+      teardownTasks.push(settleWithin(mixer.dispose(), TEARDOWN_TIMEOUT_MS));
+    }
+    if (this.audioContext.state !== "closed") {
+      teardownTasks.push(settleWithin(this.audioContext.close(), TEARDOWN_TIMEOUT_MS));
+    }
+    return Promise.allSettled(teardownTasks).then(() => undefined);
   }
 }

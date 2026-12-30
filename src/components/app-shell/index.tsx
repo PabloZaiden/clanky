@@ -355,7 +355,7 @@ export function AppShell() {
       return;
     }
 
-    if (liveVoiceStatus === "closing" || liveVoiceStatus === "connecting") return;
+    if (liveVoiceStatus === "connecting") return;
 
     if (liveVoiceBusy) {
       if (liveVoiceMode === "chat") {
