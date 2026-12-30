@@ -286,6 +286,9 @@ export function useStickyBottomScroll(
     const container = containerRef.current;
     pendingAnchorPrependRef.current = null;
     prependScrollRemainderRef.current = 0;
+    if (container && container.style.overflowAnchor === "none") {
+      container.style.overflowAnchor = "";
+    }
     if (!container || !chatId) return;
     container.style.overflowAnchor = "";
     fitTranscript(container);
@@ -484,27 +487,35 @@ export function useStickyBottomScroll(
     if (pendingAnchorPrepend) {
       pendingAnchorPrependRef.current = null;
       const content = contentRef.current;
-      if (content && pendingAnchorPrepend.element.parentElement === content) {
-        const nextTopInContent = pendingAnchorPrepend.element.getBoundingClientRect().top
-          - content.getBoundingClientRect().top;
-        const deltaY = nextTopInContent - pendingAnchorPrepend.prevTopInContent;
-        if (isPinnedToBottomRef.current && !smoothScrollRef.current) {
-          container.scrollTop = container.scrollHeight;
-          prependScrollRemainderRef.current = 0;
-        } else if (deltaY !== 0) {
-          if (smoothScrollRef.current) {
-            smoothScrollRef.current.startTop += deltaY;
-            smoothScrollRef.current.targetTop += deltaY;
+      try {
+        if (content && pendingAnchorPrepend.element.parentElement === content) {
+          const nextTopInContent = pendingAnchorPrepend.element.getBoundingClientRect().top
+            - content.getBoundingClientRect().top;
+          const deltaY = nextTopInContent - pendingAnchorPrepend.prevTopInContent;
+          if (isPinnedToBottomRef.current && !smoothScrollRef.current) {
+            container.scrollTop = container.scrollHeight;
+            prependScrollRemainderRef.current = 0;
+          } else if (deltaY !== 0) {
+            if (smoothScrollRef.current) {
+              smoothScrollRef.current.startTop += deltaY;
+              smoothScrollRef.current.targetTop += deltaY;
+            }
+            const desiredScrollTop = container.scrollTop + deltaY + prependScrollRemainderRef.current;
+            container.scrollTop = desiredScrollTop;
+            // Carry subpixel rounding error forward so drift stays bounded <= 0.5px across batches.
+            prependScrollRemainderRef.current = desiredScrollTop - container.scrollTop;
           }
-          const desiredScrollTop = container.scrollTop + deltaY + prependScrollRemainderRef.current;
-          container.scrollTop = desiredScrollTop;
-          // Carry subpixel rounding error forward so drift stays bounded <= 0.5px across batches.
-          prependScrollRemainderRef.current = desiredScrollTop - container.scrollTop;
+          lastVisibleScrollTopRef.current = container.scrollTop;
+          lastCommittedScrollHeightRef.current = container.scrollHeight;
+          syncRecordedLayoutRef.current?.();
+          return;
         }
-        lastVisibleScrollTopRef.current = container.scrollTop;
-        lastCommittedScrollHeightRef.current = container.scrollHeight;
-        syncRecordedLayoutRef.current?.();
-        return;
+      } finally {
+        // Restore browser scroll anchoring immediately after the synchronous prepend
+        // adjustment so async height changes (images/Mermaid) between batches stay anchored.
+        if (container.style.overflowAnchor === "none") {
+          container.style.overflowAnchor = "";
+        }
       }
     }
 

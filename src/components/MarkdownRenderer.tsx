@@ -112,49 +112,13 @@ const REMARK_GFM_PLUGINS: ComponentProps<typeof Markdown>["remarkPlugins"] = [re
 const EMPTY_REMARK_PLUGINS: ComponentProps<typeof Markdown>["remarkPlugins"] = [];
 const EMPTY_REHYPE_PLUGINS: ComponentProps<typeof Markdown>["rehypePlugins"] = [];
 
-// Covers all GFM extensions except bare http(s) autolinks: strikethrough (`~`),
-// tables (`|`), footnotes (`[^`), task list items (`[ ]`/`[x]`), email
-// autolinks (`@`), and `www.` autolinks.
-const GFM_BASE_SYNTAX_PATTERN = /[~|]|\[\^|\[[ xX]\]|@|www\./i;
-const PROTOCOL_URL_PATTERN = /https?:\/\//gi;
-
-function hasBareProtocolAutolinkCandidate(content: string): boolean {
-  PROTOCOL_URL_PATTERN.lastIndex = 0;
-  let match = PROTOCOL_URL_PATTERN.exec(content);
-  while (match !== null) {
-    const start = match.index;
-    // A URL immediately after `](` inside `[label](https://...)` is already a
-    // standard CommonMark inline link and cannot trigger a GFM autolink literal.
-    if (start < 2 || content[start - 1] !== "(" || content[start - 2] !== "]") {
-      return true;
-    }
-    const lineStart = content.lastIndexOf("\n", start - 3) + 1;
-    const openBracket = content.lastIndexOf("[", start - 3);
-    const closeBracketBefore = content.lastIndexOf("]", start - 3);
-    const closeParen = content.indexOf(")", start + match[0].length);
-    const lineEnd = content.indexOf("\n", start + match[0].length);
-    if (
-      openBracket < lineStart
-      || (openBracket > lineStart && content[openBracket - 1] === "\\")
-      || closeBracketBefore > openBracket
-      || closeParen === -1
-      || (lineEnd !== -1 && closeParen > lineEnd)
-    ) {
-      return true;
-    }
-    match = PROTOCOL_URL_PATTERN.exec(content);
-  }
-  return false;
-}
+// Covers all GFM extensions: strikethrough (`~`), tables (`|`), footnotes (`[^`),
+// task list items (`[ ]`/`[\t]`/`[x]`), email autolinks (`@`), `www.` autolinks,
+// and protocol URL autolinks (`http://`/`https://`).
+const GFM_SYNTAX_PATTERN = /[~|]|\[\^|\[[ \txX]\]|@|www\.|https?:\/\//i;
 
 function needsGfmPlugins(content: string): boolean {
-  if (GFM_BASE_SYNTAX_PATTERN.test(content)) {
-    return true;
-  }
-  if (!content.includes("://")) {
-    return false;
-  }
-  return hasBareProtocolAutolinkCandidate(content);
+  return GFM_SYNTAX_PATTERN.test(content);
 }
 
 function createMarkdownComponents(

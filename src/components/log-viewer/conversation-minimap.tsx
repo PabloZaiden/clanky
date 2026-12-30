@@ -80,6 +80,7 @@ export const ConversationMinimap = memo(function ConversationMinimap({
   contentRef,
   onBeforeJump,
   renderedEntryCount,
+  isHydrating = false,
   onEnsureTurnRendered,
 }: {
   messages: TranscriptMessage[];
@@ -88,6 +89,7 @@ export const ConversationMinimap = memo(function ConversationMinimap({
   contentRef: RefObject<HTMLDivElement | null>;
   onBeforeJump: () => void;
   renderedEntryCount?: number;
+  isHydrating?: boolean;
   onEnsureTurnRendered?: (turnId: string) => boolean;
 }) {
   const userTurnsCacheRef = useRef<{
@@ -332,9 +334,11 @@ export const ConversationMinimap = memo(function ConversationMinimap({
 
     container.scrollTo({
       top: targetScrollTop,
-      behavior: behavior === "smooth" && prefersReducedMotion ? "auto" : behavior,
+      // Use immediate jumps while background history hydration is active so
+      // subsequent prepend scrollTop adjustments cannot cancel native smooth scroll.
+      behavior: behavior === "smooth" && (prefersReducedMotion || isHydrating) ? "auto" : behavior,
     });
-  }, [containerRef, onBeforeJump, onEnsureTurnRendered]);
+  }, [containerRef, isHydrating, onBeforeJump, onEnsureTurnRendered]);
 
   useLayoutEffect(() => {
     const pending = pendingScrollRef.current;

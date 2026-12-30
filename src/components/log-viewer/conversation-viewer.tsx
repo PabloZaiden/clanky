@@ -711,6 +711,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
           contentRef={contentRef}
           onBeforeJump={releaseBottomPin}
           renderedEntryCount={renderedEntries.length}
+          isHydrating={deferredPrefixCount > 0}
           onEnsureTurnRendered={ensureTurnRendered}
         />
         <button
