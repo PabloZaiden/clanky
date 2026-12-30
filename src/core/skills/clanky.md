@@ -14,7 +14,11 @@ different host for missing access. Do not install or start Clanky to use it.
 1. Prefer a direct tool for its named action. Use `clanky_read_chat` with
    `target: "current"` for this chat and any linked automation context.
    Use `clanky_recent_work` for activity, `clanky_waiting_work` for pending
-   interactions, and `clanky_list_chats` for exact filters. Follow cursors.
+   interactions, and `clanky_list_chats` for exact filters. Pages are
+   paginated by `limit` (and return `complete: false` with a non-null
+   `nextCursor` while more items remain). Follow `nextCursor` until `null`
+   before treating or reporting a list or count as complete, or explicitly
+   state that more pages remain.
 2. Otherwise call `clanky_list_operations` once for the authorized index,
    then `clanky_describe_operation` for the chosen operation. Read all
    returned contract sections and pages. Trust the running service for

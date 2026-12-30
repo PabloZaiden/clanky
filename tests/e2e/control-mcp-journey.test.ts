@@ -133,7 +133,7 @@ test("an MCP client reads its project and a user approves a requested change", a
     const omittedArgsText = (omittedArgsResult.content as Array<{ type: string; text?: string }>)
       .find((entry) => entry.type === "text")?.text ?? "";
     expect(omittedArgsText).toContain("workspace");
-    const page = await call<{ items: Array<{ id: string }> }>("clanky_list_chats", {
+    const page = await call<{ items: Array<{ id: string }>; nextCursor: string | null; complete: boolean }>("clanky_list_chats", {
       workspace: null,
       status: null,
       name: null,
@@ -142,10 +142,18 @@ test("an MCP client reads its project and a user approves a requested change", a
       limit: null,
     });
     expect(page.items.map((entry) => entry.id)).toContain(chat.config.id);
-    const mcpWorkspaces = await call<{ items: Array<{ id: string; name?: string; description?: string; archived?: boolean }> }>(
+    expect(page.complete).toBe(true);
+    expect(page.nextCursor).toBeNull();
+    const mcpWorkspaces = await call<{
+      items: Array<{ id: string; name?: string; description?: string; archived?: boolean }>;
+      nextCursor: string | null;
+      complete: boolean;
+    }>(
       "clanky_list_workspaces",
       { cursor: null, limit: null },
     );
+    expect(mcpWorkspaces.complete).toBe(true);
+    expect(mcpWorkspaces.nextCursor).toBeNull();
     expect(mcpWorkspaces.items.find((entry) => entry.id === workspace.id)).toMatchObject({
       id: workspace.id,
       name: "MCP project",
@@ -166,6 +174,22 @@ test("an MCP client reads its project and a user approves a requested change", a
       for (const tool of generalListedTools.tools) {
         assertExplicitToolSchema(tool.name, tool.inputSchema);
       }
+      const generalOperationsResult = await generalClient.callTool({
+        name: "clanky_list_operations",
+        arguments: {},
+      }, undefined, { timeout: OPERATION_TIMEOUT_MS });
+      expect(generalOperationsResult.isError).not.toBe(true);
+      const generalOperationsText = (generalOperationsResult.content as Array<{ type: string; text?: string }>)
+        .find((entry) => entry.type === "text")?.text;
+      const generalOperations = JSON.parse(generalOperationsText ?? "{}") as {
+        columns: string[];
+        operations: Array<[string, string, string]>;
+        total: number;
+      };
+      expect(generalOperations.columns).toEqual(["operationId", "policy", "description"]);
+      expect(generalOperations.total).toBe(generalOperations.operations.length);
+      expect(generalOperations.total).toBeGreaterThan(20);
+      expect(generalOperations.operations.every(([, , desc]) => desc.length <= 80)).toBe(true);
       const createdResult = await generalClient.callTool({
         name: "clanky_create_workspace",
         arguments: {
@@ -202,7 +226,11 @@ test("an MCP client reads its project and a user approves a requested change", a
         .find((entry) => entry.type === "text")?.text;
       const allMcpWorkspaces = JSON.parse(allMcpWorkspacesText ?? "{}") as {
         items: Array<{ id: string; description?: string; archived?: boolean }>;
+        nextCursor: string | null;
+        complete: boolean;
       };
+      expect(allMcpWorkspaces.complete).toBe(true);
+      expect(allMcpWorkspaces.nextCursor).toBeNull();
       expect(allMcpWorkspaces.items.find((entry) => entry.id === workspace.id)).toMatchObject({
         description: longDescription,
         archived: false,
@@ -211,6 +239,21 @@ test("an MCP client reads its project and a user approves a requested change", a
         description: "Analytics pipelines and warehouse models",
         archived: true,
       });
+      const mcpServersResult = await generalClient.callTool({
+        name: "clanky_list_servers",
+        arguments: { cursor: null, limit: null },
+      }, undefined, { timeout: OPERATION_TIMEOUT_MS });
+      expect(mcpServersResult.isError).not.toBe(true);
+      const mcpServersText = (mcpServersResult.content as Array<{ type: string; text?: string }>)
+        .find((entry) => entry.type === "text")?.text;
+      const mcpServers = JSON.parse(mcpServersText ?? "{}") as {
+        items: Array<{ id: string }>;
+        nextCursor: string | null;
+        complete: boolean;
+      };
+      expect(mcpServers.items.length).toBeGreaterThanOrEqual(1);
+      expect(mcpServers.complete).toBe(true);
+      expect(mcpServers.nextCursor).toBeNull();
     } finally {
       await generalClient.close().catch(() => {});
     }

@@ -21,7 +21,7 @@ export async function workMetadataResponse(req: Request, input: {
   const url = new URL(req.url);
   if (url.searchParams.get("view") !== "compact" || ["section", "item", "cursor"].some((key) => url.searchParams.has(key))) return;
   const options = CollectionReadOptionsSchema.parse(Object.fromEntries(url.searchParams));
-  const metadata = await readWorkMetadata({ ...input, maxBytes: options.maxBytes ?? 4096 });
+  const metadata = await readWorkMetadata({ ...input, maxBytes: options.maxBytes });
   if (metadata) return resourcePageResponse(metadata);
   log.warn("Compact work is unavailable", { resource: input.resource });
   return errorResponse(input.notFound.code, input.notFound.message, 404);
@@ -55,8 +55,8 @@ export function withResourceReads(routes: Record<string, RouteDefinition>): Rout
           responseSchema: z.union([responseSchema, ResourcePageSchema, z.record(z.string(), z.unknown())]),
         } : {}),
         description: `${operation.description ?? route.description ?? method} ${readOnly
-          ? "Opt in with view=compact for byte-bounded pages; section=details reads lossless content parts. Follow nextCursor until null."
-          : "Opt in with view=compact for a bounded operation receipt. Mutations are not paged or replayed."}`,
+          ? "Opt in with view=compact for compact paginated views (byte-bounded when maxBytes is supplied); section=details reads lossless content parts. Follow nextCursor until null."
+          : "Opt in with view=compact for a compact operation receipt. Mutations are not paged or replayed."}`,
       };
       next[method] = async (req, ctx) => {
         try {

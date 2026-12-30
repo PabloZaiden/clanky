@@ -13,7 +13,6 @@ import { isReadRecord } from "@/shared/record";
 
 export { isReadRecord } from "@/shared/record";
 
-export const DEFAULT_READ_BYTES = 4096;
 const DEFAULT_READ_LIMIT = 20;
 const CursorSchema = z.object({
   v: z.literal(1),
@@ -213,7 +212,7 @@ export function collectionReadPage(input: {
   const cursor = decodeReadCursor({ ...input.options, scope: input.scope, revision });
   const items: unknown[] = [];
   const limit = input.options.limit ?? DEFAULT_READ_LIMIT;
-  const maxBytes = input.options.maxBytes ?? DEFAULT_READ_BYTES;
+  const maxBytes = input.options.maxBytes;
   let position = cursor.position;
   const start = input.startPosition ?? 0;
   const total = input.totalCount ?? input.source.length;
@@ -231,7 +230,7 @@ export function collectionReadPage(input: {
       projected = { ...projected, details: { ...projected["details"], section: input.options.section } };
     }
     items.push(projected);
-    if (readBytes(page(position + 1)) > maxBytes) {
+    if (maxBytes !== undefined && readBytes(page(position + 1)) > maxBytes) {
       items.pop();
       if (items.length) break;
       const details = isReadRecord(projected) && isReadRecord(projected["details"]) ? projected["details"]
@@ -271,7 +270,7 @@ export function contentReadPage(input: {
   });
   const items: ContentPart[] = [];
   const limit = input.options.limit ?? DEFAULT_READ_LIMIT;
-  const maxBytes = input.options.maxBytes ?? DEFAULT_READ_BYTES;
+  const maxBytes = input.options.maxBytes;
   let position = cursor.position, offset = cursor.offset, index = 0, hasMore = false;
   const page = (more: boolean): Page<ContentPart> => ({
     items, nextCursor: more ? encodeReadCursor({ ...cursor, position, offset }) : null,
@@ -289,7 +288,7 @@ export function contentReadPage(input: {
     const part: ContentPart = { ...leaf, offset, complete: true };
     if (text !== undefined) part.value = text;
     items.push(part);
-    if (readBytes({ items, nextCursor: encodeReadCursor({ ...cursor, position: position + 1, offset: 0 }) }) > maxBytes) {
+    if (maxBytes !== undefined && readBytes({ items, nextCursor: encodeReadCursor({ ...cursor, position: position + 1, offset: 0 }) }) > maxBytes) {
       if (!text) {
         items.pop();
         if (!items.length) throw new DomainError("read_budget_too_small", "Increase maxBytes for this content.");
@@ -402,21 +401,21 @@ export function readResourceRepresentation(input: {
     }
     if (isReadRecord(source) && isReadRecord(source["details"])) {
       if (input.options.cursor) throw new DomainError("read_cursor_invalid", "Metadata has no continuation. Read the details section.");
-      return fitCompactMetadata(source, input.options.maxBytes ?? DEFAULT_READ_BYTES);
+      return input.options.maxBytes !== undefined ? fitCompactMetadata(source, input.options.maxBytes) : source;
     }
   }
-  if (!input.options.cursor && readBytes(source) <= (input.options.maxBytes ?? DEFAULT_READ_BYTES)) return source;
+  if (!input.options.cursor && (input.options.maxBytes === undefined || readBytes(source) <= input.options.maxBytes)) return source;
   return contentReadPage({ ...input, source });
 }
 
-export function readOperationReceipt(source: unknown, maxBytes: number): unknown {
+export function readOperationReceipt(source: unknown, maxBytes?: number): unknown {
   const projected = isReadRecord(source)
     ? typeof source["id"] === "string" || isReadRecord(source["config"]) && isReadRecord(source["state"])
       ? compactResource(source) : Object.fromEntries(Object.entries(source).map(([key, value]) => [
         key, ["job", "chat", "run", "workspace", "server", "automation", "session", "preview"].includes(key)
           && isReadRecord(value) ? compactResource(value) : value,
       ])) : source;
-  if (readBytes(projected) <= maxBytes) return projected;
+  if (maxBytes === undefined || readBytes(projected) <= maxBytes) return projected;
   const summary = compactResource(source);
   const receipt = {
     ...(isReadRecord(summary) ? summary : {}),

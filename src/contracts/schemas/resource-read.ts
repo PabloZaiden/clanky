@@ -17,7 +17,7 @@ export const CollectionReadOptionsSchema = z.object({
   view: z.literal("compact").optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
   cursor: z.string().min(1).max(4096).optional(),
-  maxBytes: z.coerce.number().int().min(1024).max(16_384).optional(),
+  maxBytes: z.coerce.number().int().min(1024).optional(),
   section: ReadSectionSchema.optional(),
   item: z.string().min(1).max(COLLABORATION_RESOURCE_REFERENCE_MAX_LENGTH).optional(),
 });

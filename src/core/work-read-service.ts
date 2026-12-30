@@ -53,11 +53,11 @@ async function workMetadataWindow(
   return rows.map((row) => workMetadata(row, resource, hosts));
 }
 
-export async function readWorkMetadata(input: { resource: WorkReadResource; id: string; maxBytes: number }): Promise<Record<string, unknown> | null> {
+export async function readWorkMetadata(input: { resource: WorkReadResource; id: string; maxBytes?: number }): Promise<Record<string, unknown> | null> {
   return getSqlConnection().transaction(async (db) => {
     const rows = await listWorkReadWindow({ ...input, userId: requireExecutionOwnerUserId() }, 0, 1, db);
     const metadata = (await workMetadataWindow(rows, input.resource, db))[0];
-    return metadata ? fitCompactMetadata(metadata, input.maxBytes) : null;
+    return metadata ? (input.maxBytes !== undefined ? fitCompactMetadata(metadata, input.maxBytes) : metadata) : null;
   });
 }
 

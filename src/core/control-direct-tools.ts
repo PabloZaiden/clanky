@@ -8,7 +8,7 @@ import { CommandExecRequestSchema } from "@/contracts/schemas/command-execution"
 import { directRecord, ControlToolContext } from "./control-tool-context";
 import { isReadRecord } from "../client-sdk/collaboration/resource-read";
 import { controlDirectSchemas, type DirectToolName } from "./control-tool-contracts";
-import { directList, directOverview, directRead, pendingInteractions } from "./control-direct-reads";
+import { directCompactList, directList, directOverview, directRead, pendingInteractions } from "./control-direct-reads";
 import { directCreateChat, directCreateWorkspace } from "./control-direct-creation";
 
 export const ControlNavigationIntentSchema = z.discriminatedUnion("type", [
@@ -85,10 +85,11 @@ export async function executeDirectControlTool(context: ControlToolContext, name
     case "clanky_list_servers":
     case "clanky_list_workspaces": {
       const input = controlDirectSchemas[name].parse(args);
-      return await context.read({
-        operationId: name === "clanky_list_servers" ? "GET /api/execution-hosts" : "GET /api/workspaces",
-        query: { limit: input.limit ?? 10, ...(input.cursor ? { cursor: input.cursor } : {}) },
-      });
+      return await directCompactList(
+        context,
+        name === "clanky_list_servers" ? "GET /api/execution-hosts" : "GET /api/workspaces",
+        input,
+      );
     }
     case "clanky_send_chat_message": {
       const input = controlDirectSchemas[name].parse(args);
