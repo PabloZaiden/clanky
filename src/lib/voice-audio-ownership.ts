@@ -1,10 +1,10 @@
 /**
- * One tab-wide owner for Live, recording/transcription, and Piper playback.
+ * One tab-wide owner for Live, recording/transcription, and local speech playback.
  */
 
 import { useSyncExternalStore } from "react";
 
-type AudioKind = "live" | "talk" | "piper";
+type AudioKind = "live" | "talk" | "speech";
 interface AudioOwner { kind: AudioKind; token: symbol; stop?: () => void }
 let owner: AudioOwner | null = null;
 const listeners = new Set<() => void>();
@@ -89,7 +89,7 @@ function acquireScreenWakeLock(token: symbol): () => void {
 }
 
 export function acquireVoiceAudio(kind: AudioKind, stop?: () => void): () => void {
-  if (kind === "live" && owner?.kind === "piper") owner.stop?.();
+  if (kind === "live" && owner?.kind === "speech") owner.stop?.();
   if (owner) {
     throw new Error(owner.kind === "live"
       ? "End Live voice before starting Talk or read aloud."

@@ -40,7 +40,7 @@ export function SubagentTranscript({
   const active = connected && ["queued", "running", "stopping"].includes(subagent.activity.status);
   const matchingHost = subagent.binding.directory === binding?.directory
     && JSON.stringify(subagent.binding.executionHost) === JSON.stringify(binding?.executionHost);
-  const speechAvailable = voice.settings.piper.available && voice.settings.capabilities.text.validated && !liveVoiceBusy;
+  const speechAvailable = voice.settings.localSpeech.available && voice.settings.capabilities.text.validated && !liveVoiceBusy;
   const githubReferenceScope = useMemo(
     () => ({ chatId: entityId, workspaceId: workspace?.id }),
     [entityId, workspace?.id],

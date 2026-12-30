@@ -52,7 +52,7 @@ export function SubagentChatTranscript({
   const locationLabel = initialChat.workspaceName ?? initialChat.executionHostName;
   const active = isChatBusyStatus(status);
   const canStop = !readOnly && (active || status === "reconnecting");
-  const speechAvailable = voice.settings.piper.available && voice.settings.capabilities.text.validated && !liveVoiceBusy;
+  const speechAvailable = voice.settings.localSpeech.available && voice.settings.capabilities.text.validated && !liveVoiceBusy;
   const githubReferenceScope = useMemo(
     () => ({ chatId: initialChat.id, workspaceId: workspace?.id ?? initialChat.workspaceId }),
     [initialChat.id, initialChat.workspaceId, workspace?.id],

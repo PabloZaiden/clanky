@@ -273,7 +273,7 @@ export function ChatDetails({
       return;
     }
     if (!voice.speechAvailable) {
-      notifyError("Local Piper speech is not supported on this server.");
+      notifyError("Local speech is not supported on this server.");
       return;
     }
     void playReadAloud(chatId, messageId);

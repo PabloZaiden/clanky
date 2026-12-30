@@ -2,7 +2,8 @@
 
 Clanky uses the configured OpenAI-compatible provider for audio transcription
 and for generating concise spoken summaries. Text-to-speech runs locally on the
-Clanky server with Piper.
+Clanky server with Kokoro-82M (American English) and Canora Spanish (Argentine
+Spanish).
 
 When summary playback is available, the `Read summary` control appears as soon
 as an assistant message contains text, including while the response is still
@@ -41,8 +42,8 @@ Clanky returns the result to the browser for display in that block only; it does
 not modify or persist the original conversation. The configured provider receives
 the selected text and applies its own data handling.
 
-The `languageHints` setting applies to provider-backed transcription. Piper
-detects the speech text's language locally and does not use those hints.
+The `languageHints` setting applies to provider-backed transcription. Local
+speech detects the summary's language locally and does not use those hints.
 
 The single text-generation model must support **Responses API**. Capability
 validation, spoken summaries, and Live delegation use that same configured
@@ -52,14 +53,14 @@ Clanky does not fall back to Chat Completions. Transcription routing is
 unchanged.
 
 Shared text generation explicitly requests `reasoning: {"effort":"none"}` for
-validation, translations, Piper summaries and Live delegation. The provider
+validation, translations, spoken summaries and Live delegation. The provider
 must support this setting; Clanky does not silently retry with model-default
 reasoning. This does not change independent workspace agents' model preferences.
 
 ## Live voice
 
 Live runs over a workspace chat in two scopes selected automatically from your
-current view, separate from **Dictate** (record an editable draft), Piper read
+current view, separate from **Dictate** (record an editable draft), local read
 aloud and Quick Chat. Start it with the waveform button immediately left of
 Quick Chat in the sidebar.
 
@@ -195,7 +196,7 @@ without stopping spoken output. If playback is blocked, use its speaker button
 The call remains active across in-app navigation in its originating tab. Stop
 releases the physical microphone and camera promptly and closes media and
 sideband without cancelling delegated chat work. To stop that work, request its
-normal interrupt/stop operation explicitly. Dictation and Piper cannot start while
+normal interrupt/stop operation explicitly. Dictation and local speech cannot start while
 global Live owns audio. Starting Live stops active summary playback; it reports
 a conflict instead of discarding an ongoing recording or transcription.
 
@@ -448,33 +449,35 @@ of WebRTC audio quality. Layout and media behavior are manually checked with
 Bun.WebView; physical microphone/speaker quality, mobile OS suspension and
 provider-specific connectivity require device/provider validation.
 
-## Local Piper speech
+## Local speech
 
-Piper selects `es_AR-daniela-high` for Spanish and `en_US-ljspeech-medium` for
-English. Language detection runs locally with a lightweight language detector;
-short or ambiguous text falls back to Spanish. Markdown code and links are
-excluded from detection when possible. No LLM request is made to select a
-voice.
+Local speech uses **Canora Spanish** (`mateo`) with Rioplatense sheísmo and
+embedded English (`en-us`) IPA pronunciation for technical loanwords in Spanish,
+and **Kokoro-82M** (`af_heart`) for American English. Language detection runs
+locally with a lightweight language detector; short or ambiguous text falls
+back to Spanish. Markdown code and links are excluded from detection when
+possible. No LLM request is made to select a voice.
 
-On the first spoken response, Clanky downloads the Piper runtime and the
-selected voice model and configuration. The other voice is downloaded only
-when first selected. Downloads use pinned upstream versions and SHA-256
-verification, then are installed atomically under:
+On the first spoken response, Clanky downloads the local ONNX/eSpeak runtime
+and the selected language's model and voice embeddings. The other language is
+downloaded only when first selected. Downloads use pinned upstream versions and
+SHA-256 verification, then are installed atomically under:
 
 ```text
-$CLANKY_DATA_DIR/piper/
+$CLANKY_DATA_DIR/local-tts/
 ```
 
-The Spanish voice model is about 114 MB, the English model about 64 MB, and
-the runtime about 26 MB.
+Each FP32 ONNX voice model is about 311 MB (plus a 0.5 MB voice embedding), and
+the extracted runtime takes about 60 MB on disk (only the host platform's
+native ONNX Runtime library is extracted).
 
 When `CLANKY_DATA_DIR` is unset, this is inside Clanky's default application
-data directory. The selected runtime and voice remain there across restarts.
-The first use needs outbound access to GitHub Releases and Hugging Face; later
-speech synthesis uses the cached files.
+data directory. The runtime and voice models remain cached there across
+restarts. The first use needs outbound access to the npm registry and Hugging
+Face; later speech synthesis uses the cached files.
 
 Supported server targets are Linux x64/arm64 and macOS x64/arm64.
-`/api/voice/settings` reports this platform support as `piper.available`;
+`/api/voice/settings` reports this platform support as `localSpeech.available`;
 it does not indicate whether the runtime or models have already been
 downloaded.
 
@@ -491,14 +494,15 @@ server resolves the message in the authenticated user's chat and only generates
 speech for existing assistant messages; missing, non-assistant, and
 non-owned-chat messages are not found. If the assistant message is still
 streaming, the server uses its current in-memory content. The configured text
-model summarizes that content before Piper returns `audio/wav`.
+model summarizes that content before local speech returns `audio/wav`.
 
 Saved subagent conversations expose the same bodyless speech action under
 their parent chat's subagent message route. The server resolves the
 assistant message from that child's saved transcript, never from the parent's
 message collection or caller-supplied text. Parent authority, validated text
-summaries, Piper availability and global browser audio ownership still apply.
-The read-only child view does not mount Talk, Live voice input or a composer.
+summaries, local speech availability and global browser audio ownership still
+apply. The read-only child view does not mount Talk, Live voice input or a
+composer.
 
 The `/api/voice/transcribe` endpoint continues to use the configured
 transcription provider.
@@ -512,11 +516,11 @@ persist or associate the submitted text with a chat or automation run.
 
 ## Upstream voice assets
 
-- [Piper runtime release](https://github.com/rhasspy/piper/releases/tag/2023.11.14-2)
-- [Argentinian Spanish voice files](https://huggingface.co/rhasspy/piper-voices/tree/c10ece1aade47bb51c153c893d14e5bf8e5b7117/es/es_AR/daniela/high)
-- [US English voice files](https://huggingface.co/rhasspy/piper-voices/tree/c10ece1aade47bb51c153c893d14e5bf8e5b7117/en/en_US/ljspeech/medium)
+- [ONNX Runtime for Node (`onnxruntime-node@1.23.2`)](https://www.npmjs.com/package/onnxruntime-node/v/1.23.2)
+- [eSpeak NG Emscripten (`@echogarden/espeak-ng-emscripten@0.3.5`)](https://www.npmjs.com/package/@echogarden/espeak-ng-emscripten/v/0.3.5)
+- [Canora Spanish (`mateo`)](https://huggingface.co/empiriolabsai/canora-spanish/tree/37d88fb270e7501cf2796ee78306d06afbf67877)
+- [Kokoro-82M v1.0 ONNX (`af_heart`)](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/tree/1939ad2a8e416c0acfeecc08a694d14ef25f2231)
 
-The Spanish voice model card identifies its license as CC BY-SA 4.0. The
-LJSpeech card states that its training dataset is public domain. Review the
-upstream model cards and runtime notices for their full attribution and
-redistribution terms.
+Both Canora Spanish and Kokoro-82M are distributed under the Apache-2.0
+license. Review the upstream model cards and runtime notices for their full
+attribution and redistribution terms.

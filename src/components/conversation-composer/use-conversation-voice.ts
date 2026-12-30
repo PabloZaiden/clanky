@@ -36,6 +36,6 @@ export function useConversationVoice(): ConversationVoiceController {
   return {
     composer,
     capabilities: voiceSettings.settings.capabilities,
-    speechAvailable: voiceSettings.settings.piper.available,
+    speechAvailable: voiceSettings.settings.localSpeech.available,
   };
 }

@@ -192,7 +192,7 @@ Provider waits for future user input belong to the turn lifecycle and end on
 input, interruption, deletion, or closure. Do not expire them with a separate
 provider timer while the journey prepares input.
 
-Positive Piper synthesis is an optional manual smoke requiring real downloaded
+Positive local speech synthesis is an optional manual smoke requiring real downloaded
 assets, not part of the hermetic gate. Do not fake it by pre-populating a
 private cache layout.
 

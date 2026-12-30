@@ -92,7 +92,7 @@ export const voiceRoutes = defineRoutes({
     auth: "user",
     sameOrigin: "mutations",
     tags: ["voice"],
-    description: "Read or update voice provider, model, Live Voice settings, and Piper support status. Responses omit saved API keys; use GET /api/voice/settings/api-key or GET /api/voice/settings/live-api-key to read saved keys.",
+    description: "Read or update voice provider, model, Live Voice settings, and local speech support status. Responses omit saved API keys; use GET /api/voice/settings/api-key or GET /api/voice/settings/live-api-key to read saved keys.",
     requestSchema: VoiceSettingsUpdateSchema,
     operations: {
       GET: {

@@ -328,13 +328,13 @@ const API_DOMAIN_ERROR_CODES = {
   voice_provider_unreachable: true,
   voice_validation_stale: true,
   voice_text_too_large: true,
-  voice_piper_audio_too_large: true,
-  voice_piper_busy: true,
-  voice_piper_download_failed: true,
-  voice_piper_invalid_audio: true,
-  voice_piper_synthesis_failed: true,
-  voice_piper_timeout: true,
-  voice_piper_unsupported_platform: true,
+  voice_local_speech_audio_too_large: true,
+  voice_local_speech_busy: true,
+  voice_local_speech_download_failed: true,
+  voice_local_speech_invalid_audio: true,
+  voice_local_speech_synthesis_failed: true,
+  voice_local_speech_timeout: true,
+  voice_local_speech_unsupported_platform: true,
   workspace_delete_metadata_invalid: true,
   workspace_delete_remote_failed: true,
   workspace_runtime_assets_failed: true,
@@ -1521,33 +1521,33 @@ const POLICY_PROFILES = {
         status: 413,
         message: "The voice text payload is too large.",
       },
-      voice_piper_audio_too_large: {
+      voice_local_speech_audio_too_large: {
         status: 502,
-        message: "The generated Piper audio is too large.",
+        message: "The generated local speech audio is too large.",
       },
-      voice_piper_busy: {
+      voice_local_speech_busy: {
         status: 503,
-        message: "Local Piper speech capacity is currently in use.",
+        message: "Local speech capacity is currently in use.",
       },
-      voice_piper_download_failed: {
+      voice_local_speech_download_failed: {
         status: 502,
-        message: "The Piper runtime or voice model could not be downloaded.",
+        message: "The local speech runtime or voice model could not be downloaded.",
       },
-      voice_piper_invalid_audio: {
+      voice_local_speech_invalid_audio: {
         status: 502,
-        message: "Piper returned invalid audio.",
+        message: "Local speech returned invalid audio.",
       },
-      voice_piper_synthesis_failed: {
+      voice_local_speech_synthesis_failed: {
         status: 502,
-        message: "Local Piper speech synthesis failed.",
+        message: "Local speech synthesis failed.",
       },
-      voice_piper_timeout: {
+      voice_local_speech_timeout: {
         status: 504,
-        message: "The local Piper request timed out.",
+        message: "The local speech request timed out.",
       },
-      voice_piper_unsupported_platform: {
+      voice_local_speech_unsupported_platform: {
         status: 503,
-        message: "Local Piper speech is not supported on this server platform.",
+        message: "Local speech is not supported on this server platform.",
       },
     },
   },

@@ -403,7 +403,7 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
           </div>
         </FormGroup>
       </div>
-      <SettingsFieldRow settingId="voice-local-speech" title="Local speech" content={settings.piper.available ? "Available" : "Unavailable"} />
+      <SettingsFieldRow settingId="voice-local-speech" title="Local speech" content={settings.localSpeech.available ? "Available" : "Unavailable"} />
       {error ? <SettingsError>{error}</SettingsError> : null}
       <FormActions>
         <Button disabled={busy || !dirty} onClick={resetDraft}>Cancel</Button>

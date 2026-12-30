@@ -436,7 +436,7 @@ export function buildShellSettingsSections({
         {
           id: "voice-local-speech",
           title: "Local speech",
-          keywords: ["piper", "offline", "tts"],
+          keywords: ["kokoro", "canora", "offline", "tts"],
           targetId: "voice-local-speech",
         },
       ],
