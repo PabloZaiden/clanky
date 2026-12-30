@@ -1,39 +1,56 @@
-name: Publish latest iOS release to App Store
+name: Promote iOS TestFlight release to App Store
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Optional stable release tag (vX.Y.Z). Leave blank to promote the latest published stable release.
+        required: false
+        type: string
 
 permissions:
   contents: read
 
+concurrency:
+  group: ios-testflight-${{ github.repository }}
+  cancel-in-progress: false
+  queue: max
+
 jobs:
-  release:
-    name: Pin latest stable release
+  promote:
+    name: Promote existing TestFlight build to App Review
     runs-on: ubuntu-latest
-    outputs:
-      tag: ${{ steps.release.outputs.tag }}
-      source: ${{ steps.release.outputs.source }}
-      notes: ${{ steps.release.outputs.notes }}
+    timeout-minutes: 15
     steps:
-      - name: Resolve exact published release source
+      - name: Resolve published stable release
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REQUESTED_TAG: ${{ inputs.release_tag }}
         shell: bash
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
-            echo "Run this publication workflow from the default branch." >&2
+            echo "Run this promotion workflow from the default branch." >&2
             exit 1
           fi
-          gh api --hostname github.com "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/ios-release.json"
+          requested_tag="$(printf '%s' "$REQUESTED_TAG" | tr -d '[:space:]')"
+          if [[ -n "$requested_tag" ]]; then
+            if [[ ! "$requested_tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "release_tag must use a stable vX.Y.Z tag." >&2
+              exit 1
+            fi
+            gh api --hostname github.com "repos/$GITHUB_REPOSITORY/releases/tags/$requested_tag" > "$RUNNER_TEMP/ios-release.json"
+          else
+            gh api --hostname github.com "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/ios-release.json"
+          fi
           if ! jq -e '.draft == false and .prerelease == false' "$RUNNER_TEMP/ios-release.json" > /dev/null; then
-            echo "App Store publication requires a published stable GitHub release." >&2
+            echo "App Store promotion requires a published stable GitHub release." >&2
             exit 1
           fi
           if ! tag=$(jq -er '.tag_name | select(test("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"))' "$RUNNER_TEMP/ios-release.json"); then
-            echo "The latest release must use a stable vX.Y.Z tag, not the rolling latest channel." >&2
+            echo "The selected release must use a stable vX.Y.Z tag, not the rolling latest channel." >&2
             exit 1
           fi
           ref=$(gh api --hostname github.com "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag")
@@ -61,27 +78,44 @@ jobs:
             printf 'source=%s\n' "$source"
             printf 'notes=%s\n' "$(jq -c '.body // ""' "$RUNNER_TEMP/ios-release.json")"
           } >> "$GITHUB_OUTPUT"
-          printf '### App Store publication target\n\nRelease: `%s`\n\nSource: `%s`\n\nThis run submits to App Review and enables automatic public release after approval.\n' \
-            "$tag" "$source" >> "$GITHUB_STEP_SUMMARY"
 
-  publish:
-    name: Upload, submit for review and release after approval
-    needs: release
-    concurrency:
-      group: ios-testflight-${{ github.repository }}
-      cancel-in-progress: false
-      queue: max
-    uses: ./.github/workflows/ios-distribution.yml
-    with:
-      release_tag: ${{ needs.release.outputs.tag }}
-      source_revision: ${{ needs.release.outputs.source }}
-      app_store: true
-      release_notes: ${{ needs.release.outputs.notes }}
-    secrets:
-      signing_certificate: ${{ secrets.CLANKY_IOS_DISTRIBUTION_CERT_BASE64 }}
-      signing_password: ${{ secrets.CLANKY_IOS_DISTRIBUTION_CERT_PASSWORD }}
-      provisioning_profile: ${{ secrets.CLANKY_IOS_TESTFLIGHT_PROFILE_BASE64 }}
-      apple_key: ${{ secrets.CLANKY_APP_STORE_KEY_P8 }}
-      apple_key_id: ${{ secrets.CLANKY_APP_STORE_KEY_ID }}
-      apple_issuer_id: ${{ secrets.CLANKY_APP_STORE_ISSUER_ID }}
-      darwin_sdk_url: ${{ secrets.CLANKY_APPLE_DARWIN_SDK_URL }}
+      - name: Checkout publication tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: latest
+
+      - name: Install publication tooling dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Promote TestFlight build and submit for App Review
+        env:
+          IOS_RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          IOS_SOURCE_REVISION: ${{ steps.release.outputs.source }}
+          IOS_RELEASE_NOTES_JSON: ${{ steps.release.outputs.notes }}
+          IOS_APP_STORE_KEY_P8: ${{ secrets.CLANKY_APP_STORE_KEY_P8 }}
+          IOS_APP_STORE_KEY_ID: ${{ secrets.CLANKY_APP_STORE_KEY_ID }}
+          IOS_APP_STORE_ISSUER_ID: ${{ secrets.CLANKY_APP_STORE_ISSUER_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          result="$RUNNER_TEMP/ios-promotion.json"
+          bun scripts/ios-testflight.ts "$IOS_RELEASE_TAG" --promote > "$result"
+          jq -e --arg version "${IOS_RELEASE_TAG#v}" --arg source "$IOS_SOURCE_REVISION" '
+            .version == $version and .frontendVersion == $version and .sourceRevision == $source
+            and .processingState == "VALID" and .internalOnly == false
+            and .buildAudienceType == "APP_STORE_ELIGIBLE" and .releaseType == "AFTER_APPROVAL"
+            and (.buildId | length > 0) and (.buildNumber | length > 0)
+            and (.reviewSubmissionId | length > 0) and (.appStoreVersionId | length > 0)
+            and (.reviewState == "WAITING_FOR_REVIEW" or .reviewState == "IN_REVIEW"
+              or .reviewState == "COMPLETING" or .reviewState == "COMPLETE")
+          ' "$result" > /dev/null
+          jq -r '"### App Review submission (promoted from TestFlight)\n\n"
+            + "Promoted existing TestFlight build iOS " + .version + " (" + .buildNumber + ", `" + .buildId + "`) as review submission `" + .reviewSubmissionId + "`.\n\n"
+            + "App Store version: `" + .appStoreVersionId + "`. Review state: `" + .reviewState + "`. Automatic public release is configured after Apple approval.\n\n"
+            + "Release: `" + .releaseTag + "`. Source: `" + .sourceRevision + "`. Submission is not proof of approval or publication."
+          ' "$result" >> "$GITHUB_STEP_SUMMARY"

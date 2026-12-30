@@ -18,7 +18,6 @@ import type { ChatSendMessageHandler } from "../components/chat-details/types";
 import { apiRequest } from "./api-client";
 import { getClankyClientId } from "./clanky-client-id";
 import {
-  clearStoredConversationComposerDraft,
   clearStoredConversationComposerDraftIfPendingSubmission,
   getStoredConversationComposerDraft,
   saveStoredConversationComposerDraft,
@@ -74,8 +73,10 @@ interface ActiveOrFailedSubmission {
   uploadProgress: AttachmentUploadProgress | null;
   error: string | null;
   controller: AbortController | null;
+  messageRequestStarted?: boolean;
   reconciled?: boolean;
   wakeReconcile?: () => void;
+  resolveReconcile?: () => void;
 }
 
 interface ChatSubmissionRecord {
@@ -324,13 +325,17 @@ export function reconcileChatMessageSubmission(
     const entry = record.entry;
     entry.reconciled = true;
     const controller = entry.controller;
-    clearStoredConversationComposerDraft(`chat:${chatId}`);
+    clearStoredConversationComposerDraftIfPendingSubmission(`chat:${chatId}`, acceptedId);
     record.entry = null;
     record.acceptedSubmissionId = acceptedId;
     record.version += 1;
     record.completedSubmissionId += 1;
     entry.wakeReconcile?.();
-    if (controller && !controller.signal.aborted) {
+    entry.resolveReconcile?.();
+    // Only abort pre-send work (model update / attachment upload). Once the message
+    // request has started, let it complete cleanly so federated/delegated servers are
+    // not cancelled mid-flight while the composer clears and unlocks immediately.
+    if (!entry.messageRequestStarted && controller && !controller.signal.aborted) {
       controller.abort();
     }
     notifyRecord(record);
@@ -447,9 +452,11 @@ async function probeAcceptedSubmission(
 
     const probeController = new AbortController();
     const onCallerAbort = () => probeController.abort(signal.reason);
+    const onReconcile = () => probeController.abort(new DOMException("Submission reconciled.", "AbortError"));
     const timeoutHandle = setTimeout(() => {
       probeController.abort(new DOMException("The request timed out.", "TimeoutError"));
     }, SNAPSHOT_REQUEST_TIMEOUT_MS);
+    entry.wakeReconcile = onReconcile;
     signal.addEventListener("abort", onCallerAbort, { once: true });
 
     try {
@@ -500,6 +507,9 @@ async function probeAcceptedSubmission(
       await waitInterruptibleDelay(backoffMs, entry, signal);
     } finally {
       clearTimeout(timeoutHandle);
+      if (entry.wakeReconcile === onReconcile) {
+        entry.wakeReconcile = undefined;
+      }
       signal.removeEventListener("abort", onCallerAbort);
     }
   }
@@ -584,6 +594,17 @@ export function prepareChatMessageSubmissionDeletion(
   };
 }
 
+const RECONCILED_SENTINEL = Symbol("reconciled");
+
+function raceWithReconciliation<T>(
+  requestPromise: Promise<T>,
+  reconciledPromise: Promise<typeof RECONCILED_SENTINEL>,
+): Promise<T | typeof RECONCILED_SENTINEL> {
+  // Attach a no-op rejection handler so late failures after reconciliation never become unhandled.
+  void requestPromise.catch(() => {});
+  return Promise.race([requestPromise, reconciledPromise]);
+}
+
 export async function startChatMessageSubmission({
   chatId,
   message,
@@ -609,6 +630,10 @@ export async function startChatMessageSubmission({
   const submissionId = hasPayload ? (providedSubmissionId ?? crypto.randomUUID()) : null;
   const controller = new AbortController();
   const storedAttachments = stripComposerAttachmentPreviewUrls(attachments);
+  let resolveReconcile!: () => void;
+  const reconciledPromise = new Promise<typeof RECONCILED_SENTINEL>((resolve) => {
+    resolveReconcile = () => resolve(RECONCILED_SENTINEL);
+  });
   const entry: ActiveOrFailedSubmission = {
     scope,
     status: "submitting",
@@ -618,6 +643,8 @@ export async function startChatMessageSubmission({
     uploadProgress: null,
     error: null,
     controller,
+    messageRequestStarted: false,
+    resolveReconcile,
   };
   record.entry = entry;
   record.version += 1;
@@ -715,43 +742,54 @@ export async function startChatMessageSubmission({
     }
 
     messageRequestStarted = true;
+    entry.messageRequestStarted = true;
     if (sendMessage) {
-      const nextChat = await sendMessage({
-        message: message ?? undefined,
-        attachments: uploadedAttachments,
-        ...(submissionId ? { submissionId } : {}),
-      });
-      if (entry.reconciled) {
-        return;
-      }
-      if (!isStillCurrent()) {
-        clearIfEntryStillActive();
-        return false;
-      }
-      clearStoredConversationComposerDraft(`chat:${chatId}`);
-      deliverChatSnapshot(record, nextChat, onUnmountedChatSnapshot);
-    } else {
-      const data = await apiRequest<{ chat?: Chat }>(`/api/chats/${chatId}/messages`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message,
+      const nextChat = await raceWithReconciliation(
+        sendMessage({
+          message: message ?? undefined,
           attachments: uploadedAttachments,
-          clientId: getClankyClientId(),
           ...(submissionId ? { submissionId } : {}),
         }),
-        signal: controller.signal,
-        action: "Send chat message",
-        fallbackMessage: "Failed to send chat message",
-      });
-      if (entry.reconciled) {
+        reconciledPromise,
+      );
+      if (nextChat === RECONCILED_SENTINEL || entry.reconciled) {
         return;
       }
       if (!isStillCurrent()) {
         clearIfEntryStillActive();
         return false;
       }
-      clearStoredConversationComposerDraft(`chat:${chatId}`);
+      if (submissionId) {
+        clearStoredConversationComposerDraftIfPendingSubmission(`chat:${chatId}`, submissionId);
+      }
+      deliverChatSnapshot(record, nextChat, onUnmountedChatSnapshot);
+    } else {
+      const data = await raceWithReconciliation(
+        apiRequest<{ chat?: Chat }>(`/api/chats/${chatId}/messages`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            message,
+            attachments: uploadedAttachments,
+            clientId: getClankyClientId(),
+            ...(submissionId ? { submissionId } : {}),
+          }),
+          signal: controller.signal,
+          action: "Send chat message",
+          fallbackMessage: "Failed to send chat message",
+        }),
+        reconciledPromise,
+      );
+      if (data === RECONCILED_SENTINEL || entry.reconciled) {
+        return;
+      }
+      if (!isStillCurrent()) {
+        clearIfEntryStillActive();
+        return false;
+      }
+      if (submissionId) {
+        clearStoredConversationComposerDraftIfPendingSubmission(`chat:${chatId}`, submissionId);
+      }
       if (data.chat) {
         deliverChatSnapshot(record, data.chat, onUnmountedChatSnapshot);
       } else if (record.mountedAdapters.size > 0) {
@@ -812,7 +850,7 @@ export async function startChatMessageSubmission({
         return false;
       }
       if (probe.accepted) {
-        clearStoredConversationComposerDraft(`chat:${chatId}`);
+        clearStoredConversationComposerDraftIfPendingSubmission(`chat:${chatId}`, submissionId);
         const snapshotChat: Chat = {
           config: probe.snapshot.config,
           state: {

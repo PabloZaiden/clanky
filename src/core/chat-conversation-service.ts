@@ -375,7 +375,7 @@ export class ChatConversationService implements ChatConversationPort {
       : input.submissionId
         ? [input.submissionId]
         : undefined;
-    let userMessage: MessageData = (transcriptMessage && chat.state.messages.find(
+    const baseUserMessage: MessageData = (transcriptMessage && chat.state.messages.find(
       (message) => message.id === transcriptMessage.id,
     )) ?? transcriptMessage ?? {
       id: options.clearQueuedMessageIds?.length
@@ -386,6 +386,12 @@ export class ChatConversationService implements ChatConversationPort {
       attachments: input.attachments.length > 0 ? input.attachments : undefined,
       timestamp: createTimestamp(),
     };
+    const mergedSubmissionIds = messageSubmissionIds?.length
+      ? Array.from(new Set([...(baseUserMessage.submissionIds ?? []), ...messageSubmissionIds]))
+      : baseUserMessage.submissionIds;
+    let userMessage: MessageData = mergedSubmissionIds?.length
+      ? { ...baseUserMessage, submissionIds: mergedSubmissionIds }
+      : baseUserMessage;
     const requeueOnLimit: QueuedChatMessage[] | undefined = options.requeueOnLimit?.length
       ? [...options.requeueOnLimit]
       : !answerInputId && !options.isProviderContinuation
@@ -430,6 +436,15 @@ export class ChatConversationService implements ChatConversationPort {
         : "preparing_workspace" as const;
       const deferQueuedMessage = !transcriptMessage && Boolean(options.clearQueuedMessageIds?.length);
       const deferInitialAppend = deferQueuedMessage || deferUntilAccepted;
+      const startingHarness = answerInputId
+        ? updateQuestionAnswerStatus(answerHarness, answerInputId, "submitting")
+        : chat.state.harness;
+      const startingAcceptedSubmissionIds = !deferInitialAppend
+        ? retainAcceptedSubmissionIds(
+            startingHarness?.acceptedSubmissionIds,
+            mergedSubmissionIds,
+          )
+        : startingHarness?.acceptedSubmissionIds;
       const startingState: ChatState = {
         ...chat.state,
         status: "starting",
@@ -438,15 +453,15 @@ export class ChatConversationService implements ChatConversationPort {
         completedAt: undefined,
         activeMessageId: undefined,
         interruptRequested: false,
-        harness: answerInputId
-          ? updateQuestionAnswerStatus(answerHarness, answerInputId, "submitting")
-          : chat.state.harness,
+        harness: startingAcceptedSubmissionIds
+          ? { ...startingHarness, acceptedSubmissionIds: startingAcceptedSubmissionIds }
+          : startingHarness,
       };
       let current = await timer.measure("message_persistence", () => deferInitialAppend
         ? this.updateState(chat, startingState, { expectedStatus: chat.state.status })
         : this.appendMessage(chat, userMessage, startingState, chat.state.status));
       activeTurn.persistedInTranscript = !deferInitialAppend;
-      if (options.clearQueuedMessageIds) {
+      if (options.clearQueuedMessageIds || (!deferInitialAppend && mergedSubmissionIds?.length)) {
         this.state.emitChatUpdated(current);
       }
 
@@ -568,8 +583,8 @@ export class ChatConversationService implements ChatConversationPort {
           activeTurn,
           onAdmitted: async () => {
             const appendOnAdmission = deferQueuedMessage && !deferUntilAccepted;
-            const admittedMessage: MessageData = messageSubmissionIds?.length
-              ? { ...userMessage, submissionIds: messageSubmissionIds }
+            const admittedMessage: MessageData = mergedSubmissionIds?.length
+              ? { ...userMessage, submissionIds: mergedSubmissionIds }
               : userMessage;
             activeTurn.message = admittedMessage;
             const updated = await this.state.mutateState(chat.config.id, (latest) => {
@@ -578,7 +593,7 @@ export class ChatConversationService implements ChatConversationPort {
               );
               const acceptedSubmissionIds = retainAcceptedSubmissionIds(
                 latest.state.harness?.acceptedSubmissionIds,
-                messageSubmissionIds,
+                mergedSubmissionIds,
               );
               return {
                 ...latest.state,
