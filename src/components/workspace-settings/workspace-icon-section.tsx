@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, ConfirmModal, DataList, DataListRow, ErrorState, FormGroup, ResourceImage, SettingsFieldRow, TextField } from "@pablozaiden/webapp/web";
-import type { WorkspaceIconCandidate, WorkspaceIconCandidatesResponse, WorkspaceIconMetadataResponse } from "@/contracts/schemas";
+import type { WorkspaceIconCandidate, WorkspaceIconCandidatesResponse } from "@/contracts/schemas";
 import type { Workspace } from "@/shared/workspace";
 import { apiRequest } from "../../lib/api-client";
-import { NameMark } from "../common/WorkspaceIdentity";
+import { NameMark, WorkspaceIconMark } from "../common/WorkspaceIdentity";
 import { loadWorkspaceIconCandidate, loadWorkspaceIconFromUrl, workspaceIconCandidatePath, type WorkspaceIconChange } from "./workspace-icon-actions";
 
 interface WorkspaceIconSectionProps {
@@ -12,12 +12,6 @@ interface WorkspaceIconSectionProps {
   change: WorkspaceIconChange | null;
   onChange: (change: WorkspaceIconChange | null) => void;
   onLoadingChange: (loading: boolean) => void;
-}
-
-function savedIconUrl(workspace: Workspace, icon: WorkspaceIconMetadataResponse): string {
-  return `/api/workspaces/${encodeURIComponent(workspace.id)}/icon?updatedAt=${
-    encodeURIComponent(icon.updatedAt)
-  }`;
 }
 
 export function WorkspaceIconSection({ workspace, icon, change, onChange, onLoadingChange }: WorkspaceIconSectionProps) {
@@ -166,17 +160,26 @@ export function WorkspaceIconSection({ workspace, icon, change, onChange, onLoad
     }
   }
 
-  const preview = change?.kind === "remove" ? null
-    : selectedFile ? filePreview : icon ? savedIconUrl(workspace, icon) : null;
   const selectedName = change?.kind === "repository" ? change.path : selectedFile?.name;
 
   return (
     <>
       <SettingsFieldRow settingId="ws-icon" title="Icon" description="SVG, PNG, or ICO, up to 4 MB."
         content={<>
-          {preview ? <ResourceImage className="h-8 w-8 shrink-0 rounded object-contain"
-            src={preview} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
-            : <NameMark name={workspace.name} size="h-8 w-8" />}
+          {change?.kind === "remove" ? (
+            <NameMark name={workspace.name} size="h-8 w-8" />
+          ) : filePreview ? (
+            <img className="h-8 w-8 shrink-0 rounded object-contain"
+              src={filePreview} alt="" decoding="async" referrerPolicy="no-referrer" />
+          ) : icon ? (
+            <WorkspaceIconMark
+              workspace={{ id: workspace.id, name: workspace.name, workspaceIcon: icon }}
+              size="h-8 w-8"
+              className="rounded"
+            />
+          ) : (
+            <NameMark name={workspace.name} size="h-8 w-8" />
+          )}
           <input ref={uploadInputRef} type="file" className="hidden" aria-label="Workspace icon file"
             accept=".svg,.png,.ico,image/svg+xml,image/png,image/x-icon,image/vnd.microsoft.icon"
             onChange={(event) => {

@@ -41,7 +41,17 @@ export async function saveWorkspaceIcon(
   mimeType: WorkspaceIconMimeType,
   content: Uint8Array,
 ): Promise<WorkspaceIconMetadata> {
-  const updatedAt = new Date().toISOString();
+  const userId = await requireResourcePersistenceUserId("workspace", workspaceId, workspaceId);
+  const existing = await getSqlExecutor().get<{ updated_at: string }>(`
+    SELECT updated_at
+    FROM workspace_icons
+    WHERE workspace_id = $1 AND user_id = $2
+  `, [workspaceId, userId]);
+  const existingMs = existing ? Date.parse(existing.updated_at) : Number.NaN;
+  const nowMs = Date.now();
+  const updatedAt = Number.isFinite(existingMs) && nowMs <= existingMs
+    ? new Date(existingMs + 1).toISOString()
+    : new Date(nowMs).toISOString();
   await getSqlExecutor().run(`
     INSERT INTO workspace_icons (workspace_id, user_id, mime_type, content, updated_at)
     VALUES ($1, $2, $3, $4, $5)
@@ -52,7 +62,7 @@ export async function saveWorkspaceIcon(
       updated_at = excluded.updated_at
   `, [
     workspaceId,
-    await requireResourcePersistenceUserId("workspace", workspaceId, workspaceId),
+    userId,
     mimeType,
     content,
     updatedAt,
