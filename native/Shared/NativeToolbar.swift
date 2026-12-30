@@ -448,6 +448,46 @@ private struct NativeToolbarPageActionsMenu: View {
 
 @available(iOS 27.1, *)
 private struct NativeToolbarButton: View {
+    private static let quickChatIconImage: UIImage = {
+        let size = CGSize(width: 21, height: 21)
+        let scale = size.width / 24
+        let format = UIGraphicsImageRendererFormat.default()
+        format.opaque = false
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let cg = ctx.cgContext
+            cg.scaleBy(x: scale, y: scale)
+            UIColor.black.setStroke()
+            UIColor.black.setFill()
+
+            // Speech bubble outline matching QuickChatIcon (viewBox 0 0 24 24).
+            let bubble = UIBezierPath()
+            bubble.move(to: CGPoint(x: 21, y: 15))
+            bubble.addArc(withCenter: CGPoint(x: 17, y: 15), radius: 4, startAngle: 0, endAngle: .pi / 2, clockwise: true)
+            bubble.addLine(to: CGPoint(x: 8, y: 19))
+            bubble.addLine(to: CGPoint(x: 3, y: 22))
+            bubble.addLine(to: CGPoint(x: 3, y: 7))
+            bubble.addArc(withCenter: CGPoint(x: 7, y: 7), radius: 4, startAngle: .pi, endAngle: 3 * .pi / 2, clockwise: true)
+            bubble.addLine(to: CGPoint(x: 17, y: 3))
+            bubble.addArc(withCenter: CGPoint(x: 17, y: 7), radius: 4, startAngle: 3 * .pi / 2, endAngle: 2 * .pi, clockwise: true)
+            bubble.close()
+            bubble.lineWidth = 1.85
+            bubble.lineCapStyle = .round
+            bubble.lineJoinStyle = .round
+            bubble.stroke()
+
+            let bolt = UIBezierPath()
+            bolt.move(to: CGPoint(x: 12.75, y: 5.75))
+            bolt.addLine(to: CGPoint(x: 8.25, y: 11.75))
+            bolt.addLine(to: CGPoint(x: 11.65, y: 11.75))
+            bolt.addLine(to: CGPoint(x: 11.25, y: 16.25))
+            bolt.addLine(to: CGPoint(x: 15.75, y: 10.25))
+            bolt.addLine(to: CGPoint(x: 12.35, y: 10.25))
+            bolt.close()
+            bolt.fill()
+        }
+        return image.withRenderingMode(.alwaysTemplate)
+    }()
+
     @ObservedObject var toolbar: NativeToolbar
     let id: String
     var scope: String? = nil
@@ -473,6 +513,13 @@ private struct NativeToolbarButton: View {
                         .resizable()
                         .scaledToFit()
                         .frame(width: 28, height: 28)
+                } else if item.actionID == "quick-chat" {
+                    Label {
+                        Text(label)
+                    } icon: {
+                        Image(uiImage: Self.quickChatIconImage)
+                            .renderingMode(.template)
+                    }
                 } else if let symbol = item.systemImage {
                     Label(label, systemImage: symbol)
                         .symbolVariant(item.active ? .fill : .none)
@@ -488,7 +535,7 @@ private struct NativeToolbarButton: View {
             if item.destructive {
                 // Do not let the menu trigger's tint override the system destructive symbol.
                 button.tint(nil)
-            } else if item.imageURL != nil || item.systemImage == nil {
+            } else if item.imageURL != nil || (item.systemImage == nil && item.actionID != "quick-chat") {
                 button
             } else {
                 let tint = toolbar.snapshot?.symbolTint ?? .accentColor
