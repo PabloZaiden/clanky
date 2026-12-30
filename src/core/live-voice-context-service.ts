@@ -8,6 +8,8 @@
  * explicit reset ("New conversation"), workspace change, promotion, or TTL expiry.
  */
 
+import { chmod, mkdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { Chat, ModelConfig, PersistedMessage, QuickChatSettings, Workspace } from "@/shared";
 import type { ExecutionHostBinding } from "@/shared/execution-host";
@@ -146,16 +148,41 @@ async function createEphemeralTempDirectory(
   workspaceDirectory: string,
   contextId: string,
 ): Promise<string> {
+  const suffix = `${buildTempDirPrefix(contextId)}${crypto.randomUUID().slice(0, 8)}`;
+  if (binding.host.kind === "local") {
+    const tempRoot = process.env["TMPDIR"] || process.env["TEMP"] || process.env["TMP"] || tmpdir() || "/tmp";
+    const targetDir = joinExecutionPath(tempRoot.replace(/[\\/]+$/, ""), suffix);
+    try {
+      await mkdir(targetDir, { recursive: true, mode: 0o700 });
+    } catch (error) {
+      throw new DomainError(
+        "voice_live_failed",
+        `Failed to create temporary Live Voice directory: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    try {
+      await chmod(targetDir, 0o700);
+    } catch (error) {
+      await rm(targetDir, { recursive: true, force: true }).catch(() => {});
+      throw new DomainError(
+        "voice_live_failed",
+        `Failed to secure temporary Live Voice directory permissions: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    return targetDir;
+  }
+
   const executor = await executionHostService.getCommandExecutor(binding, {
     directory: workspaceDirectory,
     operationId: `live-voice-temp-create-${contextId.slice(0, 8)}`,
   });
   try {
-    const suffix = `${buildTempDirPrefix(contextId)}${crypto.randomUUID().slice(0, 8)}`;
-    const tempRoot = (await executor.getEnvironmentVariable("TMPDIR"))
-      || (await executor.getEnvironmentVariable("TEMP"))
-      || (await executor.getEnvironmentVariable("TMP"))
-      || "/tmp";
+    const [tmpdirEnv, tempEnv, tmpEnv] = await Promise.all([
+      executor.getEnvironmentVariable("TMPDIR"),
+      executor.getEnvironmentVariable("TEMP"),
+      executor.getEnvironmentVariable("TMP"),
+    ]);
+    const tempRoot = tmpdirEnv || tempEnv || tmpEnv || "/tmp";
     const targetDir = joinExecutionPath(tempRoot.replace(/[\\/]+$/, ""), suffix);
     const result = await executor.exec("mkdir", ["-p", "-m", "0700", targetDir], { timeout: 15_000 });
     if (!result.success) {
@@ -184,6 +211,10 @@ async function cleanupEphemeralTempDirectory(
   tempDir: string,
 ): Promise<boolean> {
   try {
+    if (binding.host.kind === "local") {
+      await rm(tempDir, { recursive: true, force: true });
+      return true;
+    }
     const executor = await executionHostService.getCommandExecutor(binding, {
       directory: workspaceDirectory,
       operationId: `live-voice-temp-cleanup-${crypto.randomUUID().slice(0, 8)}`,
@@ -452,8 +483,10 @@ export class LiveVoiceContextService {
    */
   async resolveOrCreateContext(options: { forceCreate?: boolean } = {}): Promise<Chat> {
     const userId = requireCurrentUserId();
-    const target = await this.requireQuickChatTarget();
-    const existing = await getActiveLiveVoiceContextForUser(userId);
+    const [target, existing] = await Promise.all([
+      this.requireQuickChatTarget(),
+      getActiveLiveVoiceContextForUser(userId),
+    ]);
 
     if (existing) {
       const ageMs = Date.now() - Date.parse(existing.lastActivityAt);
@@ -603,24 +636,36 @@ export class LiveVoiceContextService {
     });
   }
 
-  async retireAndPurgeByChatId(chatId: string): Promise<void> {
+  /**
+   * Marks an ephemeral Global Live Voice context as retiring immediately so a
+   * replacement context can be provisioned in parallel, returning a finisher
+   * that purges the retired chat and temporary directory.
+   */
+  async beginRetireByChatId(chatId: string): Promise<() => Promise<void>> {
     const userId = requireCurrentUserId();
     const stored = await getLiveVoiceContextByEphemeralChatId(chatId);
     if (!stored || stored.userId !== userId) {
-      // Fallback: if an orphaned ephemeral chat exists without a tracking row, hard-delete it.
-      const chat = await chatManager.getChatSummary(chatId).catch(() => null);
-      if (chat && chat.config.scope === "live_voice") {
-        unregisterLiveVoiceAgent(chatId);
-        await chatManager.interruptChat(chatId).catch(() => {});
-        await chatManager.deleteChat(chatId).catch((error: unknown) => {
-          if (isDomainError(error) && (error.code === "chat_not_found" || error.code === "not_found")) return;
-          throw error;
-        });
-      }
-      return;
+      return async () => {
+        const chat = await chatManager.getChatSummary(chatId).catch(() => null);
+        if (chat && chat.config.scope === "live_voice") {
+          unregisterLiveVoiceAgent(chatId);
+          await chatManager.interruptChat(chatId).catch(() => {});
+          await chatManager.deleteChat(chatId).catch((error: unknown) => {
+            if (isDomainError(error) && (error.code === "chat_not_found" || error.code === "not_found")) return;
+            throw error;
+          });
+        }
+      };
     }
     await markLiveVoiceContextRetiring(stored.id);
-    await this.purgeContext(stored, { forceInterrupt: true });
+    return async () => {
+      await this.purgeContext(stored, { forceInterrupt: true });
+    };
+  }
+
+  async retireAndPurgeByChatId(chatId: string): Promise<void> {
+    const finishPurge = await this.beginRetireByChatId(chatId);
+    await finishPurge();
   }
 
   /**

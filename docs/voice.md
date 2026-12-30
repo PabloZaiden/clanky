@@ -415,7 +415,12 @@ lease; start a new call explicitly after returning.
 `POST /api/voice/live` accepts `{ "sdp": "...", "clientId": "UUID", "context":
 { "revision": 0, "route": { "view": "home" } } }` and returns `201` with
 `{ "call": { "id", "status", "error", "processing" }, "sdp": "..." }`.
-The server attaches sideband before returning the SDP answer.
+The server starts attaching the sideband WebSocket concurrently as it returns
+the SDP answer so browser WebRTC negotiation overlaps the provider sideband
+handshake; early outbound sideband events are queued until the socket opens,
+and a sideband attach failure transitions the call to `failed` after a bounded
+cleanup attempt. Content-free connection phase timings are logged under
+`core:live-voice-latency`.
 
 `POST /api/voice/live/:callId/conversation` accepts the same session request
 with a new SDP offer from the existing microphone. It checks the originating

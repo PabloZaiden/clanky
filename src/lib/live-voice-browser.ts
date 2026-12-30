@@ -19,6 +19,11 @@ import {
 
 const log = createLogger("live-voice-browser");
 const CONNECT_FETCH_TIMEOUT_MS = 30_000;
+const ICE_GATHER_TIMEOUT_MS = 10_000;
+const ICE_DIRECT_HOST_SETTLE_MS = 100;
+const ICE_MDNS_HOST_SETTLE_MS = 250;
+const ICE_SRFLX_SETTLE_MS = 150;
+const ICE_MICLESS_HOST_FALLBACK_MS = 800;
 const TEARDOWN_TIMEOUT_MS = 1_500;
 const CAMERA_SNAPSHOT_MAX_EDGE = 1024;
 const SCREEN_SNAPSHOT_MAX_EDGE = 1440;
@@ -190,30 +195,80 @@ function isMissingMicrophoneError(error: unknown): boolean {
   return name === "NotFoundError" || name === "DevicesNotFoundError" || name === "OverconstrainedError";
 }
 
-async function waitForIce(peer: RTCPeerConnection, signal: AbortSignal, allowEarlySrflx = false): Promise<void> {
-  if (peer.iceGatheringState === "complete") return;
-  await new Promise<void>((resolve, reject) => {
+type IceGatherReason =
+  | "complete"
+  | "direct_host_settle"
+  | "host_settle"
+  | "srflx_settle"
+  | "micless_host_fallback";
+
+interface IceGatherResult {
+  reason: IceGatherReason;
+  candidateCount: number;
+}
+
+function classifyIceCandidate(candidate: string): "srflx_or_relay" | "direct_host" | "other" {
+  if (/\btyp (?:srflx|relay)\b/u.test(candidate)) return "srflx_or_relay";
+  const match = /^candidate:\S+\s+\d+\s+\S+\s+\d+\s+(\S+)\s+\d+\s+typ\s+host\b/u.exec(candidate.trim());
+  if (match?.[1] && !match[1].toLowerCase().endsWith(".local")) {
+    return "direct_host";
+  }
+  return "other";
+}
+
+async function waitForIce(
+  peer: RTCPeerConnection,
+  signal: AbortSignal,
+  allowEarlySrflx = false,
+): Promise<IceGatherResult> {
+  if (peer.iceGatheringState === "complete") {
+    return { reason: "complete", candidateCount: 0 };
+  }
+  return await new Promise<IceGatherResult>((resolve, reject) => {
     let settleTimer: ReturnType<typeof setTimeout> | undefined;
-    const finish = (error?: Error): void => {
+    let settleDeadline = Number.POSITIVE_INFINITY;
+    let candidateCount = 0;
+    const finish = (result: IceGatherResult | undefined, error?: Error): void => {
       clearTimeout(timer);
       if (settleTimer) clearTimeout(settleTimer);
       peer.removeEventListener("icegatheringstatechange", changed);
       peer.removeEventListener("icecandidate", onCandidate);
       signal.removeEventListener("abort", aborted);
-      if (error) reject(error); else resolve();
+      if (error) reject(error); else resolve(result ?? { reason: "complete", candidateCount });
     };
-    const changed = (): void => { if (peer.iceGatheringState === "complete") finish(); };
+    const scheduleSettle = (delayMs: number, reason: IceGatherReason): void => {
+      const nextDeadline = Date.now() + delayMs;
+      if (nextDeadline >= settleDeadline) return;
+      if (settleTimer) clearTimeout(settleTimer);
+      settleDeadline = nextDeadline;
+      settleTimer = setTimeout(() => finish({ reason, candidateCount }), delayMs);
+    };
+    const changed = (): void => {
+      if (peer.iceGatheringState === "complete") finish({ reason: "complete", candidateCount });
+    };
     const onCandidate = (event: RTCPeerConnectionIceEvent): void => {
-      if (!event.candidate) {
-        finish();
+      if (!event.candidate || !event.candidate.candidate) {
+        finish({ reason: "complete", candidateCount });
         return;
       }
-      if (allowEarlySrflx && !settleTimer && /\btyp (?:srflx|relay)\b/u.test(event.candidate.candidate)) {
-        settleTimer = setTimeout(() => finish(), 1_000);
+      candidateCount += 1;
+      const kind = classifyIceCandidate(event.candidate.candidate);
+      if (allowEarlySrflx) {
+        if (kind === "srflx_or_relay") {
+          scheduleSettle(ICE_SRFLX_SETTLE_MS, "srflx_settle");
+        } else {
+          scheduleSettle(ICE_MICLESS_HOST_FALLBACK_MS, "micless_host_fallback");
+        }
+        return;
+      }
+      if (kind === "direct_host" || kind === "srflx_or_relay") {
+        scheduleSettle(ICE_DIRECT_HOST_SETTLE_MS, "direct_host_settle");
+      } else {
+        scheduleSettle(ICE_MDNS_HOST_SETTLE_MS, "host_settle");
       }
     };
-    const aborted = (): void => finish(createAbortError());
-    const timer = setTimeout(() => finish(new Error("Voice network negotiation timed out.")), 10_000);
+    const aborted = (): void => finish(undefined, createAbortError());
+    const timer = setTimeout(() => finish(undefined, new Error("Voice network negotiation timed out.")), ICE_GATHER_TIMEOUT_MS);
     peer.addEventListener("icegatheringstatechange", changed);
     peer.addEventListener("icecandidate", onCandidate);
     signal.addEventListener("abort", aborted, { once: true });
@@ -225,15 +280,19 @@ async function createAndGatherOffer(
   peer: RTCPeerConnection,
   signal: AbortSignal,
   allowEarlySrflx = false,
-): Promise<string> {
+): Promise<{ sdp: string; offerMs: number; iceMs: number; ice: IceGatherResult }> {
   if (signal.aborted) throw createAbortError();
+  const offerStartedAt = performance.now();
   const offer = await raceWithAbort(peer.createOffer(), signal);
   if (signal.aborted) throw createAbortError();
   await raceWithAbort(peer.setLocalDescription(offer), signal);
-  await waitForIce(peer, signal, allowEarlySrflx);
+  const iceStartedAt = performance.now();
+  const ice = await waitForIce(peer, signal, allowEarlySrflx);
+  const iceMs = Math.round(performance.now() - iceStartedAt);
+  const offerMs = Math.round(iceStartedAt - offerStartedAt);
   const sdp = peer.localDescription?.sdp;
   if (!sdp) throw new Error("The voice connection could not be prepared.");
-  return sdp;
+  return { sdp, offerMs, iceMs, ice };
 }
 
 export async function createLiveVoiceValidationOffer(signal: AbortSignal): Promise<string> {
@@ -241,7 +300,7 @@ export async function createLiveVoiceValidationOffer(signal: AbortSignal): Promi
   try {
     peer.addTransceiver("audio", { direction: "sendrecv" });
     peer.createDataChannel("oai-events");
-    return await createAndGatherOffer(peer, signal);
+    return (await createAndGatherOffer(peer, signal)).sdp;
   } finally {
     peer.close();
   }
@@ -393,7 +452,9 @@ export class LiveVoiceBrowser {
 
   async connect(getContext: () => ControlClientContext, signal: AbortSignal, previousCallId?: string): Promise<void> {
     if (this.stopped || this.releasing || signal.aborted) throw createAbortError();
+    const connectStartedAt = performance.now();
     this.resumeSpeakingAnalyser();
+    const micStartedAt = performance.now();
     let microphone: MediaStream | null = this.microphone ?? null;
     if (!microphone && !this.miclessMode) {
       try {
@@ -409,10 +470,12 @@ export class LiveVoiceBrowser {
         }
       }
     }
+    const micMs = Math.round(performance.now() - micStartedAt);
     if (this.stopped || this.releasing || signal.aborted) {
       microphone?.getTracks().forEach((track) => track.stop());
       throw createAbortError();
     }
+    const audioSetupStartedAt = performance.now();
     this.microphone = microphone ?? undefined;
     if (!this.audioMixer) {
       this.audioMixer = new LiveVoiceAudioMixer({
@@ -444,6 +507,7 @@ export class LiveVoiceBrowser {
     }
     this.videoTransceiver = this.peer.addTransceiver("video", { direction: "sendonly" });
     const channel = this.events = this.peer.createDataChannel("oai-events");
+    const audioSetupMs = Math.round(performance.now() - audioSetupStartedAt);
     const ready = Promise.withResolvers<void>();
     void ready.promise.catch(() => { /* The connect path consumes this rejection after SDP exchange. */ });
     let channelOpen = false;
@@ -489,7 +553,8 @@ export class LiveVoiceBrowser {
       ready.reject(new Error("The Live event channel closed."));
       if (!this.stopped && !this.releasing) this.update.failure("The voice connection ended.");
     };
-    const sdp = await createAndGatherOffer(this.peer, signal, this.miclessMode);
+    const { sdp, offerMs, iceMs, ice } = await createAndGatherOffer(this.peer, signal, this.miclessMode);
+    const serverExchangeStartedAt = performance.now();
     const fetchTimeout = AbortSignal.timeout(CONNECT_FETCH_TIMEOUT_MS);
     const fetchSignal = AbortSignal.any([signal, fetchTimeout]);
     let session: LiveVoiceSessionResponse;
@@ -519,11 +584,14 @@ export class LiveVoiceBrowser {
       if (fetchTimeout.aborted) throw new Error("Starting Live voice timed out. Please try again.");
       throw error;
     }
+    const serverExchangeMs = Math.round(performance.now() - serverExchangeStartedAt);
     this.callId = session.call.id;
     this.callState = session.call;
     if (channelOpen && this.callState.paused) ready.resolve();
     if (this.stopped || this.releasing || signal.aborted) throw createAbortError();
+    const remoteDescStartedAt = performance.now();
     await raceWithAbort(this.peer.setRemoteDescription({ type: "answer", sdp: session.sdp }), signal);
+    const remoteDescMs = Math.round(performance.now() - remoteDescStartedAt);
     const videoSupported = this.videoTransceiver?.currentDirection === "sendonly";
     this.emitCameraState({
       supported: videoSupported,
@@ -531,6 +599,7 @@ export class LiveVoiceBrowser {
     });
     this.emitAppAudioState(isAppAudioCapable());
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const sessionStartedWaitAt = performance.now();
     const abort = (): void => ready.reject(createAbortError());
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort();
@@ -539,6 +608,23 @@ export class LiveVoiceBrowser {
         ready.promise,
         new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("Live did not start in time.")), 10_000); }),
       ]);
+      const sessionStartedMs = Math.round(performance.now() - sessionStartedWaitAt);
+      log.info("Live voice connect timing", {
+        callId: session.call.id,
+        mode: session.call.mode,
+        isNewConversation: Boolean(previousCallId),
+        miclessMode: this.miclessMode,
+        micMs,
+        audioSetupMs,
+        offerMs,
+        iceMs,
+        iceReason: ice.reason,
+        iceCandidates: ice.candidateCount,
+        serverExchangeMs,
+        remoteDescMs,
+        sessionStartedMs,
+        totalMs: Math.round(performance.now() - connectStartedAt),
+      });
       if (this.muted || (microphone && !microphone.getAudioTracks().some((track) => track.enabled))) this.mute(true);
       const liveVideoTrack = this.cameraStream?.getVideoTracks().find((track) => track.readyState === "live");
       if (liveVideoTrack) {
@@ -1227,6 +1313,7 @@ export class LiveVoiceBrowser {
       await this.stopAppAudioTracks();
       if (this.stopped || this.releasing) return false;
       this.audioMixer.resume();
+      this.audioMixer.prepareExternalAudio();
       audioUnsub = bridge.onSystemAudioPcm((sampleRate, pcmBase64) => {
         if (this.stopped || this.releasing || !this.audioMixer) return;
         const samples = decodeInt16PcmBase64ToFloat32(pcmBase64);
