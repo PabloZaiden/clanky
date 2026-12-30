@@ -10,6 +10,7 @@ import { beginPerformanceSpan, performanceFailure } from "./performance-stats";
 import { initializeFrontendAlignment, reportFrontendAlignmentEndpoint } from "./frontend-alignment";
 import { DEMO_CONTROLLER_ENDPOINT, isDemoControllerEndpoint, startDemoStorage } from "@/client-sdk/demo/storage";
 import { startDemoController, stopDemoController } from "@/client-sdk/demo/controller";
+import { clearWorkspaceIconCache } from "@/lib/workspace-icon-cache";
 
 declare global {
   interface Window {
@@ -254,10 +255,12 @@ export async function logoutClient(): Promise<void> {
     window.location.reload();
     return;
   }
+  const scope = getClientStorageScope();
   const endpoint = state.endpoint;
   let previous = credentials;
   login?.abort();
   try {
+    await clearWorkspaceIconCache(scope || undefined);
     if (endpoint) await withClientCredentialLock(endpoint, async () => {
       previous = await readClientCredentials(store, endpoint) ?? previous;
       await retireMacNativePreviews(previous);

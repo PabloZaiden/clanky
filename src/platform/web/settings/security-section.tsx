@@ -3,7 +3,8 @@ import { useCallback, useState } from "react";
 import type { ApiKeySummary, CreatedApiKeyResponse, WebAppConfigResponse } from "../../contracts";
 import { appJson, appPath } from "../api-client";
 import { getClientSession } from "../client-session";
-import { useAsyncOperation } from "@pablozaiden/webapp/web";
+import { getWebAppRuntimeSnapshot, useAsyncOperation } from "@pablozaiden/webapp/web";
+import { clearWorkspaceIconCache } from "@/lib/workspace-icon-cache";
 import { Button, CodeValue, ConfirmDialog, EmptyState } from "@pablozaiden/webapp/web";
 import { DateTimeValue } from "@pablozaiden/webapp/web";
 import { SettingsFieldRow } from "@pablozaiden/webapp/web";
@@ -104,7 +105,9 @@ export function SecuritySection({ config, refresh }: SecuritySectionProps) {
   async function logout() {
     try {
       setError(undefined);
+      const scope = getWebAppRuntimeSnapshot().scope;
       await appJson("/api/passkey-auth/logout", { method: "POST", body: "{}" });
+      await clearWorkspaceIconCache(scope || undefined);
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

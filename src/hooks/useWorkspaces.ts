@@ -9,6 +9,7 @@ import type { DeleteWorkspaceResponse } from "@/contracts/api";
 import { createLogger, useLiveQuery, useToast } from "@pablozaiden/webapp/web";
 import { apiRequest, readApiResponse, requestApiResponse } from "../lib/api-client";
 import { isTransientGatewayError } from "../lib/api-error";
+import { reconcileWorkspaceIconCache } from "../lib/workspace-icon-cache";
 
 export interface UseWorkspacesResult {
   workspaces: PublicWorkspace[];
@@ -41,6 +42,7 @@ export function useWorkspaces(): UseWorkspacesResult {
         action: "Load workspaces",
         fallbackMessage: "Failed to fetch workspaces",
       });
+      reconcileWorkspaceIconCache(workspaces);
       return workspaces.map((workspace) => ({
         ...workspace,
         scratchpad: "",
