@@ -133,7 +133,7 @@ test("an MCP client reads its project and a user approves a requested change", a
     const omittedArgsText = (omittedArgsResult.content as Array<{ type: string; text?: string }>)
       .find((entry) => entry.type === "text")?.text ?? "";
     expect(omittedArgsText).toContain("workspace");
-    const page = await call<{ items: Array<{ id: string }> }>("clanky_list_chats", {
+    const page = await call<{ items: Array<{ id: string }>; nextCursor: string | null; complete: boolean }>("clanky_list_chats", {
       workspace: null,
       status: null,
       name: null,
@@ -142,10 +142,109 @@ test("an MCP client reads its project and a user approves a requested change", a
       limit: null,
     });
     expect(page.items.map((entry) => entry.id)).toContain(chat.config.id);
-    const mcpWorkspaces = await call<{ items: Array<{ id: string; name?: string; description?: string; archived?: boolean }> }>(
+    expect(page.complete).toBe(true);
+    expect(page.nextCursor).toBeNull();
+
+    // Regression: 8 done chats with realistic compact metadata fit in a single limit=20 page,
+    // while smaller pages or explicit byte budgets return complete=false with a non-null nextCursor.
+    const doneChatIds: string[] = [];
+    for (let index = 1; index <= 8; index++) {
+      const doneChat = await human<{ config: { id: string } }>("/api/chats", "POST", {
+        name: `Completed release verification workflow task #${index}`,
+        workspaceId: workspace.id,
+        useWorktree: false,
+        model: { providerID: model.providerID, modelID: model.modelID, variant: "" },
+      }, 201);
+      await human(`/api/chats/${encodeURIComponent(doneChat.config.id)}/done`, "POST");
+      doneChatIds.push(doneChat.config.id);
+    }
+    const allDonePage = await call<{
+      items: Array<{ id: string; status: string; voiceStatus?: string }>;
+      nextCursor: string | null;
+      complete: boolean;
+    }>("clanky_list_chats", {
+      workspace: null,
+      status: "done",
+      name: null,
+      parentChat: null,
+      cursor: null,
+      limit: 20,
+    });
+    expect(allDonePage.items).toHaveLength(8);
+    expect(new Set(allDonePage.items.map((entry) => entry.id))).toEqual(new Set(doneChatIds));
+    expect(allDonePage.items.every((entry) => entry.status === "done" && entry.voiceStatus === "done")).toBe(true);
+    expect(allDonePage.nextCursor).toBeNull();
+    expect(allDonePage.complete).toBe(true);
+
+    const firstDoneHalf = await call<{
+      items: Array<{ id: string }>;
+      nextCursor: string | null;
+      complete: boolean;
+    }>("clanky_list_chats", {
+      workspace: null,
+      status: "done",
+      name: null,
+      parentChat: null,
+      cursor: null,
+      limit: 4,
+    });
+    expect(firstDoneHalf.items).toHaveLength(4);
+    expect(firstDoneHalf.complete).toBe(false);
+    expect(firstDoneHalf.nextCursor).not.toBeNull();
+    const secondDoneHalf = await call<{
+      items: Array<{ id: string }>;
+      nextCursor: string | null;
+      complete: boolean;
+    }>("clanky_list_chats", {
+      workspace: null,
+      status: "done",
+      name: null,
+      parentChat: null,
+      cursor: firstDoneHalf.nextCursor,
+      limit: 4,
+    });
+    expect(secondDoneHalf.items).toHaveLength(4);
+    expect(secondDoneHalf.complete).toBe(true);
+    expect(secondDoneHalf.nextCursor).toBeNull();
+    expect(new Set([...firstDoneHalf.items, ...secondDoneHalf.items].map((entry) => entry.id))).toEqual(new Set(doneChatIds));
+
+    const unboundedHttpDone = await human<{ items: Array<{ id: string }>; nextCursor: string | null }>(
+      "/api/chats?view=compact&status=done&limit=20",
+    );
+    expect(unboundedHttpDone.items).toHaveLength(8);
+    expect(unboundedHttpDone.nextCursor).toBeNull();
+    expect(new Set(unboundedHttpDone.items.map((entry) => entry.id))).toEqual(new Set(doneChatIds));
+
+    const largeExplicitBudgetDone = await human<{ items: Array<{ id: string }>; nextCursor: string | null }>(
+      "/api/chats?view=compact&status=done&limit=20&maxBytes=100000",
+    );
+    expect(largeExplicitBudgetDone.items).toHaveLength(8);
+    expect(largeExplicitBudgetDone.nextCursor).toBeNull();
+
+    const narrowBudgetDoneIds: string[] = [];
+    let narrowCursor: string | null = null;
+    let narrowPages = 0;
+    do {
+      const qs = new URLSearchParams({ view: "compact", status: "done", limit: "20", maxBytes: "3596" });
+      if (narrowCursor) qs.set("cursor", narrowCursor);
+      const narrowPage = await human<{ items: Array<{ id: string }>; nextCursor: string | null }>(`/api/chats?${qs.toString()}`);
+      narrowPages += 1;
+      narrowBudgetDoneIds.push(...narrowPage.items.map((entry) => entry.id));
+      narrowCursor = narrowPage.nextCursor;
+    } while (narrowCursor !== null);
+    expect(narrowPages).toBeGreaterThan(1);
+    expect(new Set(narrowBudgetDoneIds)).toEqual(new Set(doneChatIds));
+
+    const mcpWorkspaces = await call<{
+      items: Array<{ id: string; name?: string; description?: string; archived?: boolean }>;
+      nextCursor: string | null;
+      complete: boolean;
+    }>(
       "clanky_list_workspaces",
       { cursor: null, limit: null },
     );
+    expect(mcpWorkspaces.complete).toBe(true);
+    expect(mcpWorkspaces.nextCursor).toBeNull();
     expect(mcpWorkspaces.items.find((entry) => entry.id === workspace.id)).toMatchObject({
       id: workspace.id,
       name: "MCP project",
@@ -166,6 +265,22 @@ test("an MCP client reads its project and a user approves a requested change", a
       for (const tool of generalListedTools.tools) {
         assertExplicitToolSchema(tool.name, tool.inputSchema);
       }
+      const generalOperationsResult = await generalClient.callTool({
+        name: "clanky_list_operations",
+        arguments: {},
+      }, undefined, { timeout: OPERATION_TIMEOUT_MS });
+      expect(generalOperationsResult.isError).not.toBe(true);
+      const generalOperationsText = (generalOperationsResult.content as Array<{ type: string; text?: string }>)
+        .find((entry) => entry.type === "text")?.text;
+      const generalOperations = JSON.parse(generalOperationsText ?? "{}") as {
+        columns: string[];
+        operations: Array<[string, string, string]>;
+        total: number;
+      };
+      expect(generalOperations.columns).toEqual(["operationId", "policy", "description"]);
+      expect(generalOperations.total).toBe(generalOperations.operations.length);
+      expect(generalOperations.total).toBeGreaterThan(20);
+      expect(generalOperations.operations.every(([, , desc]) => desc.length <= 80)).toBe(true);
       const createdResult = await generalClient.callTool({
         name: "clanky_create_workspace",
         arguments: {
@@ -202,7 +317,11 @@ test("an MCP client reads its project and a user approves a requested change", a
         .find((entry) => entry.type === "text")?.text;
       const allMcpWorkspaces = JSON.parse(allMcpWorkspacesText ?? "{}") as {
         items: Array<{ id: string; description?: string; archived?: boolean }>;
+        nextCursor: string | null;
+        complete: boolean;
       };
+      expect(allMcpWorkspaces.complete).toBe(true);
+      expect(allMcpWorkspaces.nextCursor).toBeNull();
       expect(allMcpWorkspaces.items.find((entry) => entry.id === workspace.id)).toMatchObject({
         description: longDescription,
         archived: false,
@@ -211,6 +330,21 @@ test("an MCP client reads its project and a user approves a requested change", a
         description: "Analytics pipelines and warehouse models",
         archived: true,
       });
+      const mcpServersResult = await generalClient.callTool({
+        name: "clanky_list_servers",
+        arguments: { cursor: null, limit: null },
+      }, undefined, { timeout: OPERATION_TIMEOUT_MS });
+      expect(mcpServersResult.isError).not.toBe(true);
+      const mcpServersText = (mcpServersResult.content as Array<{ type: string; text?: string }>)
+        .find((entry) => entry.type === "text")?.text;
+      const mcpServers = JSON.parse(mcpServersText ?? "{}") as {
+        items: Array<{ id: string }>;
+        nextCursor: string | null;
+        complete: boolean;
+      };
+      expect(mcpServers.items.length).toBeGreaterThanOrEqual(1);
+      expect(mcpServers.complete).toBe(true);
+      expect(mcpServers.nextCursor).toBeNull();
     } finally {
       await generalClient.close().catch(() => {});
     }

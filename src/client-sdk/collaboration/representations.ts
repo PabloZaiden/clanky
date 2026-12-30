@@ -56,11 +56,12 @@ export async function withResourceRepresentation(input: {
   const source: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(
     await readWorkspaceRequestBytes(response, MESSAGE_ATTACHMENT_MAX_PROMPT_BYTES),
   ));
+  const budget = parsed.data.maxBytes;
   const data = parsed.data.view === "conversation" || response.headers.get("X-Clanky-Read-View") === "compact" ? source
-    : !metadata.readOnly ? readOperationReceipt(source, parsed.data.maxBytes ?? 4096) : readResourceRepresentation({
+    : !metadata.readOnly ? readOperationReceipt(source, budget) : readResourceRepresentation({
       source, options: parsed.data, scope: readScope(input.scope, url, inputIdentity),
     });
-  if (readBytes(data) > (parsed.data.maxBytes ?? 4096)) {
+  if (budget !== undefined && readBytes(data) > budget) {
     throw new Error("The bounded representation exceeded its advertised budget.");
   }
   const resultHeaders = new Headers(response.headers);

@@ -434,14 +434,19 @@ All catalogued collection reads share these parameters, including read-policy
 | --- | --- |
 | `view=compact` | Small metadata, rather than expanded runtime state or content. |
 | `limit` | Maximum rows or content parts, 1–100; default 20. |
-| `maxBytes` | Successful JSON response budget in UTF-8 bytes, 1,024–16,384; default 4,096. |
+| `maxBytes` | Optional explicit JSON response budget in UTF-8 bytes (minimum 1,024). Omitted by default; when omitted, pages are bounded only by `limit` (and control tool results over 200 KB spill losslessly to a session artifact). |
 | `cursor` | Opaque continuation from the preceding page. |
 | `section` | Named content/collection section supported by this resource. |
 | `item` | Stable item reference returned in a row's `details`. |
 
 Collections return `{ "items": [...], "nextCursor": "..." | null }`, optionally
 with small `context` such as the resolved directory, activity coverage or
-source truncation. This applies to chats, workspaces, execution hosts,
+source truncation. When `maxBytes` is explicitly supplied, a page stops at
+whichever cap is reached first (`limit` or `maxBytes`), so fewer than `limit`
+items can be returned alongside a non-null `nextCursor`; callers must not treat
+or report a listing as complete while `nextCursor` is non-null. Direct control
+list tools (`clanky_list_chats`, `clanky_list_workspaces`,
+`clanky_list_servers`) also include `complete: nextCursor === null`. This applies to chats, workspaces, execution hosts,
 automations/runs, terminals, provisioning/logs, models, previews,
 review comments, interactions, and exposed file/Git collections. File trees return flat entry
 pages; `loadOnExpand` still identifies deferred directories. Objects containing

@@ -3,13 +3,14 @@
  */
 import { DomainError } from "../domain/domain-error";
 import { directItems, directRecord, ControlToolContext } from "./control-tool-context";
-import { ControlChatPageSchema, type DirectToolInput } from "./control-tool-contracts";
+import { ControlChatPageSchema, ControlCompactPageSchema, type DirectToolInput } from "./control-tool-contracts";
 import { isReadRecord, readBytes } from "../client-sdk/collaboration/resource-read";
 import type { ChatStatus } from "@/shared/chat";
 
 type VoiceStatusCategory = "active" | "idle" | "done" | "error";
 const MIN_COLLECTION_PAGE_BYTES = 1024;
 const VOICE_STATUS_PROPERTY_BYTES = readBytes({ voiceStatus: "active" }) + 1;
+const COMPLETE_PROPERTY_BYTES = readBytes({ complete: false }) + 1;
 
 const CHAT_VOICE_STATUS: Record<ChatStatus, VoiceStatusCategory> = {
   idle: "idle",
@@ -60,22 +61,26 @@ function statusAwarePageOptions(
 ): { limit: number; maxBytes: number } {
   const statusCapacity = Math.max(
     1,
-    Math.floor(Math.max(0, maxBytes - MIN_COLLECTION_PAGE_BYTES) / VOICE_STATUS_PROPERTY_BYTES),
+    Math.floor(Math.max(0, maxBytes - MIN_COLLECTION_PAGE_BYTES - COMPLETE_PROPERTY_BYTES) / VOICE_STATUS_PROPERTY_BYTES),
   );
   const limit = Math.min(requestedLimit, statusCapacity);
   return {
     limit,
-    maxBytes: Math.max(MIN_COLLECTION_PAGE_BYTES, maxBytes - limit * VOICE_STATUS_PROPERTY_BYTES),
+    maxBytes: Math.max(
+      MIN_COLLECTION_PAGE_BYTES,
+      maxBytes - COMPLETE_PROPERTY_BYTES - limit * VOICE_STATUS_PROPERTY_BYTES,
+    ),
   };
 }
 
 function fitVoiceStatusPage(
   page: Record<string, unknown>,
-  maxBytes: number,
+  maxBytes?: number,
 ): Record<string, unknown> {
   const items = directItems(page).map((item) => withVoiceStatus(item));
-  const result = () => ({ ...page, items });
-  if (readBytes(result()) <= maxBytes) return result();
+  const complete = page["nextCursor"] === null;
+  const result = () => ({ ...page, items, complete });
+  if (maxBytes === undefined || readBytes(result()) <= maxBytes) return result();
   for (let index = 0; index < items.length; index++) {
     const fallback = detailsOnly(items[index]!);
     if (fallback) items[index] = fallback;
@@ -83,7 +88,7 @@ function fitVoiceStatusPage(
   }
   throw new DomainError(
     "voice_direct_result_too_large",
-    "The work page exceeds the Voice response budget; request a smaller page or read a targeted item.",
+    "The work page exceeds the response budget; request a smaller page or read a targeted item.",
   );
 }
 
@@ -110,7 +115,10 @@ export async function directList(
 ): Promise<unknown> {
   const workspaceId = input.workspace ? String((await context.resolve("workspace", input.workspace))["id"]) : null;
   const parentChatId = input.parentChat ? String((await context.resolve("chat", input.parentChat))["id"]) : null;
-  const pageOptions = statusAwarePageOptions(context.options.maxBytes, input.limit ?? 8);
+  const requestedLimit = input.limit ?? 8;
+  const pageOptions = context.options.maxBytes !== undefined
+    ? statusAwarePageOptions(context.options.maxBytes, requestedLimit)
+    : { limit: requestedLimit, maxBytes: undefined };
   const page = directRecord(await context.read({
     operationId: "GET /api/chats",
     query: {
@@ -126,6 +134,23 @@ export async function directList(
   return result;
 }
 
+export async function directCompactList(
+  context: ControlToolContext,
+  operationId: "GET /api/workspaces" | "GET /api/execution-hosts",
+  input: { cursor: string | null; limit: number | null },
+): Promise<unknown> {
+  const page = directRecord(await context.read({
+    operationId,
+    query: { limit: input.limit ?? 10, ...(input.cursor ? { cursor: input.cursor } : {}) },
+    ...(context.options.maxBytes !== undefined
+      ? { maxBytes: Math.max(MIN_COLLECTION_PAGE_BYTES, context.options.maxBytes - COMPLETE_PROPERTY_BYTES) }
+      : {}),
+  }));
+  const result = { ...page, complete: page["nextCursor"] === null };
+  ControlCompactPageSchema.parse(result);
+  return result;
+}
+
 export async function directRead(
   context: ControlToolContext,
   input: DirectToolInput<"clanky_read_chat">,
@@ -133,7 +158,9 @@ export async function directRead(
   const target = withVoiceStatus(await context.resolve("chat", input.target, input.workspace));
   const id = String(target["id"]);
   const section = "conversation";
-  const budget = Math.max(1024, context.options.maxBytes - readBytes(target) - 1200);
+  const budget = context.options.maxBytes !== undefined
+    ? Math.max(1024, context.options.maxBytes - readBytes(target) - 1200)
+    : undefined;
   const content = await context.read({
     operationId: "GET /api/chats/:id/snapshot",
     parameters: { id },
@@ -179,8 +206,13 @@ export async function directOverview(
   const entries: Record<string, unknown>[] = [];
   const coverage: Record<string, unknown>[] = [];
   const requestedLimit = input.limit ?? 3;
-  const pageBudget = Math.max(1024, Math.floor((context.options.maxBytes - 700) / (2 * kinds.length)));
-  const pageOptions = statusAwarePageOptions(pageBudget, requestedLimit);
+  const maxBytes = context.options.maxBytes;
+  const pageBudget = maxBytes !== undefined
+    ? Math.max(1024, Math.floor((maxBytes - 700) / (2 * kinds.length)))
+    : undefined;
+  const pageOptions = pageBudget !== undefined
+    ? statusAwarePageOptions(pageBudget, requestedLimit)
+    : { limit: requestedLimit, maxBytes: undefined };
   for (const kind of kinds) {
     if (continuation.completed.includes(kind)) continue;
     const page = fitVoiceStatusPage(directRecord(await context.read({
@@ -207,22 +239,24 @@ export async function directOverview(
     ordering: "activity_descending_within_each_source_page",
     limitPerKind: pageOptions.limit,
   });
-  while (readBytes(result()) > context.options.maxBytes) {
-    const index = entries.findIndex((entry) => !isDetailsOnly(entry) && isReadRecord(entry["details"]));
-    if (index < 0) {
-      throw new DomainError("voice_direct_result_too_large", "The work overview exceeds the Voice response budget.");
+  if (maxBytes !== undefined) {
+    while (readBytes(result()) > maxBytes) {
+      const index = entries.findIndex((entry) => !isDetailsOnly(entry) && isReadRecord(entry["details"]));
+      if (index < 0) {
+        throw new DomainError("voice_direct_result_too_large", "The work overview exceeds the response budget.");
+      }
+      const entry = entries[index]!;
+      entries[index] = { kind: String(entry["kind"]), ...detailsOnly(entry)! };
     }
-    const entry = entries[index]!;
-    entries[index] = { kind: String(entry["kind"]), ...detailsOnly(entry)! };
   }
-  let remaining = context.options.maxBytes - readBytes(result()) - 700;
+  let remaining = maxBytes !== undefined ? maxBytes - readBytes(result()) - 700 : undefined;
   for (const [index, target] of entries.entries()) {
     if (isDetailsOnly(target)) continue;
     const id = String(target["id"]), kind = String(target["kind"]);
-    const budget = Math.floor(remaining / (entries.length - index));
-    if (budget < 1024 || target["stateUnavailable"]) {
+    const budget = remaining !== undefined ? Math.floor(remaining / (entries.length - index)) : undefined;
+    if ((budget !== undefined && budget < 1024) || target["stateUnavailable"]) {
       target["preview"] = { available: false, reason: target["stateUnavailable"] ? "state_unavailable" : "response_budget", target: id };
-      if (readBytes(result()) > context.options.maxBytes) delete target["preview"];
+      if (maxBytes !== undefined && readBytes(result()) > maxBytes) delete target["preview"];
       continue;
     }
     const preview = waiting && kind === "chat"
@@ -231,15 +265,15 @@ export async function directOverview(
         operationId: `GET /api/${kind}s/:id/snapshot`, parameters: { id },
         query: { view: "conversation", range: "latest", limit: 2 }, maxBytes: budget,
       });
-    if (readBytes(preview) <= budget) {
+    if (budget === undefined || readBytes(preview) <= budget) {
       target["preview"] = preview;
-      if (readBytes(result()) <= context.options.maxBytes) {
-        remaining -= readBytes(preview);
+      if (maxBytes === undefined || readBytes(result()) <= maxBytes) {
+        if (remaining !== undefined) remaining -= readBytes(preview);
         continue;
       }
     }
     target["preview"] = { available: false, reason: "response_budget", target: id };
-    if (readBytes(result()) > context.options.maxBytes) {
+    if (maxBytes !== undefined && readBytes(result()) > maxBytes) {
       delete target["preview"];
     }
   }

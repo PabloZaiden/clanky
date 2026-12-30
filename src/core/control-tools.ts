@@ -3,7 +3,7 @@
  */
 import { z } from "zod";
 import { createLogger } from "@pablozaiden/webapp/server";
-import { CONTROL_READ_BYTES, type ClankyOperationService } from "./clanky-operation-service";
+import type { ClankyOperationService } from "./clanky-operation-service";
 import type { ControlActions } from "./control-actions";
 import { ControlToolContext, type ControlToolOrigin } from "./control-tool-context";
 import { executeDirectControlTool, isDirectToolName } from "./control-direct-tools";
@@ -29,7 +29,7 @@ export async function executeControlTool(options: {
     if (actions.signal.aborted) {
       return { ok: false, code: "control_context_ended", completion: "not_executed" };
     }
-    const maxBytes = options.maxReadBytes ?? CONTROL_READ_BYTES;
+    const maxBytes = options.maxReadBytes;
     const context = new ControlToolContext({ actions, requestId, maxBytes, origin: options.origin });
     if (isControlUiToolName(name)) return await executeControlUiTool(context, name, input);
     if (isDirectToolName(name)) return await executeDirectControlTool(context, name, input);

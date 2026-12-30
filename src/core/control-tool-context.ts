@@ -31,7 +31,7 @@ export function directItems(page: Record<string, unknown>): Record<string, unkno
 
 export class ControlToolContext {
   constructor(readonly options: {
-    actions: ControlActions; requestId: string; maxBytes: number;
+    actions: ControlActions; requestId: string; maxBytes?: number;
     origin?: ControlToolOrigin;
   }) {}
 
@@ -83,7 +83,7 @@ export class ControlToolContext {
     let cursor: string | null = null;
     for (let pages = 0; pages < 100; pages++) {
       const page = directRecord(await this.read({
-        operationId, query: { ...query, limit: 100, ...(cursor ? { cursor } : {}) }, maxBytes: 16_384,
+        operationId, query: { ...query, limit: 100, ...(cursor ? { cursor } : {}) },
       }));
       items.push(...directItems(page));
       if (page["nextCursor"] === null) return items;
@@ -153,7 +153,7 @@ export class ControlToolContext {
   }
 
   bounded(value: unknown): unknown {
-    if (readBytes(value) <= this.options.maxBytes) return value;
+    if (this.options.maxBytes === undefined || readBytes(value) <= this.options.maxBytes) return value;
     throw new DomainError("voice_direct_result_too_large", "Request fewer items or a targeted section; this combined result exceeds its budget.");
   }
 }

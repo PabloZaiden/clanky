@@ -6,13 +6,11 @@ import { z } from "zod";
 import { findRouteCatalogEntry, resolveRouteOperation, type RouteCatalogEntry, type EffectiveRouteAutomationMetadata } from "@/platform/server";
 import { buildCompiledRoutePath, compileRoutePatterns, routeSchemaToJsonSchema, type HttpMethod } from "@pablozaiden/webapp/server";
 import { DomainError } from "../domain/domain-error";
-import { contentReadPage, readBytes, readRevision, DEFAULT_READ_BYTES } from "../client-sdk/collaboration/resource-read";
+import { contentReadPage, readBytes, readRevision } from "../client-sdk/collaboration/resource-read";
 import type { ExecuteOperationInput } from "@/contracts/schemas/control";
 import { isRestartableAutomaticWorkspace } from "@/shared/workspace";
 
-export const CONTROL_READ_BYTES = DEFAULT_READ_BYTES;
-// Leave room for JSON escaping inside the existing Live output envelope.
-const OPERATION_INDEX_BYTES = 24_000;
+const OPERATION_INDEX_DESCRIPTION_MAX_CHARS = 80;
 
 export interface OperationRequest {
   method: HttpMethod;
@@ -221,23 +219,18 @@ export class ClankyOperationService {
 
   list(authority: OperationAuthority) {
     const entries = [...this.authorizedOperations(authority)];
-    for (let descriptionLength = 80; descriptionLength >= 10; descriptionLength = Math.floor(descriptionLength / 2)) {
-      const result = {
-        columns: ["operationId", "policy", "description"],
-        operations: entries.map(({ id, entry, metadata }) => {
-          const description = metadata.description ?? entry.description ?? id;
-          return [id, metadata.automation.policy, description.length > descriptionLength
-            ? `${description.slice(0, descriptionLength - 3)}...` : description];
-        }),
-        total: entries.length,
-      };
-      if (readBytes(result) <= OPERATION_INDEX_BYTES) return result;
-    }
-    throw new DomainError("control_operation_index_too_large",
-      "The complete operation index exceeds its delivery limit. Use filtered operation discovery.");
+    return {
+      columns: ["operationId", "policy", "description"],
+      operations: entries.map(({ id, entry, metadata }) => {
+        const description = metadata.description ?? entry.description ?? id;
+        return [id, metadata.automation.policy, description.length > OPERATION_INDEX_DESCRIPTION_MAX_CHARS
+          ? `${description.slice(0, OPERATION_INDEX_DESCRIPTION_MAX_CHARS - 3)}...` : description];
+      }),
+      total: entries.length,
+    };
   }
 
-  find(authority: OperationAuthority, input: { text: string; domain: string | null; method: HttpMethod | null; cursor: number | null }, maxBytes = CONTROL_READ_BYTES) {
+  find(authority: OperationAuthority, input: { text: string; domain: string | null; method: HttpMethod | null; cursor: number | null }, maxBytes?: number) {
     const words = input.text.toLowerCase().split(/\s+/).filter(Boolean);
     const entries = [...this.authorizedOperations(authority)].flatMap(({ id, entry, method, metadata }) => {
       const policy = metadata.automation.policy;
@@ -252,7 +245,7 @@ export class ClankyOperationService {
     const operations: typeof entries = [];
     for (const entry of entries.slice(offset, offset + 20)) {
       operations.push(entry);
-      if (readBytes({ operations, nextCursor: offset + operations.length }) > maxBytes) {
+      if (maxBytes !== undefined && readBytes({ operations, nextCursor: offset + operations.length }) > maxBytes) {
         operations.pop();
         break;
       }
@@ -274,8 +267,8 @@ export class ClankyOperationService {
     const source = (options.section === "query" ? description.querySchema
       : options.section === "body" ? description.requestSchema
       : options.section === "response" ? description.responseSchema : description) ?? null;
-    const maxBytes = options.maxBytes ?? CONTROL_READ_BYTES;
-    if (!options.cursor && readBytes(source) <= maxBytes) return source;
+    const { maxBytes } = options;
+    if (!options.cursor && (maxBytes === undefined || readBytes(source) <= maxBytes)) return source;
     if (!options.section || options.section === "overview") {
       const contractSections = responseSchema ? ["query", "body", "response"] : ["query", "body"];
       return {
@@ -356,8 +349,9 @@ export class ClankyOperationService {
       const viewSchema = querySchema.shape["view"];
       query["view"] ??= viewSchema instanceof z.ZodType && viewSchema.safeParse("conversation").success
         ? "conversation" : "compact";
-      const maxBytes = options.maxBytes ?? CONTROL_READ_BYTES;
-      query["maxBytes"] = String(Math.min(Number(query["maxBytes"] ?? maxBytes), maxBytes));
+      if (options.maxBytes !== undefined) {
+        query["maxBytes"] = String(Math.min(Number(query["maxBytes"] ?? options.maxBytes), options.maxBytes));
+      }
     }
     if (!querySchema && Object.keys(query).length) throw new DomainError("voice_operation_invalid", "This operation has no query inputs.");
     assertPublicInputs(querySchema, query, automation.hiddenQuery);

@@ -56,17 +56,19 @@ export async function executeControlUiTool(context: ControlToolContext, name: ke
     const { stats } = outcome;
     if (stats.state !== "captured") return stats;
     const result = { ...stats, samples: [...stats.samples] };
-    while (result.samples.length > 0 && readBytes(result) > context.options.maxBytes) result.samples.shift();
+    while (context.options.maxBytes !== undefined && result.samples.length > 0 && readBytes(result) > context.options.maxBytes) {
+      result.samples.shift();
+    }
     return result;
   }
   const { section, cursor } = controlUiToolSchemas.clanky_get_ui_state.parse(input);
   const outcome = await context.options.actions.getUiState(context.options.requestId);
   if (outcome.status !== "context") return outcome;
-  if (!section && !cursor && readBytes(outcome) <= context.options.maxBytes) return outcome;
+  if (!section && !cursor && (context.options.maxBytes === undefined || readBytes(outcome) <= context.options.maxBytes)) return outcome;
   if (!section) return { status: "context", revision: outcome.context.revision, sections: ["route"] };
   const source = outcome.context.route;
   return contentReadPage({
-    source, options: { ...(cursor ? { cursor } : {}), maxBytes: context.options.maxBytes },
+    source, options: { ...(cursor ? { cursor } : {}), ...(context.options.maxBytes !== undefined ? { maxBytes: context.options.maxBytes } : {}) },
     scope: readRevision(["originating_ui", section]),
   });
 }

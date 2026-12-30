@@ -9,7 +9,7 @@ import { getSqlConnection } from "../persistence/database";
 import type { SqlExecutor } from "../persistence/sql-connection";
 import { getConversationMessageWindowForUser, getConversationMessageIdsForUser, getConversationAdmissionsForUser, getTranscriptMetaForUser } from "../persistence/transcripts/sql-store";
 import type { TranscriptResource } from "../persistence/transcripts/types";
-import { DEFAULT_READ_BYTES, decodeReadCursor, encodeReadCursor, fitReadText, readBytes, readRevision } from "../client-sdk/collaboration/resource-read";
+import { decodeReadCursor, encodeReadCursor, fitReadText, readBytes, readRevision } from "../client-sdk/collaboration/resource-read";
 
 function conversationPart(message: PersistedMessage, offset: number, admission: string | undefined): ConversationMessage {
   return {
@@ -73,7 +73,7 @@ async function readConversationPageInTransaction(input: ConversationPageInput, t
   const start = input.options.range === "latest" ? Math.max(0, ids.length - limit) : 0;
   const items: ConversationMessage[] = [];
   let position = input.options.cursor ? cursor.position : start, offset = cursor.offset;
-  const maxBytes = input.options.maxBytes ?? DEFAULT_READ_BYTES;
+  const maxBytes = input.options.maxBytes;
   const context = input.options.range === "latest"
     ? { range: "latest", omittedEarlierMessages: start } : undefined;
   const page = async (more: boolean): Promise<Page<ConversationMessage>> => ({
@@ -98,7 +98,7 @@ async function readConversationPageInTransaction(input: ConversationPageInput, t
       offset: part.complete ? 0 : offset + part.content.length,
       revision: part.complete ? membership : messageRevision,
     });
-    if (readBytes({ items, nextCursor: next(), ...(context ? { context } : {}) }) > maxBytes) {
+    if (maxBytes !== undefined && readBytes({ items, nextCursor: next(), ...(context ? { context } : {}) }) > maxBytes) {
       const fitted = fitReadText(text, (chunk) => {
         part.content = chunk;
         part.complete = chunk.length === text.length;
