@@ -7,6 +7,7 @@ struct NativeToolbarItem: Decodable, Equatable, Identifiable {
     let label: String
     let systemImage: String?
     let imageURL: URL?
+    let templateImageURL: URL?
     let group: String?
     let groupLabel: String?
     let quick: Bool?
@@ -130,10 +131,39 @@ struct NativeToolbarLayout: Encodable, Equatable {
 final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWithReply {
     enum Placement { case unavailable, side, top }
 
+    private struct TemplateImageCacheKey: Hashable {
+        let url: URL
+        let pointSize: Int
+        let scalePercent: Int
+    }
+
+    private enum TemplateLoadError: LocalizedError {
+        case permanent(String)
+        case transient(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .permanent(let message), .transient(let message):
+                return message
+            }
+        }
+    }
+
+    nonisolated private static let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    nonisolated private static let maxTemplatePNGBytes = 256 * 1024
+    nonisolated private static let minTemplatePNGPixels = 84
+    nonisolated private static let maxTemplatePNGPixels = 512
+    private static let maxOptionalTemplateAttempts = 2
+
     @Published private(set) var snapshot: NativeToolbarSnapshot?
     @Published private(set) var placement: Placement = .unavailable
     @Published private(set) var images: [URL: UIImage] = [:]
+    @Published private(set) var templateImages: [URL: UIImage] = [:]
     @Published private(set) var backgroundColor: UIColor = .clear
+    private var renderedTemplateImages: [TemplateImageCacheKey: UIImage] = [:]
+    private var permanentlyFailedTemplates: Set<URL> = []
+    private var optionalTemplateAttempts: [URL: Int] = [:]
+    private var inFlightOptionalTemplates: Set<URL> = []
     private var generation = 0
     private weak var webView: WKWebView?
     private var onError: ((String) -> Void)?
@@ -185,9 +215,113 @@ final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWit
     var canPresent: Bool {
         supported && snapshot.map { snapshot in
             (snapshot.sidebar + snapshot.primary + snapshot.menu).allSatisfy { item in
-                item.imageURL.map { images[$0] != nil } ?? true
+                let hasImage = item.imageURL.map { images[$0] != nil } ?? true
+                let hasTemplateOrFallback = item.templateImageURL.map {
+                    templateImages[$0] != nil || item.systemImage != nil
+                } ?? true
+                return hasImage && hasTemplateOrFallback
             }
         } == true
+    }
+
+    nonisolated private static func decodeTemplatePNG(_ data: Data) -> UIImage? {
+        guard data.count >= pngSignature.count,
+              data.count <= maxTemplatePNGBytes,
+              data.prefix(pngSignature.count).elementsEqual(pngSignature),
+              let image = UIImage(data: data),
+              let cgImage = image.cgImage,
+              max(cgImage.width, cgImage.height) >= minTemplatePNGPixels,
+              cgImage.width <= maxTemplatePNGPixels,
+              cgImage.height <= maxTemplatePNGPixels else {
+            return nil
+        }
+        return image
+    }
+
+    nonisolated private static func fetchTemplatePNG(from url: URL) async throws -> UIImage {
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 5))
+        } catch {
+            throw TemplateLoadError.transient("Unable to load the bundled template toolbar icon.")
+        }
+        guard let statusCode = (response as? HTTPURLResponse)?.statusCode else {
+            throw TemplateLoadError.transient("Unable to load the bundled template toolbar icon.")
+        }
+        guard statusCode == 200 else {
+            if (400..<500).contains(statusCode) {
+                throw TemplateLoadError.permanent("Unable to load the bundled template toolbar icon.")
+            }
+            throw TemplateLoadError.transient("Unable to load the bundled template toolbar icon.")
+        }
+        guard let image = decodeTemplatePNG(data) else {
+            throw TemplateLoadError.permanent("Unable to load the bundled template toolbar icon.")
+        }
+        return image
+    }
+
+    private func loadOptionalTemplateImages(_ urls: Set<URL>) {
+        for url in urls {
+            guard templateImages[url] == nil,
+                  !permanentlyFailedTemplates.contains(url),
+                  !inFlightOptionalTemplates.contains(url),
+                  optionalTemplateAttempts[url, default: 0] < Self.maxOptionalTemplateAttempts else {
+                continue
+            }
+            inFlightOptionalTemplates.insert(url)
+            optionalTemplateAttempts[url, default: 0] += 1
+            Task { [weak self] in
+                do {
+                    let image = try await Self.fetchTemplatePNG(from: url)
+                    self?.inFlightOptionalTemplates.remove(url)
+                    self?.templateImages[url] = image
+                } catch let error as TemplateLoadError {
+                    self?.inFlightOptionalTemplates.remove(url)
+                    if case .permanent = error {
+                        self?.permanentlyFailedTemplates.insert(url)
+                    }
+                } catch {
+                    self?.inFlightOptionalTemplates.remove(url)
+                }
+            }
+        }
+    }
+
+    func renderedTemplateImage(for url: URL, pointSize: CGFloat, displayScale: CGFloat) -> UIImage? {
+        guard let source = templateImages[url], let cgImage = source.cgImage else { return nil }
+        let clampedPointSize = max(1, pointSize)
+        let effectiveScale = max(1, displayScale)
+        let key = TemplateImageCacheKey(
+            url: url,
+            pointSize: Int(clampedPointSize.rounded()),
+            scalePercent: Int((effectiveScale * 100).rounded())
+        )
+        if let cached = renderedTemplateImages[key] {
+            return cached
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = effectiveScale
+        format.opaque = false
+        format.preferredRange = .standard
+        let canvasSize = CGSize(width: clampedPointSize, height: clampedPointSize)
+        let rendered = UIGraphicsImageRenderer(size: canvasSize, format: format).image { ctx in
+            ctx.cgContext.interpolationQuality = .high
+            let srcWidth = CGFloat(cgImage.width)
+            let srcHeight = CGFloat(cgImage.height)
+            let fitScale = min(canvasSize.width / srcWidth, canvasSize.height / srcHeight)
+            let drawWidth = srcWidth * fitScale
+            let drawHeight = srcHeight * fitScale
+            let drawRect = CGRect(
+                x: (canvasSize.width - drawWidth) / 2,
+                y: (canvasSize.height - drawHeight) / 2,
+                width: drawWidth,
+                height: drawHeight
+            )
+            source.draw(in: drawRect)
+        }.withRenderingMode(.alwaysTemplate)
+        renderedTemplateImages[key] = rendered
+        return rendered
     }
 
     func setPlacement(_ value: Placement) {
@@ -269,7 +403,12 @@ final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWit
                 return
             }
             let imageURLs = Set(items.compactMap(\.imageURL))
-            guard imageURLs.allSatisfy({
+            let templateImageURLs = Set(items.compactMap(\.templateImageURL))
+            let requiredTemplateURLs = Set(items.compactMap { item in
+                item.systemImage == nil ? item.templateImageURL : nil
+            })
+            let optionalTemplateURLs = templateImageURLs.subtracting(requiredTemplateURLs)
+            guard imageURLs.union(templateImageURLs).allSatisfy({
                 $0.scheme == origin.scheme && $0.host == origin.host &&
                     $0.port == origin.port && $0.user == nil && $0.password == nil
             }) else {
@@ -281,6 +420,7 @@ final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWit
             Task {
                 do {
                     var loaded = images
+                    var loadedTemplates: [URL: UIImage] = [:]
                     if supported {
                         for url in imageURLs where loaded[url] == nil {
                             let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 5))
@@ -292,13 +432,32 @@ final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWit
                             }
                             loaded[url] = image
                         }
+                        for url in requiredTemplateURLs where templateImages[url] == nil && loadedTemplates[url] == nil {
+                            if permanentlyFailedTemplates.contains(url) {
+                                throw TemplateLoadError.permanent("Unable to load the bundled template toolbar icon.")
+                            }
+                            do {
+                                loadedTemplates[url] = try await Self.fetchTemplatePNG(from: url)
+                            } catch let error as TemplateLoadError {
+                                if case .permanent = error {
+                                    permanentlyFailedTemplates.insert(url)
+                                }
+                                throw error
+                            }
+                        }
                     }
                     guard generation == publication else {
                         replyHandler(false, nil)
                         return
                     }
                     if loaded.count != images.count { images = loaded }
+                    if !loadedTemplates.isEmpty {
+                        templateImages.merge(loadedTemplates) { current, _ in current }
+                    }
                     if snapshot != next { snapshot = next }
+                    if supported, !optionalTemplateURLs.isEmpty {
+                        loadOptionalTemplateImages(optionalTemplateURLs)
+                    }
                     replyHandler(supported, nil)
                 } catch {
                     if generation == publication { clear() }
@@ -448,46 +607,10 @@ private struct NativeToolbarPageActionsMenu: View {
 
 @available(iOS 27.1, *)
 private struct NativeToolbarButton: View {
-    private static let quickChatIconImage: UIImage = {
-        let size = CGSize(width: 21, height: 21)
-        let scale = size.width / 24
-        let format = UIGraphicsImageRendererFormat.default()
-        format.opaque = false
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
-            let cg = ctx.cgContext
-            cg.scaleBy(x: scale, y: scale)
-            UIColor.black.setStroke()
-            UIColor.black.setFill()
+    private static let toolbarTemplatePointSize: CGFloat = 28
+    private static let menuTemplatePointSize: CGFloat = 22
 
-            // Speech bubble outline matching QuickChatIcon (viewBox 0 0 24 24).
-            let bubble = UIBezierPath()
-            bubble.move(to: CGPoint(x: 21, y: 15))
-            bubble.addArc(withCenter: CGPoint(x: 17, y: 15), radius: 4, startAngle: 0, endAngle: .pi / 2, clockwise: true)
-            bubble.addLine(to: CGPoint(x: 8, y: 19))
-            bubble.addLine(to: CGPoint(x: 3, y: 22))
-            bubble.addLine(to: CGPoint(x: 3, y: 7))
-            bubble.addArc(withCenter: CGPoint(x: 7, y: 7), radius: 4, startAngle: .pi, endAngle: 3 * .pi / 2, clockwise: true)
-            bubble.addLine(to: CGPoint(x: 17, y: 3))
-            bubble.addArc(withCenter: CGPoint(x: 17, y: 7), radius: 4, startAngle: 3 * .pi / 2, endAngle: 2 * .pi, clockwise: true)
-            bubble.close()
-            bubble.lineWidth = 1.85
-            bubble.lineCapStyle = .round
-            bubble.lineJoinStyle = .round
-            bubble.stroke()
-
-            let bolt = UIBezierPath()
-            bolt.move(to: CGPoint(x: 12.75, y: 5.75))
-            bolt.addLine(to: CGPoint(x: 8.25, y: 11.75))
-            bolt.addLine(to: CGPoint(x: 11.65, y: 11.75))
-            bolt.addLine(to: CGPoint(x: 11.25, y: 16.25))
-            bolt.addLine(to: CGPoint(x: 15.75, y: 10.25))
-            bolt.addLine(to: CGPoint(x: 12.35, y: 10.25))
-            bolt.close()
-            bolt.fill()
-        }
-        return image.withRenderingMode(.alwaysTemplate)
-    }()
-
+    @Environment(\.displayScale) private var displayScale
     @ObservedObject var toolbar: NativeToolbar
     let id: String
     var scope: String? = nil
@@ -502,6 +625,10 @@ private struct NativeToolbarButton: View {
             let item = resolved.item
             let activeScope = resolved.scope
             let label = id == "sidebar:home" ? "Home" : id == "sidebar:settings" ? "Clanky Settings" : item.label
+            let templatePointSize = scope == nil ? Self.toolbarTemplatePointSize : Self.menuTemplatePointSize
+            let templateImage = item.templateImageURL.flatMap {
+                toolbar.renderedTemplateImage(for: $0, pointSize: templatePointSize, displayScale: displayScale)
+            }
             let button = Button(role: item.destructive ? .destructive : nil) {
                 toolbar.activate(id, scope: activeScope)
             } label: {
@@ -513,11 +640,11 @@ private struct NativeToolbarButton: View {
                         .resizable()
                         .scaledToFit()
                         .frame(width: 28, height: 28)
-                } else if item.actionID == "quick-chat" {
+                } else if let templateImage {
                     Label {
                         Text(label)
                     } icon: {
-                        Image(uiImage: Self.quickChatIconImage)
+                        Image(uiImage: templateImage)
                             .renderingMode(.template)
                     }
                 } else if let symbol = item.systemImage {
@@ -535,7 +662,7 @@ private struct NativeToolbarButton: View {
             if item.destructive {
                 // Do not let the menu trigger's tint override the system destructive symbol.
                 button.tint(nil)
-            } else if item.imageURL != nil || (item.systemImage == nil && item.actionID != "quick-chat") {
+            } else if item.imageURL != nil || (item.systemImage == nil && templateImage == nil) {
                 button
             } else {
                 let tint = toolbar.snapshot?.symbolTint ?? .accentColor
