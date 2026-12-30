@@ -4,6 +4,13 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAppleDistributionCommands, normalizeEntitlementsPlist } from "../../scripts/apple-distribution";
+import { formatAppStoreReleaseNotes } from "../../scripts/app-store-release-notes";
+import {
+  promoteTestFlightBuild,
+  selectPromotableTestFlightBuild,
+  stageAppStoreVersion,
+  syncTestFlightReleaseNotes,
+} from "../../scripts/ios-app-store";
 import {
   assertThinArm64MachO,
   buildIosDistributionEntitlements,
@@ -250,5 +257,364 @@ describe("Linux Apple distribution helpers", () => {
       else process.env["MACOS_SIGNING_CERTIFICATE_PASSWORD"] = prevPass;
       await rm(work, { recursive: true, force: true });
     }
+  });
+
+  test("selectPromotableTestFlightBuild picks highest numeric build and rejects ineligible states", async () => {
+    const makeClient = (builds: Array<{
+      id: string;
+      version: string;
+      processingState: "PROCESSING" | "VALID" | "FAILED" | "INVALID";
+      buildAudienceType: "INTERNAL_ONLY" | "APP_STORE_ELIGIBLE" | null;
+      usesNonExemptEncryption: boolean | null;
+      expired: boolean;
+    }>) => ({
+      async api(path: string) {
+        if (path.endsWith("/preReleaseVersion")) {
+          return { data: { id: "prv-1", attributes: { version: "26.12.2", platform: "IOS" } } };
+        }
+        throw new Error(`Unexpected API call: ${path}`);
+      },
+      async list<T>(path: string): Promise<T[]> {
+        if (path === "/v1/builds") {
+          return builds.map((b) => ({
+            id: b.id,
+            attributes: {
+              version: b.version,
+              processingState: b.processingState,
+              buildAudienceType: b.buildAudienceType,
+              usesNonExemptEncryption: b.usesNonExemptEncryption,
+              expired: b.expired,
+            },
+          })) as unknown as T[];
+        }
+        return [];
+      },
+    });
+
+    const selected = await selectPromotableTestFlightBuild(makeClient([
+      { id: "b-2", version: "2", processingState: "VALID", buildAudienceType: "APP_STORE_ELIGIBLE", usesNonExemptEncryption: false, expired: false },
+      { id: "b-10", version: "10", processingState: "VALID", buildAudienceType: "APP_STORE_ELIGIBLE", usesNonExemptEncryption: false, expired: false },
+    ]), "app-1", "26.12.2");
+    expect(selected).toEqual({
+      buildId: "b-10",
+      buildNumber: "10",
+      buildAudienceType: "APP_STORE_ELIGIBLE",
+      processingState: "VALID",
+    });
+
+    await expect(selectPromotableTestFlightBuild(makeClient([
+      { id: "b-1", version: "1", processingState: "VALID", buildAudienceType: "INTERNAL_ONLY", usesNonExemptEncryption: false, expired: false },
+    ]), "app-1", "26.12.2")).rejects.toThrow(/INTERNAL_ONLY/);
+
+    await expect(selectPromotableTestFlightBuild(makeClient([
+      { id: "b-1", version: "1", processingState: "VALID", buildAudienceType: "APP_STORE_ELIGIBLE", usesNonExemptEncryption: false, expired: false },
+      { id: "b-2", version: "2", processingState: "PROCESSING", buildAudienceType: "APP_STORE_ELIGIBLE", usesNonExemptEncryption: false, expired: false },
+    ]), "app-1", "26.12.2")).rejects.toThrow(/still processing/);
+
+    await expect(selectPromotableTestFlightBuild(makeClient([
+      { id: "b-1", version: "1", processingState: "VALID", buildAudienceType: "APP_STORE_ELIGIBLE", usesNonExemptEncryption: false, expired: true },
+    ]), "app-1", "26.12.2")).rejects.toThrow(/expired/);
+
+    await expect(selectPromotableTestFlightBuild(makeClient([]), "app-1", "26.12.2")).rejects.toThrow(/No TestFlight build/);
+  });
+
+  test("stageAppStoreVersion creates, renumbers editable drafts, skips during active review, and syncs TestFlight notes", async () => {
+    type VersionRow = {
+      id: string;
+      attributes: {
+        platform: "IOS";
+        versionString: string;
+        appVersionState: string;
+        copyright: string | null;
+        releaseType: string;
+      };
+      linkedBuildId: string | null;
+      whatsNew: string | null;
+    };
+
+    const makeMockStore = (initial: {
+      versions: VersionRow[];
+      activeReviews?: Array<{ id: string; state: string }>;
+      includeIpadScreenshots?: boolean;
+    }) => {
+      const versions = initial.versions.map((v) => ({ ...v, attributes: { ...v.attributes } }));
+      const activeReviews = initial.activeReviews ?? [];
+      const includeIpad = initial.includeIpadScreenshots ?? true;
+      const betaLocalizations: Array<{ id: string; locale: string; whatsNew: string | null }> = [];
+      const mutations: Array<{ method: string; path: string; body: unknown }> = [];
+      let nextVersionId = 100;
+      let nextSubId = 200;
+      const submissions = new Map<string, { id: string; state: string; submittedDate: string | null; itemVersionId: string | null }>();
+
+      const client = {
+        async api(path: string, method = "GET", body?: unknown) {
+          if (method !== "GET") mutations.push({ method, path, body });
+          if (path === "/v1/apps/app-1" && method === "GET") {
+            return { data: { id: "app-1", attributes: { primaryLocale: "en-US" } } };
+          }
+          if (path.endsWith("/preReleaseVersion") && method === "GET") {
+            return { data: { id: "prv-1", attributes: { version: "26.12.2", platform: "IOS" } } };
+          }
+          if (path === "/v1/appStoreVersions" && method === "POST") {
+            const payload = body as { data: { attributes: { versionString: string; copyright: string; releaseType: string } } };
+            const created: VersionRow = {
+              id: `ver-${++nextVersionId}`,
+              attributes: {
+                platform: "IOS",
+                versionString: payload.data.attributes.versionString,
+                appVersionState: "PREPARE_FOR_SUBMISSION",
+                copyright: payload.data.attributes.copyright,
+                releaseType: payload.data.attributes.releaseType,
+              },
+              linkedBuildId: null,
+              whatsNew: null,
+            };
+            versions.push(created);
+            return { data: { id: created.id, attributes: created.attributes } };
+          }
+          const verMatch = path.match(/^\/v1\/appStoreVersions\/([^/]+)$/);
+          if (verMatch) {
+            const row = versions.find((v) => v.id === verMatch[1]);
+            if (!row) throw new Error(`Unknown version ${verMatch[1]}`);
+            if (method === "PATCH") {
+              const payload = body as {
+                data: {
+                  attributes?: { versionString?: string; releaseType?: string };
+                  relationships?: { build?: { data: { id: string } } };
+                };
+              };
+              if (payload.data.attributes?.versionString) row.attributes.versionString = payload.data.attributes.versionString;
+              if (payload.data.attributes?.releaseType) row.attributes.releaseType = payload.data.attributes.releaseType;
+              if (payload.data.relationships?.build?.data.id) row.linkedBuildId = payload.data.relationships.build.data.id;
+            }
+            return { data: { id: row.id, attributes: row.attributes } };
+          }
+          const relBuildMatch = path.match(/^\/v1\/appStoreVersions\/([^/]+)\/relationships\/build$/);
+          if (relBuildMatch && method === "GET") {
+            const row = versions.find((v) => v.id === relBuildMatch[1]);
+            return { data: { id: row?.linkedBuildId ?? "" } };
+          }
+          const reviewDetailMatch = path.match(/^\/v1\/appStoreVersions\/([^/]+)\/appStoreReviewDetail$/);
+          if (reviewDetailMatch && method === "GET") {
+            return {
+              data: {
+                id: "rd-1",
+                attributes: {
+                  contactFirstName: "Test",
+                  contactLastName: "User",
+                  contactEmail: "test@example.com",
+                  contactPhone: "+15551234567",
+                  notes: "Demo mode instructions",
+                  demoAccountRequired: false,
+                },
+              },
+            };
+          }
+          const locMatch = path.match(/^\/v1\/appStoreVersionLocalizations\/loc-([^/]+)$/);
+          if (locMatch && method === "PATCH") {
+            const row = versions.find((v) => v.id === locMatch[1]);
+            if (!row) throw new Error(`Unknown localization ${locMatch[1]}`);
+            const payload = body as { data: { attributes: { whatsNew: string } } };
+            row.whatsNew = payload.data.attributes.whatsNew;
+            return {
+              data: {
+                id: `loc-${row.id}`,
+                attributes: {
+                  locale: "en-US",
+                  description: "App description",
+                  keywords: "coding,agents",
+                  supportUrl: "https://example.com/support",
+                  whatsNew: row.whatsNew,
+                },
+              },
+            };
+          }
+          if (path === "/v1/betaBuildLocalizations" && method === "POST") {
+            const payload = body as { data: { attributes: { locale: string; whatsNew: string } } };
+            const item = { id: "bbl-1", locale: payload.data.attributes.locale, whatsNew: payload.data.attributes.whatsNew };
+            betaLocalizations.push(item);
+            return { data: { id: item.id, attributes: { locale: item.locale, whatsNew: item.whatsNew } } };
+          }
+          if (path === "/v1/reviewSubmissions" && method === "POST") {
+            const id = `sub-${++nextSubId}`;
+            const sub = { id, state: "READY_FOR_REVIEW", submittedDate: null, itemVersionId: null };
+            submissions.set(id, sub);
+            return { data: { id, attributes: { state: sub.state, submittedDate: null } } };
+          }
+          if (path === "/v1/reviewSubmissionItems" && method === "POST") {
+            const payload = body as {
+              data: { relationships: { reviewSubmission: { data: { id: string } }; appStoreVersion: { data: { id: string } } } };
+            };
+            const sub = submissions.get(payload.data.relationships.reviewSubmission.data.id)!;
+            sub.itemVersionId = payload.data.relationships.appStoreVersion.data.id;
+            return { data: { id: "rsi-1" } };
+          }
+          const subMatch = path.match(/^\/v1\/reviewSubmissions\/([^/]+)$/);
+          if (subMatch) {
+            const sub = submissions.get(subMatch[1]!)!;
+            if (method === "PATCH") {
+              sub.state = "WAITING_FOR_REVIEW";
+              sub.submittedDate = "2026-12-30T17:00:00Z";
+            }
+            return { data: { id: sub.id, attributes: { state: sub.state, submittedDate: sub.submittedDate } } };
+          }
+          throw new Error(`Unexpected API call: ${method} ${path}`);
+        },
+        async list<T>(path: string, _schema: unknown, filters: Record<string, string> = {}): Promise<T[]> {
+          if (path === "/v1/reviewSubmissions") {
+            return activeReviews.map((r) => ({ id: r.id, attributes: { state: r.state } })) as unknown as T[];
+          }
+          if (path === "/v1/apps/app-1/appStoreVersions") {
+            let rows = versions;
+            if (filters["filter[versionString]"]) {
+              rows = rows.filter((v) => v.attributes.versionString === filters["filter[versionString]"]);
+            }
+            if (filters["filter[appVersionState]"]) {
+              const wanted = new Set(filters["filter[appVersionState]"].split(","));
+              rows = rows.filter((v) => wanted.has(v.attributes.appVersionState));
+            }
+            return rows.map((v) => ({ id: v.id, attributes: v.attributes })) as unknown as T[];
+          }
+          const locsMatch = path.match(/^\/v1\/appStoreVersions\/([^/]+)\/appStoreVersionLocalizations$/);
+          if (locsMatch) {
+            const row = versions.find((v) => v.id === locsMatch[1])!;
+            return [{
+              id: `loc-${row.id}`,
+              attributes: {
+                locale: "en-US",
+                description: "App description",
+                keywords: "coding,agents",
+                supportUrl: "https://example.com/support",
+                whatsNew: row.whatsNew,
+              },
+            }] as unknown as T[];
+          }
+          if (path.endsWith("/appScreenshotSets")) {
+            return [
+              { id: "set-iphone", attributes: { screenshotDisplayType: "APP_IPHONE_67" } },
+              ...(includeIpad ? [{ id: "set-ipad", attributes: { screenshotDisplayType: "APP_IPAD_PRO_3GEN_129" } }] : []),
+            ] as unknown as T[];
+          }
+          if (path.endsWith("/appScreenshots")) {
+            return [{ id: "img-1", attributes: { assetDeliveryState: { state: "COMPLETE" } } }] as unknown as T[];
+          }
+          if (path.endsWith("/betaBuildLocalizations")) {
+            return betaLocalizations.map((b) => ({ id: b.id, attributes: { locale: b.locale, whatsNew: b.whatsNew } })) as unknown as T[];
+          }
+          if (path === "/v1/builds") {
+            return [{
+              id: "build-2",
+              attributes: {
+                version: "2",
+                processingState: "VALID",
+                buildAudienceType: "APP_STORE_ELIGIBLE",
+                usesNonExemptEncryption: false,
+                expired: false,
+              },
+            }] as unknown as T[];
+          }
+          const itemsMatch = path.match(/^\/v1\/reviewSubmissions\/([^/]+)\/items$/);
+          if (itemsMatch) {
+            const sub = submissions.get(itemsMatch[1]!)!;
+            return [{
+              id: "rsi-1",
+              relationships: { appStoreVersion: { data: sub.itemVersionId ? { id: sub.itemVersionId } : null } },
+            }] as unknown as T[];
+          }
+          throw new Error(`Unexpected list call: ${path}`);
+        },
+      };
+
+      return { client, versions, betaLocalizations, mutations };
+    };
+
+    const notes1 = formatAppStoreReleaseNotes("Improved chat performance on iPhone and iPad.");
+    const notes2 = formatAppStoreReleaseNotes("Improved chat performance and fixed reconnects.");
+
+    // 1. Create a new pre-staged draft from a distributed version and sync TestFlight notes.
+    const createdStore = makeMockStore({
+      versions: [{
+        id: "ver-0",
+        attributes: { platform: "IOS", versionString: "26.12.0", appVersionState: "READY_FOR_DISTRIBUTION", copyright: "2026 Clanky", releaseType: "AFTER_APPROVAL" },
+        linkedBuildId: "build-0",
+        whatsNew: "Initial release",
+      }],
+    });
+    const notesSync = await syncTestFlightReleaseNotes(createdStore.client, "app-1", "build-1", notes1);
+    expect(notesSync).toEqual({ synced: true, locale: "en-US", localizationId: "bbl-1" });
+    const stage1 = await stageAppStoreVersion(createdStore.client, "app-1", "26.12.1", notes1, "build-1");
+    expect(stage1).toEqual({ status: "ready", appStoreVersionId: "ver-101", releaseType: "AFTER_APPROVAL" });
+    expect(createdStore.versions.find((v) => v.id === "ver-101")?.linkedBuildId).toBe("build-1");
+
+    // 2. Sequential TestFlight release renumbers an unsubmitted PREPARE_FOR_SUBMISSION draft atomically.
+    const stage2 = await stageAppStoreVersion(createdStore.client, "app-1", "26.12.2", notes2, "build-2");
+    expect(stage2).toEqual({ status: "ready", appStoreVersionId: "ver-101", releaseType: "AFTER_APPROVAL" });
+    const renumbered = createdStore.versions.find((v) => v.id === "ver-101")!;
+    expect(renumbered.attributes.versionString).toBe("26.12.2");
+    expect(renumbered.whatsNew).toBe("Improved chat performance and fixed reconnects.");
+    expect(renumbered.linkedBuildId).toBe("build-2");
+
+    // 3. Promoting the pre-staged build preserves manual What's New edits and submits to App Review.
+    renumbered.whatsNew = "Manually refined What's New in App Store Connect.";
+    const promoted = await promoteTestFlightBuild(createdStore.client, {
+      appId: "app-1",
+      bundleId: "com.clanky.app",
+      releaseTag: "v26.12.2",
+      version: "26.12.2",
+      sourceRevision: "a".repeat(40),
+      releaseNotes: notes2,
+      sleepImpl: async () => {},
+    });
+    expect(promoted).toEqual({
+      appId: "app-1",
+      bundleId: "com.clanky.app",
+      releaseTag: "v26.12.2",
+      version: "26.12.2",
+      frontendVersion: "26.12.2",
+      buildNumber: "2",
+      buildId: "build-2",
+      sourceRevision: "a".repeat(40),
+      internalOnly: false,
+      buildAudienceType: "APP_STORE_ELIGIBLE",
+      processingState: "VALID",
+      appStoreVersionId: "ver-101",
+      reviewSubmissionId: "sub-201",
+      reviewState: "WAITING_FOR_REVIEW",
+      releaseType: "AFTER_APPROVAL",
+    });
+    expect(renumbered.whatsNew).toBe("Manually refined What's New in App Store Connect.");
+
+    // 4. Active review skips pre-staging cleanly without mutating versions.
+    const activeReviewStore = makeMockStore({
+      versions: [{
+        id: "ver-0",
+        attributes: { platform: "IOS", versionString: "26.12.0", appVersionState: "READY_FOR_DISTRIBUTION", copyright: "2026 Clanky", releaseType: "AFTER_APPROVAL" },
+        linkedBuildId: "build-0",
+        whatsNew: "Initial release",
+      }],
+      activeReviews: [{ id: "sub-active", state: "WAITING_FOR_REVIEW" }],
+    });
+    const skipped = await stageAppStoreVersion(activeReviewStore.client, "app-1", "26.12.2", notes2, "build-2");
+    expect(skipped.status).toBe("skipped");
+    if (skipped.status === "skipped") expect(skipped.reason).toContain("sub-active");
+    expect(activeReviewStore.mutations).toHaveLength(0);
+
+    // 5. Incomplete screenshots still attach the build and report needs_attention.
+    const missingMediaStore = makeMockStore({
+      versions: [{
+        id: "ver-0",
+        attributes: { platform: "IOS", versionString: "26.12.0", appVersionState: "READY_FOR_DISTRIBUTION", copyright: "2026 Clanky", releaseType: "AFTER_APPROVAL" },
+        linkedBuildId: "build-0",
+        whatsNew: "Initial release",
+      }],
+      includeIpadScreenshots: false,
+    });
+    const needsAttention = await stageAppStoreVersion(missingMediaStore.client, "app-1", "26.12.1", notes1, "build-1");
+    expect(needsAttention.status).toBe("needs_attention");
+    if (needsAttention.status === "needs_attention") {
+      expect(needsAttention.appStoreVersionId).toBe("ver-101");
+      expect(needsAttention.reason).toContain("iPhone and iPad");
+    }
+    expect(missingMediaStore.versions.find((v) => v.id === "ver-101")?.linkedBuildId).toBe("build-1");
   });
 });

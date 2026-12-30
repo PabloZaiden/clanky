@@ -84,7 +84,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   ios-testflight:
-    name: Publish iOS release to internal TestFlight
+    name: Publish iOS release to TestFlight
     if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
     needs: [metadata, publish-apple-apps]
     permissions:
@@ -97,6 +97,8 @@ jobs:
     with:
       release_tag: ${{ github.event.release.tag_name }}
       source_revision: ${{ github.sha }}
+      prerelease: ${{ github.event.release.prerelease == true }}
+      release_notes: ${{ toJSON(github.event.release.body || '') }}
     secrets:
       signing_certificate: ${{ secrets.CLANKY_IOS_DISTRIBUTION_CERT_BASE64 }}
       signing_password: ${{ secrets.CLANKY_IOS_DISTRIBUTION_CERT_PASSWORD }}
@@ -104,6 +106,9 @@ jobs:
       apple_key: ${{ secrets.CLANKY_APPLE_NOTARY_KEY_P8 }}
       apple_key_id: ${{ secrets.CLANKY_APPLE_NOTARY_KEY_ID }}
       apple_issuer_id: ${{ secrets.CLANKY_APPLE_NOTARY_ISSUER_ID }}
+      app_store_key: ${{ secrets.CLANKY_APP_STORE_KEY_P8 }}
+      app_store_key_id: ${{ secrets.CLANKY_APP_STORE_KEY_ID }}
+      app_store_issuer_id: ${{ secrets.CLANKY_APP_STORE_ISSUER_ID }}
       darwin_sdk_url: ${{ secrets.CLANKY_APPLE_DARWIN_SDK_URL }}
 
   apple-apps:

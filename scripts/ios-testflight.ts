@@ -10,7 +10,13 @@ import {
   findAppleLeafSigningCertificate,
   normalizeEntitlementsPlist,
 } from "./apple-distribution";
-import { ensureAppStoreVersion, submitAppStoreVersion } from "./ios-app-store";
+import {
+  iosBuildSchema,
+  promoteTestFlightBuild,
+  stageAppStoreVersion,
+  syncTestFlightReleaseNotes,
+  type AppStoreDraftStageResult,
+} from "./ios-app-store";
 import {
   assertThinArm64MachO,
   buildIosDistributionEntitlements,
@@ -21,20 +27,27 @@ import { verifyAppleFrontend } from "./verify-apple-frontend";
 
 const [tag, ...options] = process.argv.slice(2);
 const version = tag?.match(/^v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/)?.[1];
-const appStore = options.includes("--app-store");
+const promoteOnly = options.includes("--promote");
+const prereleaseFlag = options.includes("--prerelease");
 const uploadOnly = options.includes("--upload");
 const completeOnly = options.includes("--complete");
-if (!tag || !version || (uploadOnly && completeOnly) || options.length !== Number(appStore) + Number(uploadOnly) + Number(completeOnly)) {
-  throw new Error("Usage: bun scripts/ios-testflight.ts vX.Y.Z[-prerelease] [--app-store] [--upload | --complete]");
+if (!tag || !version || (uploadOnly && completeOnly)
+  || (promoteOnly && (uploadOnly || completeOnly || prereleaseFlag))
+  || options.length !== Number(promoteOnly) + Number(prereleaseFlag) + Number(uploadOnly) + Number(completeOnly)) {
+  throw new Error(
+    "Usage: bun scripts/ios-testflight.ts vX.Y.Z[-prerelease] [--prerelease] [--upload | --complete]\n"
+    + "   or: bun scripts/ios-testflight.ts vX.Y.Z --promote",
+  );
 }
-if (appStore && tag !== `v${version}`) throw new Error("App Store publication requires a stable versioned release.");
+if (promoteOnly && tag !== `v${version}`) throw new Error("App Store promotion requires a stable versioned release.");
+const internalOnly = !promoteOnly && (prereleaseFlag || tag !== `v${version}`);
 const frontendVersion = tag.slice(1);
 const isLinux = process.platform === "linux";
-if (!completeOnly && process.platform !== "darwin" && !isLinux) {
+if (!completeOnly && !promoteOnly && process.platform !== "darwin" && !isLinux) {
   throw new Error("iOS archiving and upload require macOS or Linux.");
 }
-const expectedSource = process.env["IOS_SOURCE_REVISION"] ?? (!appStore && !completeOnly ? process.env["GITHUB_SHA"] : undefined);
-if ((appStore || completeOnly || uploadOnly) && !/^[a-f0-9]{40}$/.test(expectedSource ?? "")) {
+const expectedSource = process.env["IOS_SOURCE_REVISION"] ?? (!promoteOnly && !completeOnly ? process.env["GITHUB_SHA"] : undefined);
+if ((promoteOnly || completeOnly || uploadOnly) && !/^[a-f0-9]{40}$/.test(expectedSource ?? "")) {
   throw new Error("iOS publication requires an exact IOS_SOURCE_REVISION.");
 }
 const {
@@ -45,17 +58,11 @@ const keyId = secret("IOS_APP_STORE_KEY_ID");
 const issuer = secret("IOS_APP_STORE_ISSUER_ID");
 const privateKey = secret("IOS_APP_STORE_KEY_P8");
 const groupName = process.env["IOS_TESTFLIGHT_GROUP"]?.trim();
-if (!appStore && !groupName) throw new Error("Missing IOS_TESTFLIGHT_GROUP.");
+if (!promoteOnly && !groupName) throw new Error("Missing IOS_TESTFLIGHT_GROUP.");
 const client = await createAppStoreConnectClient(keyId, issuer, privateKey, { redact, safe });
 const { api, list } = client;
 const resourceId = z.object({ id: z.string().min(1) });
-const buildSchema = resourceId.extend({
-  attributes: z.object({
-    version: z.string(), processingState: z.enum(["PROCESSING", "VALID", "FAILED", "INVALID"]),
-    buildAudienceType: z.enum(["INTERNAL_ONLY", "APP_STORE_ELIGIBLE"]).nullable(),
-    usesNonExemptEncryption: z.boolean().nullable(), expired: z.boolean(),
-  }),
-});
+const buildSchema = iosBuildSchema;
 const groupSchema = resourceId.extend({
   attributes: z.object({ name: z.string(), isInternalGroup: z.boolean(), hasAccessToAllBuilds: z.boolean() }),
 });
@@ -66,18 +73,19 @@ const profileSchema = z.object({
   Entitlements: z.record(z.string(), z.unknown()), ExpirationDate: z.string(),
   ProvisionedDevices: z.array(z.string()).optional(), ProvisionsAllDevices: z.boolean().optional(),
 });
-const uploadIdentity = z.object({
-  appId: z.string().min(1), bundleId: z.string().regex(/^[A-Za-z0-9.-]+$/), releaseTag: z.literal(tag),
-  sourceRevision: z.string().regex(/^[a-f0-9]{40}$/), buildNumber: z.string().regex(/^[1-9]\d{0,3}$/),
+const receiptSchema = z.object({
+  appId: z.string().min(1),
+  bundleId: z.string().regex(/^[A-Za-z0-9.-]+$/),
+  releaseTag: z.literal(tag),
+  sourceRevision: z.string().regex(/^[a-f0-9]{40}$/),
+  buildNumber: z.string().regex(/^[1-9]\d{0,3}$/),
+  internalOnly: z.boolean(),
+  groupId: z.string().min(1),
+  appName: z.string(),
+  signingCertificateSHA1: z.string().regex(/^[A-F0-9]{40}$/),
+  teamId: z.string().regex(/^[A-Z0-9]{10}$/),
+  profileUUID: z.string().uuid(),
 });
-const receiptSchema = z.discriminatedUnion("internalOnly", [
-  uploadIdentity.extend({ internalOnly: z.literal(false), draftId: z.string().min(1) }),
-  uploadIdentity.extend({
-    internalOnly: z.literal(true), groupId: z.string().min(1), appName: z.string(),
-    signingCertificateSHA1: z.string().regex(/^[A-F0-9]{40}$/), teamId: z.string().regex(/^[A-Z0-9]{10}$/),
-    profileUUID: z.string().uuid(),
-  }),
-]);
 type UploadReceipt = z.infer<typeof receiptSchema>;
 
 let originalSearchList: string[] | undefined;
@@ -154,24 +162,15 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
   }), { "filter[bundleId]": bundleId });
   if (apps.length !== 1 || !apps[0]) throw new Error(`Expected one existing App Store Connect app for ${bundleId}.`);
   const app = apps[0];
-  let draftId: string | undefined;
-  if (appStore) {
-    const notes = process.env["IOS_RELEASE_NOTES_JSON"];
-    if (notes === undefined) throw new Error("Missing IOS_RELEASE_NOTES_JSON from the selected GitHub release.");
-    draftId = await ensureAppStoreVersion(client, app.id, version!, z.string().parse(JSON.parse(notes)));
+  const groups = (await list(`/v1/apps/${app.id}/betaGroups`, groupSchema))
+    .filter((candidate) => candidate.attributes.name === groupName);
+  if (groups.length !== 1 || !groups[0] || !groups[0].attributes.isInternalGroup
+    || !groups[0].attributes.hasAccessToAllBuilds) {
+    throw new Error(`Expected the existing internal-only ${groupName} group with automatic distribution enabled.`);
   }
-  let group: z.infer<typeof groupSchema> | undefined;
-  if (!appStore) {
-    const groups = (await list(`/v1/apps/${app.id}/betaGroups`, groupSchema))
-      .filter((group) => group.attributes.name === groupName);
-    if (groups.length !== 1 || !groups[0] || !groups[0].attributes.isInternalGroup
-      || !groups[0].attributes.hasAccessToAllBuilds) {
-      throw new Error(`Expected the existing internal-only ${groupName} group with automatic distribution enabled.`);
-    }
-    group = groups[0];
-    const testers = await list(`/v1/betaGroups/${group.id}/betaTesters`, resourceId);
-    if (!testers.length) throw new Error("The internal group has no testers.");
-  }
+  const group = groups[0];
+  const testers = await list(`/v1/betaGroups/${group.id}/betaTesters`, resourceId);
+  if (!testers.length) throw new Error("The internal group has no testers.");
   const filters = { "filter[app]": app.id, "filter[preReleaseVersion.version]": version!,
     "filter[preReleaseVersion.platform]": "IOS" };
   const previous = await list("/v1/builds", buildSchema, filters);
@@ -184,14 +183,22 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
   }
   const buildNumber = String(greatest + 1);
   if (greatest >= 9999) throw new Error("This marketing version has exhausted Apple's four-digit major build component.");
-  console.error(`Preparing iOS ${version} (${buildNumber}) from ${sourceRevision} for ${appStore ? "App Store review and automatic release" : "internal TestFlight"}.`);
+  console.error(
+    `Preparing iOS ${version} (${buildNumber}) from ${sourceRevision} for ${internalOnly ? "internal-only TestFlight" : "TestFlight (App Store-eligible)"}.`,
+  );
 
   const receipt = receiptSchema.parse({
-    appId: app.id, bundleId, releaseTag: tag, sourceRevision, buildNumber,
-    ...(appStore ? { internalOnly: false, draftId } : {
-      internalOnly: true, groupId: group?.id, appName: app.attributes.name,
-      signingCertificateSHA1: identity, teamId: team, profileUUID: profile.UUID,
-    }),
+    appId: app.id,
+    bundleId,
+    releaseTag: tag,
+    sourceRevision,
+    buildNumber,
+    internalOnly,
+    groupId: group.id,
+    appName: app.attributes.name,
+    signingCertificateSHA1: identity,
+    teamId: team,
+    profileUUID: profile.UUID,
   });
 
   const infoSchema = z.object({
@@ -201,7 +208,7 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
     CFBundleExecutable: z.string().regex(/^[A-Za-z0-9._-]+$/),
     CFBundleSupportedPlatforms: z.tuple([z.literal("iPhoneOS")]),
     ITSAppUsesNonExemptEncryption: z.literal(false),
-    ...(isLinux && { TFInternalTestingOnly: appStore ? z.never().optional() : z.literal(true) }),
+    ...(isLinux && { TFInternalTestingOnly: internalOnly ? z.literal(true) : z.never().optional() }),
   });
   async function verifyAppMetadata(appPath: string) {
     const path = join(appPath, "Info.plist");
@@ -240,7 +247,7 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
       IOS_MARKETING_VERSION: version!,
       IOS_BUILD_NUMBER: buildNumber,
       IOS_NON_EXEMPT_ENCRYPTION: "false",
-      IOS_INTERNAL_TESTING_ONLY: appStore ? "" : "true",
+      IOS_INTERNAL_TESTING_ONLY: internalOnly ? "true" : "",
     });
     const builtApp = resolve("dist/apple/ios-linux/xtool", `${product}.app`);
     const payloadRoot = join(work, "ipa-stage");
@@ -302,7 +309,9 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
     await run(["unzip", "-q", ipa, "-d", extracted]);
     await verifyLinuxIosApp(join(extracted, "Payload", `${product}.app`));
 
-    console.error(`Uploading verified iOS ${version} (${buildNumber}) via App Store Connect API; ${appStore ? "App Review submission and automatic release will follow processing" : "no external distribution or App Store submission"}.`);
+    console.error(
+      `Uploading verified iOS ${version} (${buildNumber}) via App Store Connect API; ${internalOnly ? "internal-only TestFlight" : "internal TestFlight (eligible for App Store promotion)"}.`,
+    );
     const ipaBytes = new Uint8Array(await Bun.file(ipa).arrayBuffer());
     const uploadResult = await uploadIosIpaToAppStoreConnect({
       client,
@@ -366,7 +375,7 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
   await writeFile(options, JSON.stringify({
     method: "app-store-connect", destination: "export", teamID: team, signingStyle: "manual",
     signingCertificate: identity, provisioningProfiles: { [bundleId]: profile.UUID },
-    manageAppVersionAndBuildNumber: false, ...(!appStore && { testFlightInternalTestingOnly: true }),
+    manageAppVersionAndBuildNumber: false, ...(internalOnly && { testFlightInternalTestingOnly: true }),
   }), { mode: 0o600 });
   await run(["plutil", "-convert", "xml1", options]);
   await chmod(options, 0o600);
@@ -382,15 +391,49 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
   const keys = join(work, "private_keys");
   await mkdir(keys, { mode: 0o700 });
   await writeFile(join(keys, `AuthKey_${keyId}.p8`), `${privateKey}\n`, { mode: 0o600 });
-  console.error(`Uploading verified iOS ${version} (${buildNumber}); ${appStore ? "App Review submission and automatic release will follow processing" : "no external distribution or App Store submission"}.`);
+  console.error(
+    `Uploading verified iOS ${version} (${buildNumber}); ${internalOnly ? "internal-only TestFlight" : "internal TestFlight (eligible for App Store promotion)"}.`,
+  );
   await run(["xcrun", "altool", "--upload-package", ipa, "--api-key", keyId, "--api-issuer", issuer],
     false, { ...process.env, API_PRIVATE_KEYS_DIR: keys });
   return receipt;
 }
 
+function readOptionalReleaseNotes(): string {
+  const raw = process.env["IOS_RELEASE_NOTES_JSON"];
+  if (!raw?.trim()) return "";
+  return z.string().parse(JSON.parse(raw));
+}
+
+async function createOptionalDraftClient() {
+  const draftKeyId = process.env["IOS_APP_STORE_DRAFT_KEY_ID"]?.trim();
+  const draftIssuer = process.env["IOS_APP_STORE_DRAFT_ISSUER_ID"]?.trim();
+  const draftPrivateKey = process.env["IOS_APP_STORE_DRAFT_KEY_P8"]?.trim();
+  for (const value of [draftKeyId, draftIssuer, draftPrivateKey]) {
+    if (value) redact(value);
+  }
+  if (!draftKeyId && !draftIssuer && !draftPrivateKey) {
+    return { client: null, reason: "App Store Connect App Manager credentials are not configured." };
+  }
+  if (!draftKeyId || !draftIssuer || !draftPrivateKey) {
+    return { client: null, reason: "Incomplete App Store Connect App Manager credentials for draft pre-staging." };
+  }
+  try {
+    return {
+      client: await createAppStoreConnectClient(draftKeyId, draftIssuer, draftPrivateKey, { redact, safe }),
+      reason: null,
+    };
+  } catch (error) {
+    return {
+      client: null,
+      reason: `Invalid App Store Connect App Manager credentials for draft pre-staging: ${safe(error instanceof Error ? error.message : String(error))}`,
+    };
+  }
+}
+
 async function finishPublication(receipt: UploadReceipt) {
   const { appId, bundleId, sourceRevision, buildNumber } = receipt;
-  if ((expectedSource && sourceRevision !== expectedSource) || receipt.internalOnly === appStore) {
+  if ((expectedSource && sourceRevision !== expectedSource) || receipt.internalOnly !== internalOnly) {
     throw new Error("The iOS upload receipt does not match the selected source and distribution.");
   }
   const filters = { "filter[app]": appId, "filter[preReleaseVersion.version]": version!,
@@ -407,7 +450,7 @@ async function finishPublication(receipt: UploadReceipt) {
       throw new Error(`Apple rejected build ${build.id}: ${build.attributes.processingState}.`);
     }
     if (build?.attributes.processingState === "VALID") {
-      const audience = appStore ? "APP_STORE_ELIGIBLE" : "INTERNAL_ONLY";
+      const audience = internalOnly ? "INTERNAL_ONLY" : "APP_STORE_ELIGIBLE";
       if (build.attributes.buildAudienceType !== audience
         || build.attributes.usesNonExemptEncryption !== false || build.attributes.expired) {
         throw new Error(`Apple did not confirm an unexpired ${audience} build with the declared OS-only encryption.`);
@@ -415,13 +458,6 @@ async function finishPublication(receipt: UploadReceipt) {
       z.object({ data: resourceId.extend({
         attributes: z.object({ version: z.literal(version!), platform: z.literal("IOS") }),
       }) }).parse(await api(`/v1/builds/${build.id}/preReleaseVersion`));
-      if (!receipt.internalOnly) {
-        const review = await submitAppStoreVersion(client, appId, version!, receipt.draftId, build.id);
-        return { appId, bundleId, releaseTag: tag, version, frontendVersion, buildNumber,
-          buildId: build.id, sourceRevision, configuration: "Release", architecture: "arm64",
-          internalOnly: receipt.internalOnly, buildAudienceType: build.attributes.buildAudienceType,
-          processingState: "VALID", ...review };
-      }
       const detail = z.object({ data: resourceId.extend({
         attributes: z.object({ internalBuildState: z.string() }),
       }) }).parse(await api(`/v1/builds/${build.id}/buildBetaDetail`));
@@ -433,13 +469,64 @@ async function finishPublication(receipt: UploadReceipt) {
         }
         const currentTesters = await list(`/v1/betaGroups/${receipt.groupId}/betaTesters`, resourceId);
         if (!currentTesters.length) throw new Error("The internal group has no testers.");
-        return { appId, appName: receipt.appName, bundleId, releaseTag: tag, version, frontendVersion,
-          buildNumber, buildId: build.id, sourceRevision, configuration: "Release", architecture: "arm64",
-          signingCertificateSHA1: receipt.signingCertificateSHA1, teamId: receipt.teamId, profileUUID: receipt.profileUUID,
-          internalOnly: receipt.internalOnly, buildAudienceType: build.attributes.buildAudienceType,
-          internalGroupId: receipt.groupId, internalGroupName: groupName,
-          internalTesterCount: currentTesters.length, processingState: "VALID",
-          internalBuildState: detail.data.attributes.internalBuildState };
+
+        let testFlightNotesSynced = false;
+        let appStoreDraft: AppStoreDraftStageResult = {
+          status: "skipped",
+          reason: "Prerelease builds are internal-only.",
+        };
+        if (!internalOnly) {
+          const releaseNotes = readOptionalReleaseNotes();
+          const { client: draftClient, reason: missingDraftClientReason } = await createOptionalDraftClient();
+          if (releaseNotes) {
+            try {
+              const notesResult = await syncTestFlightReleaseNotes(draftClient ?? client, appId, build.id, releaseNotes);
+              testFlightNotesSynced = notesResult.synced;
+              if (!notesResult.synced) {
+                console.error(`Skipped TestFlight What to Test sync: ${notesResult.reason}`);
+              }
+            } catch (error) {
+              console.error(`Warning: failed to sync TestFlight release notes: ${safe(String(error))}`);
+            }
+          }
+          if (draftClient) {
+            appStoreDraft = await stageAppStoreVersion(draftClient, appId, version!, releaseNotes, build.id);
+            if (appStoreDraft.status === "ready") {
+              console.error(`Pre-staged App Store Connect draft ${appStoreDraft.appStoreVersionId} for iOS ${version} (${buildNumber}) with automatic release after approval.`);
+            } else {
+              console.error(`App Store Connect draft pre-staging ${appStoreDraft.status}: ${safe(appStoreDraft.reason)}`);
+            }
+          } else {
+            appStoreDraft = { status: "skipped", reason: missingDraftClientReason! };
+            console.error(`Skipped App Store Connect draft pre-staging: ${missingDraftClientReason}`);
+          }
+        }
+
+        return {
+          appId,
+          appName: receipt.appName,
+          bundleId,
+          releaseTag: tag,
+          version,
+          frontendVersion,
+          buildNumber,
+          buildId: build.id,
+          sourceRevision,
+          configuration: "Release",
+          architecture: "arm64",
+          signingCertificateSHA1: receipt.signingCertificateSHA1,
+          teamId: receipt.teamId,
+          profileUUID: receipt.profileUUID,
+          internalOnly: receipt.internalOnly,
+          buildAudienceType: build.attributes.buildAudienceType,
+          internalGroupId: receipt.groupId,
+          internalGroupName: groupName,
+          internalTesterCount: currentTesters.length,
+          processingState: "VALID",
+          internalBuildState: detail.data.attributes.internalBuildState,
+          testFlightNotesSynced,
+          appStoreDraft,
+        };
       }
       if (["EXPIRED", "INVALID", "MISSING_EXPORT_COMPLIANCE"].includes(detail.data.attributes.internalBuildState)) {
         throw new Error(`Internal TestFlight is unavailable: ${detail.data.attributes.internalBuildState}.`);
@@ -447,9 +534,34 @@ async function finishPublication(receipt: UploadReceipt) {
     }
     await Bun.sleep(15_000);
   }
-  throw new Error(appStore
-    ? `Apple did not finish processing iOS ${version} (${buildNumber}) for App Store review within the deadline. Inspect the build before rerunning.`
-    : `Apple did not make iOS ${version} (${buildNumber}) available to ${groupName} within the processing deadline.`);
+  throw new Error(`Apple did not make iOS ${version} (${buildNumber}) available to ${groupName} within the processing deadline.`);
+}
+
+async function promote() {
+  const rawNotes = process.env["IOS_RELEASE_NOTES_JSON"];
+  if (rawNotes === undefined) {
+    throw new Error("Missing IOS_RELEASE_NOTES_JSON from the selected GitHub release.");
+  }
+  const releaseNotes = z.string().parse(JSON.parse(rawNotes));
+  const setting = await readXcodeBuildSettings("Release", "iphoneos");
+  const bundleId = setting("PRODUCT_BUNDLE_IDENTIFIER");
+  if (!/^[A-Za-z0-9.-]+$/.test(bundleId)) {
+    throw new Error("Invalid iOS bundle identifier.");
+  }
+  const apps = await list("/v1/apps", resourceId.extend({
+    attributes: z.object({ name: z.string(), bundleId: z.string() }),
+  }), { "filter[bundleId]": bundleId });
+  if (apps.length !== 1 || !apps[0]) {
+    throw new Error(`Expected one existing App Store Connect app for ${bundleId}.`);
+  }
+  return promoteTestFlightBuild(client, {
+    appId: apps[0].id,
+    bundleId,
+    releaseTag: tag!,
+    version: version!,
+    sourceRevision: expectedSource!,
+    releaseNotes,
+  });
 }
 
 async function upload(): Promise<UploadReceipt> {
@@ -493,5 +605,9 @@ function readUploadReceipt(): UploadReceipt {
   return receiptSchema.parse(JSON.parse(receipt));
 }
 
-const receipt = completeOnly ? readUploadReceipt() : await upload();
-console.log(JSON.stringify(uploadOnly ? receipt : await finishPublication(receipt)));
+if (promoteOnly) {
+  console.log(JSON.stringify(await promote()));
+} else {
+  const receipt = completeOnly ? readUploadReceipt() : await upload();
+  console.log(JSON.stringify(uploadOnly ? receipt : await finishPublication(receipt)));
+}
