@@ -3,7 +3,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
+import { createLogger, useRealtime, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
 import type { Chat, LiveVoiceCallState, LiveVoiceMode } from "@/shared";
 import type { ControlClientContext } from "@/shared/control-interactions";
 import { apiRequest } from "../lib/api-client";
@@ -26,8 +26,9 @@ import {
 } from "../lib/live-voice-cues";
 import { acquireVoiceAudio } from "../lib/voice-audio-ownership";
 import { getClankyClientId } from "../lib/clanky-client-id";
-import { useRealtime } from "@pablozaiden/webapp/web";
 import type { LiveVoiceActivityEvent, LiveVoiceSnapshotRequestEvent } from "@/shared/live-voice";
+
+const log = createLogger("live-voice");
 
 export interface LastSessionAppAudio {
   label: string;
@@ -53,7 +54,7 @@ interface LiveVoiceUiState {
   mode: LiveVoiceMode;
   chatId: string | null;
   chatName: string | null;
-  status: "idle" | "connecting" | "active" | "closing";
+  status: "idle" | "connecting" | "active";
   restarting: boolean;
   muted: boolean;
   speaking: boolean;
@@ -123,6 +124,28 @@ function normalizeMediaLabel(label: string | null | undefined): string | null {
 function mediaStateKey(media: DesiredMediaState): string {
   return JSON.stringify([media.videoSource, media.videoLabel, media.appAudioActive, media.appAudioLabel]);
 }
+function closeServerCall(callId: string, onError: (message: string) => void): Promise<void> {
+  return apiRequest<LiveVoiceCallState>(
+    `/api/voice/live/${encodeURIComponent(callId)}/close`,
+    {
+      method: "POST",
+      keepalive: true,
+      signal: AbortSignal.timeout(15_000),
+      body: JSON.stringify({ clientId: getClankyClientId() }),
+      headers: { "Content-Type": "application/json" },
+      action: "End Live voice",
+    },
+  ).then((result) => {
+    if (result.error) {
+      log.warn("Background Live voice close completed with error", { callId, error: result.error });
+      onError(result.error);
+    }
+  }).catch((error) => {
+    const message = String(error);
+    log.warn("Background Live voice close failed", { callId, error: message });
+    onError(message);
+  });
+}
 interface BrowserCall {
   browser: LiveVoiceBrowser;
   controller: AbortController;
@@ -179,7 +202,12 @@ export function useLiveVoice(options: {
   const [callId, setCallId] = useState<string | null>(null);
   const active = useRef<BrowserCall | null>(null);
   const mounted = useRef(true);
-  const endRef = useRef<(endOptions?: { playCue?: boolean }) => Promise<void>>(async () => {});
+  const endRef = useRef<(endOptions?: {
+    playCue?: boolean;
+    skipServerClose?: boolean;
+    suppressBackgroundErrors?: boolean;
+    targetCall?: BrowserCall;
+  }) => Promise<void>>(async () => {});
   const onConversationReplacedRef = useRef(options.onConversationReplaced);
   onConversationReplacedRef.current = options.onConversationReplaced;
   const context = useRef<ControlClientContext>({ revision: 0, route: { view: "home" } });
@@ -193,50 +221,68 @@ export function useLiveVoice(options: {
     return context.current;
   }, []);
 
-  const endSession = useCallback(async (endOptions?: { playCue?: boolean; skipServerClose?: boolean }): Promise<void> => {
+  const endSession = useCallback(async (endOptions?: {
+    playCue?: boolean;
+    skipServerClose?: boolean;
+    suppressBackgroundErrors?: boolean;
+    targetCall?: BrowserCall;
+  }): Promise<void> => {
+    const call = endOptions?.targetCall ?? active.current;
+    if (!call) {
+      if (endOptions?.playCue === false) cancelLiveVoiceCues();
+      return;
+    }
+    if (endOptions?.targetCall && active.current !== endOptions.targetCall) return;
+    if (call.ending) return;
     if (endOptions?.playCue === false) {
       cancelLiveVoiceCues();
-    }
-    const call = active.current;
-    if (!call) return;
-    if (call.ending) return await call.ending;
-    if (endOptions?.playCue !== false) {
+    } else {
       playLiveVoiceCue("close");
     }
+
+    active.current = null;
     call.controller.abort();
     clearTimeout(call.timer);
     clearTimeout(call.mediaSyncRetryTimer);
     call.mediaSyncRetryTimer = undefined;
-    if (mounted.current) setState((current) => ({ ...current, status: "closing", speaking: false, paused: false, intention: null }));
+
+    const shownErrors = new Set<string>(call.failed ? [call.failed] : []);
+    const reportBackgroundError = (message: string): void => {
+      if (endOptions?.suppressBackgroundErrors || !mounted.current || shownErrors.has(message)) return;
+      shownErrors.add(message);
+      toast.error(message);
+    };
+
+    const starting = call.starting;
+    const initialCallId = !endOptions?.skipServerClose ? call.browser.callId : undefined;
+    const initialServerClose = initialCallId ? closeServerCall(initialCallId, reportBackgroundError) : null;
+    const mediaCleanup = call.browser.dispose();
+
+    call.releaseAudio();
+    if (mounted.current) {
+      setState(createInitialState());
+      setCallId(null);
+      if (call.failed) toast.error(call.failed);
+    }
+
     call.ending = (async () => {
-      let failure = call.failed;
-      try {
-        await call.browser.releaseMicrophone();
-        try { await call.starting; }
-        catch (error) {
-          if (!(error instanceof Error && error.name === "AbortError")) failure ??= String(error);
+      try { await starting; }
+      catch (error) {
+        if (!(error instanceof Error && error.name === "AbortError")) {
+          const message = String(error);
+          log.warn("Live voice startup rejected during close", { error: message });
+          reportBackgroundError(message);
         }
-        if (call.browser.callId && !endOptions?.skipServerClose) {
-          const result = await apiRequest<LiveVoiceCallState>(
-            `/api/voice/live/${encodeURIComponent(call.browser.callId)}/close`,
-            { method: "POST", keepalive: true, signal: AbortSignal.timeout(15_000),
-              body: JSON.stringify({ clientId: getClankyClientId() }),
-              headers: { "Content-Type": "application/json" }, action: "End Live voice" },
-          );
-          failure ??= result.error ?? undefined;
-        }
-      } catch (error) { failure ??= String(error); }
-      finally {
-        try { await call.browser.dispose(); } catch (error) { failure ??= String(error); }
-        call.releaseAudio();
-        if (active.current === call) {
-          active.current = null;
-          if (mounted.current) { setState(createInitialState()); setCallId(null); }
-        }
-        if (failure && mounted.current) toast.error(failure);
       }
+      const lateCallId = !endOptions?.skipServerClose && call.browser.callId && call.browser.callId !== initialCallId
+        ? call.browser.callId
+        : undefined;
+      await Promise.allSettled([
+        initialServerClose,
+        lateCallId ? closeServerCall(lateCallId, reportBackgroundError) : null,
+        mediaCleanup,
+      ]);
     })();
-    return await call.ending;
   }, [toast]);
   const end = useCallback((): Promise<void> => endSession({ playCue: true }), [endSession]);
   endRef.current = endSession;
@@ -325,7 +371,7 @@ export function useLiveVoice(options: {
       let prevAppAudioActive = false;
       let latestPaused = false;
       const browser = new LiveVoiceBrowser({
-        speaking: (speaking) => { if (mounted.current) setState((current) => ({ ...current, speaking })); },
+        speaking: (speaking) => { if (active.current === call && mounted.current) setState((current) => ({ ...current, speaking })); },
         inputLevel: (levels) => {
           if (active.current !== call || !mounted.current) return;
           setState((current) => (current.inputLevel === levels.combined ? current : { ...current, inputLevel: levels.combined }));
@@ -336,7 +382,7 @@ export function useLiveVoice(options: {
           latestPaused = paused;
           if (mounted.current) setState((current) => ({ ...current, paused }));
         },
-        playbackBlocked: (playbackBlocked) => { if (mounted.current) setState((current) => ({ ...current, playbackBlocked })); },
+        playbackBlocked: (playbackBlocked) => { if (active.current === call && mounted.current) setState((current) => ({ ...current, playbackBlocked })); },
         camera: (camera) => {
           if (active.current !== call) return;
           const endedMidCall = prevCameraActive
@@ -414,19 +460,21 @@ export function useLiveVoice(options: {
           if (active.current === call && !call.ending && mounted.current) toast.error(message);
         },
         failure: (message) => {
-          if (active.current === call && call.promoting) {
+          if (active.current !== call) return;
+          if (call.promoting) {
             call.providerClosedDuringPromotion = true;
             return;
           }
-          if (active.current) active.current.failed = message;
-          void endRef.current();
+          call.failed = message;
+          void endRef.current({ targetCall: call });
         },
         closed: () => {
-          if (active.current === call && call.promoting) {
+          if (active.current !== call) return;
+          if (call.promoting) {
             call.providerClosedDuringPromotion = true;
             return;
           }
-          void endRef.current();
+          void endRef.current({ targetCall: call });
         },
       });
       call = {
@@ -445,7 +493,7 @@ export function useLiveVoice(options: {
       catch (error) {
         if (!call.controller.signal.aborted) call.failed = String(error);
         call.starting = undefined;
-        await endRef.current();
+        await endRef.current({ targetCall: call });
         return;
       }
       call.starting = undefined;
@@ -496,7 +544,7 @@ export function useLiveVoice(options: {
             }));
             if (["closed", "failed"].includes(result.status)) {
               call.failed = result.error ?? undefined;
-              await endRef.current();
+              await endRef.current({ targetCall: call });
               return;
             }
             if (call.acknowledgedMediaKey !== mediaStateKey(call.desiredMedia)) {
@@ -504,8 +552,8 @@ export function useLiveVoice(options: {
             }
           } while (heartbeatDirty);
         } catch (error) {
-          if (!call.controller.signal.aborted && !call.starting && browser.callId === heartbeatCallId) {
-            call.failed = String(error); await endRef.current();
+          if (active.current === call && !call.controller.signal.aborted && !call.starting && browser.callId === heartbeatCallId) {
+            call.failed = String(error); await endRef.current({ targetCall: call });
           }
         } finally {
           heartbeatInFlight = false;
@@ -533,7 +581,7 @@ export function useLiveVoice(options: {
     catch (error) {
       if (!call.controller.signal.aborted) call.failed = String(error);
       call.starting = undefined;
-      await endRef.current();
+      await endRef.current({ targetCall: call });
       return;
     }
     call.starting = undefined;
@@ -579,7 +627,7 @@ export function useLiveVoice(options: {
       );
       call.promoting = false;
       call.promoteController = undefined;
-      await endSession({ playCue: false, skipServerClose: true });
+      await endSession({ playCue: false, skipServerClose: true, targetCall: call });
       return promoted;
     } catch (error) {
       const providerClosed = Boolean(call.providerClosedDuringPromotion);
@@ -590,7 +638,7 @@ export function useLiveVoice(options: {
         toast.error(String(error));
       }
       if (providerClosed) {
-        await endSession({ playCue: false });
+        await endSession({ playCue: false, targetCall: call });
       } else if (!call.ending && !call.starting && active.current === call) {
         call.timer = setTimeout(() => void call.heartbeat?.(), 10_000);
       }
@@ -603,14 +651,14 @@ export function useLiveVoice(options: {
     mounted.current = true;
     const pagehide = (): void => {
       active.current?.promoteController?.abort();
-      void endRef.current({ playCue: false });
+      void endRef.current({ playCue: false, suppressBackgroundErrors: true });
     };
     window.addEventListener("pagehide", pagehide);
     return () => {
       mounted.current = false;
       window.removeEventListener("pagehide", pagehide);
       active.current?.promoteController?.abort();
-      void endRef.current({ playCue: false });
+      void endRef.current({ playCue: false, suppressBackgroundErrors: true });
     };
   }, []);
   useRealtime<LiveVoiceActivityEvent | LiveVoiceSnapshotRequestEvent>({

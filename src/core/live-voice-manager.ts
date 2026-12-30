@@ -511,43 +511,48 @@ export class LiveVoiceManager {
     const remember = call.started;
     call.state.status = "closing";
     call.stopActions();
-    let drainTimer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        Promise.allSettled(call.activeOperations),
-        new Promise<never>((_resolve, reject) => {
-          drainTimer = setTimeout(() => reject(new Error("Live actions did not drain.")), 10_000);
-        }),
-      ]);
-    } catch {
-      call.state.error ??= "An action is still settling. Inspect its target before repeating it.";
-    } finally {
-      clearTimeout(drainTimer);
-    }
-    try {
-      await call.connection.waitForConnect(10_000);
-      const providerSessionId = this.providerSessions.get(call.scope.id);
-      if (
-        !call.connection.connected
-        && !call.connection.isFinalized
-        && !call.connection.wasOpened
-        && providerSessionId
-      ) {
-        call.connection.dispose();
-        // One bounded cleanup attachment can close a provider session whose
-        // initial sideband failed, including when Stop or shutdown raced it.
-        try {
-          await call.connection.connect(call.scope.credentials, providerSessionId, AbortSignal.timeout(10_000));
-        } catch {
-          log.error("Created Live session could not be attached for cleanup", { callId: call.scope.id });
-        }
+    const drainOperations = (async (): Promise<void> => {
+      let drainTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled(call.activeOperations),
+          new Promise<never>((_resolve, reject) => {
+            drainTimer = setTimeout(() => reject(new Error("Live actions did not drain.")), 10_000);
+          }),
+        ]);
+      } catch {
+        call.state.error ??= "An action is still settling. Inspect its target before repeating it.";
+      } finally {
+        clearTimeout(drainTimer);
       }
-      const finalized = await call.connection.close();
-      if (!finalized) call.state.error ??= "The connection ended without confirmed Live finalization.";
-    } catch {
-      call.state.error ??= "The Live connection could not be closed cleanly.";
-      call.connection.dispose();
-    }
+    })();
+    const closeConnection = (async (): Promise<void> => {
+      try {
+        await call.connection.waitForConnect(10_000);
+        const providerSessionId = this.providerSessions.get(call.scope.id);
+        if (
+          !call.connection.connected
+          && !call.connection.isFinalized
+          && !call.connection.wasOpened
+          && providerSessionId
+        ) {
+          call.connection.dispose();
+          // One bounded cleanup attachment can close a provider session whose
+          // initial sideband failed, including when Stop or shutdown raced it.
+          try {
+            await call.connection.connect(call.scope.credentials, providerSessionId, AbortSignal.timeout(10_000));
+          } catch {
+            log.error("Created Live session could not be attached for cleanup", { callId: call.scope.id });
+          }
+        }
+        const finalized = await call.connection.close();
+        if (!finalized) call.state.error ??= "The connection ended without confirmed Live finalization.";
+      } catch {
+        call.state.error ??= "The Live connection could not be closed cleanly.";
+        call.connection.dispose();
+      }
+    })();
+    await Promise.all([drainOperations, closeConnection]);
     {
       call.state.status = call.state.error ? "failed" : "closed";
       call.state.processing = false;
