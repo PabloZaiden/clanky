@@ -3,6 +3,7 @@
  */
 import type { ConversationMessage, Page, ResourceReadOptions } from "@/contracts/schemas/resource-read";
 import type { PersistedMessage } from "@/shared";
+import { MESSAGE_ATTACHMENT_MAX_PROMPT_BYTES } from "@/shared/message-attachments";
 import { requireExecutionOwnerUserId } from "../context/user-context";
 import { DomainError } from "../domain/domain-error";
 import { getSqlConnection } from "../persistence/database";
@@ -73,7 +74,11 @@ async function readConversationPageInTransaction(input: ConversationPageInput, t
   const start = input.options.range === "latest" ? Math.max(0, ids.length - limit) : 0;
   const items: ConversationMessage[] = [];
   let position = input.options.cursor ? cursor.position : start, offset = cursor.offset;
-  const maxBytes = input.options.maxBytes;
+  // Cap pages at the internal JSON transport reader limit (~82 MiB) so oversized conversations
+  // return a resumable cursor instead of failing inside withResourceRepresentation.
+  const maxBytes = input.options.maxBytes !== undefined
+    ? Math.min(input.options.maxBytes, MESSAGE_ATTACHMENT_MAX_PROMPT_BYTES)
+    : MESSAGE_ATTACHMENT_MAX_PROMPT_BYTES;
   const context = input.options.range === "latest"
     ? { range: "latest", omittedEarlierMessages: start } : undefined;
   const page = async (more: boolean): Promise<Page<ConversationMessage>> => ({
@@ -91,14 +96,15 @@ async function readConversationPageInTransaction(input: ConversationPageInput, t
     }
     const part = conversationPart(message, offset, delivery.get(message.id));
     const text = part.content;
-    const messageRevision = readRevision([membership, message]);
+    let cachedMessageRevision: string | undefined;
+    const messageRevision = (): string => (cachedMessageRevision ??= readRevision([membership, message]));
     items.push(part);
     const next = (): string => encodeReadCursor({ ...cursor,
       position: part.complete ? position + 1 : position,
       offset: part.complete ? 0 : offset + part.content.length,
-      revision: part.complete ? membership : messageRevision,
+      revision: part.complete ? membership : messageRevision(),
     });
-    if (maxBytes !== undefined && readBytes({ items, nextCursor: next(), ...(context ? { context } : {}) }) > maxBytes) {
+    if (readBytes({ items, nextCursor: next(), ...(context ? { context } : {}) }) > maxBytes) {
       const fitted = fitReadText(text, (chunk) => {
         part.content = chunk;
         part.complete = chunk.length === text.length;

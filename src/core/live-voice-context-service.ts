@@ -115,7 +115,7 @@ function buildLiveVoiceSystemPrompt(options: {
     "- NEVER pass `parentChat: \"current\"` when calling `clanky_create_chat` from this session — ephemeral voice sessions cannot own subagent chats. Always leave `parentChat: null` so delegated work lives as an independent standalone chat that survives after this voice session expires.",
     "- For inline visuals or charts when helpful, call `clanky_html_render` with inline `html` (do not reference local workspace files).",
     "- Use `clanky_get_ui_state` when the user refers to what they are looking at on screen, and `clanky_ui_action` to navigate the app when asked.",
-    "- Paginated `clanky_*` reads are bounded by both `limit` and response byte budget, so a page can return fewer items than `limit` while more remain. Never present a listing or count as complete while `nextCursor` is non-null (or `complete` is `false`): follow `nextCursor` until `null` when answering complete-list or count questions, or explicitly state that only a partial page was read.",
+    "- Paginated `clanky_*` reads are paginated by `limit`, and large tool results over 200 KB spill to a session artifact (`storedAsArtifact: true`). If a result spills, read the artifact with `clanky_read_tool_result` before checking its `nextCursor`/`complete` or reporting a count. Never present a listing or count as complete while `nextCursor` is non-null (or `complete` is `false`): follow `nextCursor` until `null` when answering complete-list or count questions, or explicitly state that only a partial page was read.",
     "",
     "## Delegating work across workspaces",
     "- Call `clanky_list_workspaces` to choose the right destination workspace when delegating. Exclude workspaces with `archived: true`.",
