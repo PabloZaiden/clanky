@@ -65,6 +65,9 @@ interface PersistedWorkspaceIcon {
 }
 
 interface InFlightLoad {
+  scope: string;
+  updatedAt: string;
+  mimeType: WorkspaceIconMimeType;
   controller: AbortController;
   promise: Promise<void>;
 }
@@ -77,12 +80,91 @@ let recoveryListenersAttached = false;
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 
 const memoryEntries = new Map<string, MemoryEntry>();
+const latestDesiredVersion = new Map<string, WorkspaceIconMetadata>();
 const inFlight = new Map<string, InFlightLoad>();
 const failures = new Map<string, FailureEntry>();
 const imageErrorRetried = new Set<string>();
 const subscribers = new Map<string, Set<() => void>>();
 const pendingRevocations = new Map<string, ReturnType<typeof setTimeout>>();
 const sessionErrorSnapshots = new WeakMap<Error, Extract<WorkspaceIconSnapshot, { status: "error" }>>();
+
+function isSameIconVersion(
+  left: WorkspaceIconMetadata | undefined,
+  right: WorkspaceIconMetadata | undefined,
+): boolean {
+  return Boolean(
+    left
+    && right
+    && left.updatedAt === right.updatedAt
+    && left.mimeType === right.mimeType,
+  );
+}
+
+function isIconVersionOlder(
+  candidate: WorkspaceIconMetadata,
+  current: WorkspaceIconMetadata,
+): boolean {
+  const candidateMs = Date.parse(candidate.updatedAt);
+  const currentMs = Date.parse(current.updatedAt);
+  if (Number.isFinite(candidateMs) && Number.isFinite(currentMs) && candidateMs !== currentMs) {
+    return candidateMs < currentMs;
+  }
+  return candidate.updatedAt < current.updatedAt;
+}
+
+function isStaleWorkspaceLoad(
+  scope: string,
+  workspaceId: string,
+  icon: WorkspaceIconMetadata,
+  signal?: AbortSignal,
+): boolean {
+  if (signal?.aborted || activeScope !== scope) return true;
+  const desired = latestDesiredVersion.get(workspaceId);
+  if (desired && !isSameIconVersion(desired, icon)) {
+    return true;
+  }
+  return false;
+}
+
+function clearWorkspaceVersionTracking(
+  scope: string,
+  workspaceId: string,
+  keepIcon?: WorkspaceIconMetadata,
+): void {
+  const keepKey = keepIcon
+    ? versionKey(scope, workspaceId, keepIcon.updatedAt, keepIcon.mimeType)
+    : null;
+  const prefix = `${scope}\0${workspaceId}\0`;
+  for (const key of [...failures.keys()]) {
+    if (key.startsWith(prefix) && key !== keepKey) {
+      failures.delete(key);
+    }
+  }
+  for (const key of [...imageErrorRetried]) {
+    if (key.startsWith(prefix) && key !== keepKey) {
+      imageErrorRetried.delete(key);
+    }
+  }
+  if (failures.size === 0) detachRecoveryListeners();
+}
+
+function abortInFlightForWorkspace(
+  workspaceId: string,
+  keep?: { scope: string; icon: WorkspaceIconMetadata },
+): void {
+  const current = inFlight.get(workspaceId);
+  if (!current) return;
+  if (
+    keep
+    && current.scope === keep.scope
+    && current.updatedAt === keep.icon.updatedAt
+    && current.mimeType === keep.icon.mimeType
+  ) {
+    return;
+  }
+  current.controller.abort();
+  inFlight.delete(workspaceId);
+}
 
 function getSessionErrorSnapshot(error: Error): Extract<WorkspaceIconSnapshot, { status: "error" }> {
   let snapshot = sessionErrorSnapshots.get(error);
@@ -178,10 +260,10 @@ function handleRecoveryTrigger(): void {
       notifyWorkspace(failure.workspaceId);
     }
     if (scope !== null && (subscribers.get(failure.workspaceId)?.size ?? 0) > 0) {
-      ensureWorkspaceIconLoaded(scope, failure.workspaceId, {
-        updatedAt: failure.updatedAt,
-        mimeType: failure.mimeType,
-      });
+      const icon = { updatedAt: failure.updatedAt, mimeType: failure.mimeType };
+      if (!isStaleWorkspaceLoad(scope, failure.workspaceId, icon)) {
+        ensureWorkspaceIconLoaded(scope, failure.workspaceId, icon);
+      }
     }
   }
 }
@@ -215,6 +297,7 @@ function resetMemoryState(revokeImmediately = false): void {
     scheduleObjectUrlRevocation(entry.objectUrl, revokeImmediately);
   }
   memoryEntries.clear();
+  latestDesiredVersion.clear();
   memoryBytes = 0;
   failures.clear();
   imageErrorRetried.clear();
@@ -227,7 +310,7 @@ function resetMemoryState(revokeImmediately = false): void {
 
 function synchronizeRuntimeScope(scope: string, generation: number, ready: boolean, error?: Error): void {
   if (!ready || error) {
-    if (memoryEntries.size > 0 || inFlight.size > 0 || failures.size > 0) {
+    if (memoryEntries.size > 0 || latestDesiredVersion.size > 0 || inFlight.size > 0 || failures.size > 0) {
       resetMemoryState(true);
     }
     activeScope = scope;
@@ -385,9 +468,21 @@ async function readPersistedIcon(scope: string, workspaceId: string): Promise<Pe
 
 async function writePersistedIcon(record: PersistedWorkspaceIcon): Promise<void> {
   if (!shouldPersistScope(record.scope)) return;
+  if (isStaleWorkspaceLoad(record.scope, record.workspaceId, {
+    updatedAt: record.updatedAt,
+    mimeType: record.mimeType,
+  })) {
+    return;
+  }
   try {
     const db = await openIconDatabase();
     if (!db) return;
+    if (isStaleWorkspaceLoad(record.scope, record.workspaceId, {
+      updatedAt: record.updatedAt,
+      mimeType: record.mimeType,
+    })) {
+      return;
+    }
     const tx = db.transaction(STORE_NAME, "readwrite");
     tx.objectStore(STORE_NAME).put(record);
     await idbTransactionDone(tx);
@@ -522,22 +617,22 @@ async function fetchIconBytes(
 function storeLoadedIcon(
   scope: string,
   workspaceId: string,
-  updatedAt: string,
+  requestedIcon: WorkspaceIconMetadata,
   mimeType: WorkspaceIconMimeType,
   content: ArrayBuffer,
   etag: string | undefined,
   persist: boolean,
+  signal?: AbortSignal,
 ): void {
-  if (activeScope !== scope) return;
+  if (isStaleWorkspaceLoad(scope, workspaceId, requestedIcon, signal)) return;
   const now = Date.now();
   const objectUrl = URL.createObjectURL(new Blob([content], { type: mimeType }));
-  const key = versionKey(scope, workspaceId, updatedAt, mimeType);
+  const key = versionKey(scope, workspaceId, requestedIcon.updatedAt, requestedIcon.mimeType);
   failures.delete(key);
-  imageErrorRetried.delete(key);
   if (failures.size === 0) detachRecoveryListeners();
   setMemoryEntry({
     workspaceId,
-    updatedAt,
+    updatedAt: requestedIcon.updatedAt,
     mimeType,
     etag,
     objectUrl,
@@ -550,7 +645,7 @@ function storeLoadedIcon(
     void writePersistedIcon({
       scope,
       workspaceId,
-      updatedAt,
+      updatedAt: requestedIcon.updatedAt,
       mimeType,
       etag,
       content,
@@ -565,8 +660,9 @@ function recordLoadFailure(
   workspaceId: string,
   icon: WorkspaceIconMetadata,
   error: Error,
+  signal?: AbortSignal,
 ): void {
-  if (activeScope !== scope) return;
+  if (isStaleWorkspaceLoad(scope, workspaceId, icon, signal)) return;
   const key = versionKey(scope, workspaceId, icon.updatedAt, icon.mimeType);
   failures.set(key, {
     workspaceId,
@@ -586,6 +682,18 @@ function ensureWorkspaceIconLoaded(
   icon: WorkspaceIconMetadata,
   options: { skipPersisted?: boolean; alreadyRetried?: boolean } = {},
 ): void {
+  if (activeScope !== scope) return;
+
+  const desired = latestDesiredVersion.get(workspaceId);
+  if (desired && isIconVersionOlder(icon, desired)) {
+    return;
+  }
+  if (!isSameIconVersion(desired, icon)) {
+    latestDesiredVersion.set(workspaceId, icon);
+    abortInFlightForWorkspace(workspaceId, { scope, icon });
+    clearWorkspaceVersionTracking(scope, workspaceId, icon);
+  }
+
   const existing = memoryEntries.get(workspaceId);
   if (
     !options.skipPersisted
@@ -600,26 +708,35 @@ function ensureWorkspaceIconLoaded(
   }
 
   const key = versionKey(scope, workspaceId, icon.updatedAt, icon.mimeType);
-  if (inFlight.has(key) || failures.has(key)) {
+  const activeLoad = inFlight.get(workspaceId);
+  if (
+    (activeLoad
+      && activeLoad.scope === scope
+      && activeLoad.updatedAt === icon.updatedAt
+      && activeLoad.mimeType === icon.mimeType)
+    || failures.has(key)
+  ) {
     return;
   }
+  abortInFlightForWorkspace(workspaceId);
 
   const controller = new AbortController();
   const promise = (async () => {
     try {
       const persisted = options.skipPersisted ? null : await readPersistedIcon(scope, workspaceId);
-      if (controller.signal.aborted || activeScope !== scope) return;
+      if (isStaleWorkspaceLoad(scope, workspaceId, icon, controller.signal)) return;
 
       if (persisted && persisted.updatedAt === icon.updatedAt && persisted.mimeType === icon.mimeType) {
         const shouldTouch = Date.now() - persisted.lastUsedAt > TOUCH_INTERVAL_MS;
         storeLoadedIcon(
           scope,
           workspaceId,
-          icon.updatedAt,
+          icon,
           persisted.mimeType,
           persisted.content,
           persisted.etag,
           shouldTouch,
+          controller.signal,
         );
         return;
       }
@@ -630,25 +747,33 @@ function ensureWorkspaceIconLoaded(
       let lastError: Error | undefined;
       const maxAttempts = !options.alreadyRetried && isDocumentVisibleAndOnline() ? 2 : 1;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        if (controller.signal.aborted || activeScope !== scope) return;
+        if (isStaleWorkspaceLoad(scope, workspaceId, icon, controller.signal)) return;
         try {
           let result = await fetchIconBytes(workspaceId, icon, controller.signal, previousEtag);
-          if (controller.signal.aborted || activeScope !== scope) return;
+          if (isStaleWorkspaceLoad(scope, workspaceId, icon, controller.signal)) return;
 
           if (result.status === 304) {
             if (persisted) {
               storeLoadedIcon(
                 scope,
                 workspaceId,
-                icon.updatedAt,
+                icon,
                 persisted.mimeType,
                 persisted.content,
                 result.etag,
                 true,
+                controller.signal,
               );
               return;
             }
-            if (previousEntry && previousEntry.etag === previousEtag) {
+            const currentMemory = memoryEntries.get(workspaceId);
+            if (
+              previousEntry
+              && currentMemory
+              && currentMemory.objectUrl === previousEntry.objectUrl
+              && previousEntry.etag === previousEtag
+              && previousEntry.mimeType === icon.mimeType
+            ) {
               const now = Date.now();
               setMemoryEntry({
                 ...previousEntry,
@@ -661,7 +786,7 @@ function ensureWorkspaceIconLoaded(
             }
             // No local bytes available to satisfy 304; fetch unconditionally once.
             result = await fetchIconBytes(workspaceId, icon, controller.signal);
-            if (controller.signal.aborted || activeScope !== scope) return;
+            if (isStaleWorkspaceLoad(scope, workspaceId, icon, controller.signal)) return;
             if (result.status === 304) {
               throw new Error("Unable to load image (304).");
             }
@@ -670,31 +795,50 @@ function ensureWorkspaceIconLoaded(
           storeLoadedIcon(
             scope,
             workspaceId,
-            icon.updatedAt,
+            icon,
             result.mimeType,
             result.content,
             result.etag,
             true,
+            controller.signal,
           );
           return;
         } catch (error) {
-          if (controller.signal.aborted || activeScope !== scope) return;
+          if (isStaleWorkspaceLoad(scope, workspaceId, icon, controller.signal)) return;
           lastError = error instanceof Error ? error : new Error(String(error));
           if (!isDocumentVisibleAndOnline()) break;
         }
       }
 
       if (lastError) {
-        recordLoadFailure(scope, workspaceId, icon, lastError);
+        recordLoadFailure(scope, workspaceId, icon, lastError, controller.signal);
       }
     } finally {
-      if (inFlight.get(key)?.controller === controller) {
-        inFlight.delete(key);
+      if (inFlight.get(workspaceId)?.controller === controller) {
+        inFlight.delete(workspaceId);
       }
     }
   })();
 
-  inFlight.set(key, { controller, promise });
+  inFlight.set(workspaceId, {
+    scope,
+    updatedAt: icon.updatedAt,
+    mimeType: icon.mimeType,
+    controller,
+    promise,
+  });
+}
+
+function reportWorkspaceIconImageLoad(
+  scope: string,
+  workspaceId: string,
+  icon: WorkspaceIconMetadata,
+  loadedUrl: string,
+): void {
+  if (isStaleWorkspaceLoad(scope, workspaceId, icon)) return;
+  const entry = memoryEntries.get(workspaceId);
+  if (!entry || entry.objectUrl !== loadedUrl) return;
+  imageErrorRetried.delete(versionKey(scope, workspaceId, icon.updatedAt, icon.mimeType));
 }
 
 function reportWorkspaceIconImageError(
@@ -703,7 +847,7 @@ function reportWorkspaceIconImageError(
   icon: WorkspaceIconMetadata,
   failedUrl: string,
 ): void {
-  if (activeScope !== scope) return;
+  if (isStaleWorkspaceLoad(scope, workspaceId, icon)) return;
   const entry = memoryEntries.get(workspaceId);
   if (!entry || entry.objectUrl !== failedUrl) return;
 
@@ -765,7 +909,11 @@ function getWorkspaceIconSnapshot(
 export function useWorkspaceIcon(
   workspaceId: string,
   icon: WorkspaceIconMetadata | undefined,
-): { snapshot: WorkspaceIconSnapshot; onImageError: (failedUrl: string) => void } {
+): {
+  snapshot: WorkspaceIconSnapshot;
+  onImageLoad: (loadedUrl: string) => void;
+  onImageError: (failedUrl: string) => void;
+} {
   ensureRuntimeSubscribed();
   const runtime = useWebAppRuntime();
   const scope = runtime.scope;
@@ -796,6 +944,14 @@ export function useWorkspaceIcon(
     ensureWorkspaceIconLoaded(scope, workspaceId, stableIcon);
   }, [scope, generation, ready, sessionError, workspaceId, stableIcon]);
 
+  const onImageLoad = useCallback(
+    (loadedUrl: string) => {
+      if (!stableIcon) return;
+      reportWorkspaceIconImageLoad(scope, workspaceId, stableIcon, loadedUrl);
+    },
+    [scope, workspaceId, stableIcon],
+  );
+
   const onImageError = useCallback(
     (failedUrl: string) => {
       if (!stableIcon) return;
@@ -804,7 +960,7 @@ export function useWorkspaceIcon(
     [scope, workspaceId, stableIcon],
   );
 
-  return { snapshot, onImageError };
+  return { snapshot, onImageLoad, onImageError };
 }
 
 /**
@@ -825,6 +981,25 @@ export function reconcileWorkspaceIconCache(
   }
 
   if (activeScope === scope) {
+    for (const [workspaceId, icon] of activeIcons) {
+      const desired = latestDesiredVersion.get(workspaceId);
+      if (desired && !isSameIconVersion(desired, icon)) {
+        latestDesiredVersion.set(workspaceId, icon);
+        abortInFlightForWorkspace(workspaceId, { scope, icon });
+        clearWorkspaceVersionTracking(scope, workspaceId, icon);
+      }
+    }
+    for (const workspaceId of [...latestDesiredVersion.keys()]) {
+      if (!activeIcons.has(workspaceId)) {
+        latestDesiredVersion.delete(workspaceId);
+        abortInFlightForWorkspace(workspaceId);
+        clearWorkspaceVersionTracking(scope, workspaceId);
+      }
+    }
+    for (const [workspaceId] of [...inFlight.entries()]) {
+      const current = activeIcons.get(workspaceId);
+      abortInFlightForWorkspace(workspaceId, current ? { scope, icon: current } : undefined);
+    }
     for (const [workspaceId] of [...memoryEntries.entries()]) {
       if (!activeIcons.has(workspaceId)) {
         removeMemoryEntry(workspaceId);

@@ -34,7 +34,7 @@ export function WorkspaceIconMark({
   size?: string;
   className?: string;
 }) {
-  const { snapshot, onImageError } = useWorkspaceIcon(workspace.id, workspace.workspaceIcon);
+  const { snapshot, onImageLoad, onImageError } = useWorkspaceIcon(workspace.id, workspace.workspaceIcon);
   if (!workspace.workspaceIcon) {
     return <NameMark name={workspace.name} size={size} className={className} />;
   }
@@ -63,6 +63,7 @@ export function WorkspaceIconMark({
       aria-hidden="true"
       decoding="async"
       referrerPolicy="no-referrer"
+      onLoad={() => onImageLoad(snapshot.url)}
       onError={() => onImageError(snapshot.url)}
     />
   );
