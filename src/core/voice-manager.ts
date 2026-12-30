@@ -17,9 +17,9 @@ import type {
   VoiceTranslationLanguage,
 } from "@/shared";
 import {
-  piperTtsProvider,
-  type PiperSpeechService,
-} from "./piper-tts";
+  localTtsProvider,
+  type LocalSpeechService,
+} from "./local-tts";
 import { DomainError } from "../domain/domain-error";
 import {
   getDefaultVoiceValidation,
@@ -38,7 +38,7 @@ import {
   OpenAiCompatibleVoiceProvider,
   VOICE_MAX_SUMMARY_CHARS,
 } from "./voice-provider";
-import type { PiperSpeechStatus } from "./piper-assets";
+import type { LocalSpeechStatus } from "./local-tts-assets";
 import {
   validateLiveVoiceConfiguration,
   type LiveVoiceCredentials,
@@ -171,7 +171,7 @@ function publicCapabilityStatus(
 
 function buildPublicSettings(
   settings: PersistedVoiceSettings,
-  piper: PiperSpeechStatus,
+  localSpeech: LocalSpeechStatus,
 ): VoiceSettings {
   const liveApiKeyConfigured = settings.live.useVoiceProvider
     ? Boolean(settings.apiKey)
@@ -186,7 +186,7 @@ function buildPublicSettings(
     apiKeyConfigured: Boolean(settings.apiKey),
     models: settings.models,
     languageHints: settings.languageHints,
-    piper,
+    localSpeech,
     live: {
       useVoiceProvider: settings.live.useVoiceProvider,
       baseUrl: settings.live.baseUrl,
@@ -240,7 +240,7 @@ function shouldPersistInvalidValidation(
 }
 
 export class VoiceManager {
-  constructor(private readonly piper: PiperSpeechService = piperTtsProvider) {}
+  constructor(private readonly localSpeech: LocalSpeechService = localTtsProvider) {}
 
   async requireLiveConfiguration(): Promise<{
     credentials: LiveVoiceCredentials;
@@ -264,7 +264,7 @@ export class VoiceManager {
 
   async getSettings(): Promise<VoiceSettings> {
     const settings = await getPersistedVoiceSettings() ?? emptySettings();
-    return buildPublicSettings(settings, await this.piper.getStatus());
+    return buildPublicSettings(settings, await this.localSpeech.getStatus());
   }
 
   async getApiKey(): Promise<string | null> {
@@ -294,7 +294,7 @@ export class VoiceManager {
       } : {}),
     };
     const next = await updatePersistedVoiceSettings(normalized);
-    return buildPublicSettings(next, await this.piper.getStatus());
+    return buildPublicSettings(next, await this.localSpeech.getStatus());
   }
 
   async validateCapability(
@@ -389,7 +389,7 @@ export class VoiceManager {
         "The voice settings changed while validation was running.",
       );
     }
-    return buildPublicSettings(persisted, await this.piper.getStatus());
+    return buildPublicSettings(persisted, await this.localSpeech.getStatus());
   }
 
   async transcribe(
@@ -451,10 +451,10 @@ export class VoiceManager {
         "The text for speech is empty or too long.",
       );
     }
-    if (!(await this.piper.getStatus()).available) {
+    if (!(await this.localSpeech.getStatus()).available) {
       throw new DomainError(
-        "voice_piper_unsupported_platform",
-        "Local Piper speech is not supported on this server platform.",
+        "voice_local_speech_unsupported_platform",
+        "Local speech is not supported on this server platform.",
       );
     }
 
@@ -475,7 +475,7 @@ export class VoiceManager {
       signal,
     );
 
-    return await this.piper.synthesizeSpeech(
+    return await this.localSpeech.synthesizeSpeech(
       summary.slice(0, VOICE_MAX_SUMMARY_CHARS).trim(),
       signal,
     );

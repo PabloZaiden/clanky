@@ -1,10 +1,10 @@
 /**
- * Downloads and caches the Piper runtime and its fixed voice assets.
+ * Downloads and caches the local Kokoro / Canora ONNX TTS runtime and pinned
+ * English (af_heart) and Argentine Spanish (mateo) voice models on demand.
  */
 
 import { createHash, randomUUID } from "node:crypto";
 import {
-  chmod,
   mkdir,
   mkdtemp,
   open,
@@ -20,49 +20,50 @@ import type { VoiceLanguageHint } from "@/shared";
 import { getDataDir } from "../persistence/database";
 import { DomainError } from "../domain/domain-error";
 
-const log = createLogger("core:piper-assets");
-const PIPER_VERSION = "2023.11.14-2";
-const VOICE_REPOSITORY_REVISION = "c10ece1aade47bb51c153c893d14e5bf8e5b7117";
-const PIPER_DATA_DIRECTORY = "piper";
-const PIPER_EXECUTABLE = "piper";
-const PIPER_DOWNLOAD_TIMEOUT_MS = 600_000;
-const PIPER_EXTRACT_TIMEOUT_MS = 120_000;
+const log = createLogger("core:local-tts-assets");
+const LOCAL_TTS_DATA_DIRECTORY = "local-tts";
+const RUNTIME_VERSION = "ort-1.23.2-espeak-0.3.5-v2";
+const KOKORO_EN_REVISION = "1939ad2a8e416c0acfeecc08a694d14ef25f2231";
+const CANORA_ES_REVISION = "37d88fb270e7501cf2796ee78306d06afbf67877";
+const LOCAL_TTS_DOWNLOAD_TIMEOUT_MS = 600_000;
+const LOCAL_TTS_EXTRACT_TIMEOUT_MS = 120_000;
 
-export interface PiperSpeechStatus {
+export interface LocalSpeechStatus {
   available: boolean;
 }
 
-export interface PiperVoiceFiles {
+export interface LocalSpeechVoiceFiles {
+  language: VoiceLanguageHint;
   modelPath: string;
-  configPath: string;
+  voicePath: string;
 }
 
-export interface PiperRuntimeFiles {
+export interface LocalSpeechRuntimeFiles {
   directory: string;
-  executablePath: string;
-  espeakDataPath: string;
+  ortBindingPath: string;
+  espeakDirectory: string;
 }
 
-export interface PiperFileAsset {
+export interface LocalSpeechFileAsset {
   url: string;
   size: number;
   sha256: string;
 }
 
-interface PiperVoiceFileAsset extends PiperFileAsset {
+interface LocalSpeechVoiceFileAsset extends LocalSpeechFileAsset {
   fileName: string;
 }
 
-interface PiperVoiceDefinition {
+interface LocalSpeechVoiceDefinition {
   directory: string;
-  model: PiperVoiceFileAsset;
-  config: PiperVoiceFileAsset;
+  model: LocalSpeechVoiceFileAsset;
+  voice: LocalSpeechVoiceFileAsset;
 }
 
-interface PiperRuntimeDefinition {
-  fileName: string;
-  size: number;
-  sha256: string;
+interface SupportedRuntimePlatform {
+  platform: "linux" | "darwin";
+  arch: "x64" | "arm64";
+  sharedLibraryName: string;
 }
 
 interface PendingOperation<T> {
@@ -72,66 +73,81 @@ interface PendingOperation<T> {
   settled: boolean;
 }
 
-const voiceDefinitions: Record<VoiceLanguageHint, PiperVoiceDefinition> = {
-  es: {
-    directory: "es_AR-daniela-high",
-    model: {
-      fileName: "es_AR-daniela-high.onnx",
-      url: `https://huggingface.co/rhasspy/piper-voices/resolve/${VOICE_REPOSITORY_REVISION}/es/es_AR/daniela/high/es_AR-daniela-high.onnx`,
-      size: 114_199_011,
-      sha256: "7ceb1fc0dab349418c5b54a639ae9ee595212d7c9ea422220d8419163d5cc985",
-    },
-    config: {
-      fileName: "es_AR-daniela-high.onnx.json",
-      url: `https://huggingface.co/rhasspy/piper-voices/resolve/${VOICE_REPOSITORY_REVISION}/es/es_AR/daniela/high/es_AR-daniela-high.onnx.json`,
-      size: 7_248,
-      sha256: "aedbf69647e1d754c62ecf8e0366ca5f16af3e768e3c6b5329af6eb6bde3852b",
-    },
+const RUNTIME_ASSETS = {
+  onnxruntimeNode: {
+    fileName: "onnxruntime-node-1.23.2.tgz",
+    url: "https://registry.npmjs.org/onnxruntime-node/-/onnxruntime-node-1.23.2.tgz",
+    size: 97_134_627,
+    sha256: "fe70e8de46560c57c2dfb7170770da32dbb21684504a5c904346c44a56e154f2",
   },
-  en: {
-    directory: "en_US-ljspeech-medium",
-    model: {
-      fileName: "en_US-ljspeech-medium.onnx",
-      url: `https://huggingface.co/rhasspy/piper-voices/resolve/${VOICE_REPOSITORY_REVISION}/en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx`,
-      size: 63_531_379,
-      sha256: "6f52a751e2349abe7a76735eb09dc1875298c77ea2342ffd2fef79ff81b87f22",
-    },
-    config: {
-      fileName: "en_US-ljspeech-medium.onnx.json",
-      url: `https://huggingface.co/rhasspy/piper-voices/resolve/${VOICE_REPOSITORY_REVISION}/en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx.json`,
-      size: 4_972,
-      sha256: "141d612cc0a95ed7efc1ca936b845c2364967f2e9217c5dbfcf69fc4d6c65860",
-    },
+  espeakNg: {
+    fileName: "espeak-ng-emscripten-0.3.5.tgz",
+    url: "https://registry.npmjs.org/@echogarden/espeak-ng-emscripten/-/espeak-ng-emscripten-0.3.5.tgz",
+    size: 12_528_264,
+    sha256: "6b0bac048e123de9a690e3fe79346ed377c18797e9b09c3e0d8761a3ac00abe6",
+  },
+} as const;
+
+const supportedPlatforms: Record<string, SupportedRuntimePlatform> = {
+  "linux:x64": {
+    platform: "linux",
+    arch: "x64",
+    sharedLibraryName: "libonnxruntime.so.1",
+  },
+  "linux:arm64": {
+    platform: "linux",
+    arch: "arm64",
+    sharedLibraryName: "libonnxruntime.so.1",
+  },
+  "darwin:x64": {
+    platform: "darwin",
+    arch: "x64",
+    sharedLibraryName: "libonnxruntime.1.23.2.dylib",
+  },
+  "darwin:arm64": {
+    platform: "darwin",
+    arch: "arm64",
+    sharedLibraryName: "libonnxruntime.1.23.2.dylib",
   },
 };
 
-const runtimeDefinitions: Record<string, PiperRuntimeDefinition> = {
-  "linux:x64": {
-    fileName: "piper_linux_x86_64.tar.gz",
-    size: 26_460_462,
-    sha256: "a50cb45f355b7af1f6d758c1b360717877ba0a398cc8cbe6d2a7a3a26e225992",
+const voiceDefinitions: Record<VoiceLanguageHint, LocalSpeechVoiceDefinition> = {
+  es: {
+    directory: "canora-spanish-mateo",
+    model: {
+      fileName: "model.onnx",
+      url: `https://huggingface.co/empiriolabsai/canora-spanish/resolve/${CANORA_ES_REVISION}/onnx/model.onnx`,
+      size: 325_500_111,
+      sha256: "f62e71621506deef291a2a695167c2141ea5af2e4b6245099a9a749929209704",
+    },
+    voice: {
+      fileName: "mateo.bin",
+      url: `https://huggingface.co/empiriolabsai/canora-spanish/resolve/${CANORA_ES_REVISION}/voices/mateo.bin`,
+      size: 522_240,
+      sha256: "1625ba8e117e9d51017f20c9918918ad27dfcd1cbfafcbad9338d90966e2e295",
+    },
   },
-  "linux:arm64": {
-    fileName: "piper_linux_aarch64.tar.gz",
-    size: 26_004_717,
-    sha256: "fea0fd2d87c54dbc7078d0f878289f404bd4d6eea6e7444a77835d1537ab88eb",
-  },
-  "darwin:x64": {
-    fileName: "piper_macos_x64.tar.gz",
-    size: 19_146_927,
-    sha256: "ced85c0a3df13945b1e623b878a48fdc2854d5c485b4b67f62857cf551deaf8b",
-  },
-  "darwin:arm64": {
-    fileName: "piper_macos_aarch64.tar.gz",
-    size: 19_146_957,
-    sha256: "6b1eb03b3735946cb35216e063e7eebcc33a6bbf5dd96ec0217959bf1cdcb0cc",
+  en: {
+    directory: "kokoro-82m-af-heart",
+    model: {
+      fileName: "model.onnx",
+      url: `https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/${KOKORO_EN_REVISION}/onnx/model.onnx`,
+      size: 325_532_232,
+      sha256: "8fbea51ea711f2af382e88c833d9e288c6dc82ce5e98421ea61c058ce21a34cb",
+    },
+    voice: {
+      fileName: "af_heart.bin",
+      url: `https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/${KOKORO_EN_REVISION}/voices/af_heart.bin`,
+      size: 522_240,
+      sha256: "d583ccff3cdca2f7fae535cb998ac07e9fcb90f09737b9a41fa2734ec44a8f0b",
+    },
   },
 };
 
 const pendingOperations = new Map<string, PendingOperation<unknown>>();
 
 function createAbortError(): DOMException {
-  return new DOMException("The Piper request was aborted.", "AbortError");
+  return new DOMException("The local speech request was aborted.", "AbortError");
 }
 
 function hasErrorCode(error: unknown, code: string): boolean {
@@ -164,61 +180,84 @@ async function regularFileHasSize(path: string, expectedSize: number): Promise<b
   }
 }
 
-function getRuntimeDefinition(): PiperRuntimeDefinition | null {
-  return runtimeDefinitions[`${process.platform}:${process.arch}`] ?? null;
+function getSupportedPlatform(): SupportedRuntimePlatform | null {
+  return supportedPlatforms[`${process.platform}:${process.arch}`] ?? null;
 }
 
-function runtimeUrl(definition: PiperRuntimeDefinition): string {
-  return `https://github.com/rhasspy/piper/releases/download/${PIPER_VERSION}/${definition.fileName}`;
-}
-
-function expectedVoiceMarker(definition: PiperVoiceDefinition): string {
+function expectedVoiceMarker(definition: LocalSpeechVoiceDefinition): string {
   return JSON.stringify({
     version: 1,
     modelSha256: definition.model.sha256,
-    configSha256: definition.config.sha256,
+    voiceSha256: definition.voice.sha256,
   });
 }
 
-function expectedRuntimeMarker(definition: PiperRuntimeDefinition): string {
+function expectedRuntimeMarker(platform: SupportedRuntimePlatform): string {
   return JSON.stringify({
-    version: PIPER_VERSION,
-    archiveSha256: definition.sha256,
+    version: RUNTIME_VERSION,
+    platform: `${platform.platform}-${platform.arch}`,
+    onnxruntimeNodeSha256: RUNTIME_ASSETS.onnxruntimeNode.sha256,
+    espeakNgSha256: RUNTIME_ASSETS.espeakNg.sha256,
   });
+}
+
+function runtimeFilesFor(
+  directory: string,
+  platform: SupportedRuntimePlatform,
+): LocalSpeechRuntimeFiles {
+  return {
+    directory,
+    ortBindingPath: join(
+      directory,
+      "onnxruntime",
+      "bin",
+      "napi-v6",
+      platform.platform,
+      platform.arch,
+      "onnxruntime_binding.node",
+    ),
+    espeakDirectory: join(directory, "espeak-ng"),
+  };
 }
 
 async function isVoiceInstalled(
   directory: string,
-  definition: PiperVoiceDefinition,
+  definition: LocalSpeechVoiceDefinition,
 ): Promise<boolean> {
   const modelPath = join(directory, definition.model.fileName);
-  const configPath = join(directory, definition.config.fileName);
+  const voicePath = join(directory, definition.voice.fileName);
   const markerPath = join(directory, ".complete");
+  const marker = expectedVoiceMarker(definition);
   if (
     !await regularFileHasSize(modelPath, definition.model.size)
-    || !await regularFileHasSize(configPath, definition.config.size)
-    || !await regularFileHasSize(markerPath, expectedVoiceMarker(definition).length)
+    || !await regularFileHasSize(voicePath, definition.voice.size)
+    || !await regularFileHasSize(markerPath, marker.length)
   ) {
     return false;
   }
-  return await Bun.file(markerPath).text() === expectedVoiceMarker(definition);
+  return await Bun.file(markerPath).text() === marker;
 }
 
 async function isRuntimeInstalled(
   directory: string,
-  definition: PiperRuntimeDefinition,
+  platform: SupportedRuntimePlatform,
 ): Promise<boolean> {
-  const executablePath = join(directory, PIPER_EXECUTABLE);
-  const dataPath = join(directory, "espeak-ng-data", "phonindex");
+  const files = runtimeFilesFor(directory, platform);
+  const sharedLibPath = join(dirname(files.ortBindingPath), platform.sharedLibraryName);
+  const espeakScriptPath = join(files.espeakDirectory, "espeak-ng.js");
+  const espeakDataPath = join(files.espeakDirectory, "espeak-ng.data");
   const markerPath = join(directory, ".complete");
+  const marker = expectedRuntimeMarker(platform);
   if (
-    !await regularFileHasSize(markerPath, expectedRuntimeMarker(definition).length)
-    || !await pathExists(executablePath)
-    || !await pathExists(dataPath)
+    !await regularFileHasSize(markerPath, marker.length)
+    || !await pathExists(files.ortBindingPath)
+    || !await pathExists(sharedLibPath)
+    || !await pathExists(espeakScriptPath)
+    || !await pathExists(espeakDataPath)
   ) {
     return false;
   }
-  return await Bun.file(markerPath).text() === expectedRuntimeMarker(definition);
+  return await Bun.file(markerPath).text() === marker;
 }
 
 async function writeAll(file: FileHandle, chunk: Uint8Array): Promise<void> {
@@ -226,7 +265,7 @@ async function writeAll(file: FileHandle, chunk: Uint8Array): Promise<void> {
   while (offset < chunk.byteLength) {
     const result = await file.write(chunk, offset, chunk.byteLength - offset, null);
     if (result.bytesWritten === 0) {
-      throw new Error("The Piper asset file write made no progress.");
+      throw new Error("The local speech asset file write made no progress.");
     }
     offset += result.bytesWritten;
   }
@@ -236,12 +275,12 @@ async function removeTemporaryPath(path: string): Promise<void> {
   try {
     await rm(path, { recursive: true, force: true });
   } catch (error) {
-    log.warn("Failed to clean a temporary Piper asset", { error: String(error) });
+    log.warn("Failed to clean a temporary local speech asset", { error: String(error) });
   }
 }
 
 export async function downloadVerifiedAsset(
-  asset: PiperFileAsset,
+  asset: LocalSpeechFileAsset,
   destination: string,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -256,7 +295,7 @@ export async function downloadVerifiedAsset(
   const timeout = setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, PIPER_DOWNLOAD_TIMEOUT_MS);
+  }, LOCAL_TTS_DOWNLOAD_TIMEOUT_MS);
   const abort = (): void => controller.abort();
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) {
@@ -269,21 +308,21 @@ export async function downloadVerifiedAsset(
     const response = await fetch(asset.url, { signal: controller.signal });
     if (!response.ok) {
       throw new DomainError(
-        "voice_piper_download_failed",
-        "A Piper runtime or voice file could not be downloaded.",
+        "voice_local_speech_download_failed",
+        "A local speech runtime or voice file could not be downloaded.",
       );
     }
     if (!response.body) {
       throw new DomainError(
-        "voice_piper_download_failed",
-        "A Piper download returned an empty response.",
+        "voice_local_speech_download_failed",
+        "A local speech download returned an empty response.",
       );
     }
     const contentLength = Number(response.headers.get("content-length") ?? "0");
     if (Number.isFinite(contentLength) && contentLength > 0 && contentLength !== asset.size) {
       throw new DomainError(
-        "voice_piper_download_failed",
-        "A Piper download had an unexpected size.",
+        "voice_local_speech_download_failed",
+        "A local speech download had an unexpected size.",
       );
     }
 
@@ -304,8 +343,8 @@ export async function downloadVerifiedAsset(
         if (totalBytes > asset.size) {
           await reader.cancel();
           throw new DomainError(
-            "voice_piper_download_failed",
-            "A Piper download exceeded its expected size.",
+            "voice_local_speech_download_failed",
+            "A local speech download exceeded its expected size.",
           );
         }
         hash.update(value);
@@ -316,8 +355,8 @@ export async function downloadVerifiedAsset(
     }
     if (totalBytes !== asset.size || hash.digest("hex") !== asset.sha256) {
       throw new DomainError(
-        "voice_piper_download_failed",
-        "A Piper download failed its integrity check.",
+        "voice_local_speech_download_failed",
+        "A local speech download failed its integrity check.",
       );
     }
     await file.sync();
@@ -331,8 +370,8 @@ export async function downloadVerifiedAsset(
     }
     if (timedOut) {
       throw new DomainError(
-        "voice_piper_timeout",
-        "Downloading Piper files timed out.",
+        "voice_local_speech_timeout",
+        "Downloading local speech files timed out.",
         { cause: error },
       );
     }
@@ -340,8 +379,8 @@ export async function downloadVerifiedAsset(
       throw error;
     }
     throw new DomainError(
-      "voice_piper_download_failed",
-      "A Piper runtime or voice file could not be downloaded.",
+      "voice_local_speech_download_failed",
+      "A local speech runtime or voice file could not be downloaded.",
       { cause: error },
     );
   } finally {
@@ -351,7 +390,7 @@ export async function downloadVerifiedAsset(
       try {
         await file.close();
       } catch (error) {
-        log.warn("Failed to close a temporary Piper asset", { error: String(error) });
+        log.warn("Failed to close a temporary local speech asset", { error: String(error) });
       }
     }
     if (!committed) {
@@ -360,7 +399,7 @@ export async function downloadVerifiedAsset(
   }
 }
 
-export async function readPiperStderr(stream: ReadableStream<Uint8Array>): Promise<string> {
+export async function readLocalSpeechStderr(stream: ReadableStream<Uint8Array>): Promise<string> {
   const maxBytes = 8 * 1024;
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
@@ -391,27 +430,33 @@ export async function readPiperStderr(stream: ReadableStream<Uint8Array>): Promi
   return new TextDecoder().decode(bytes);
 }
 
-async function extractRuntimeArchive(
+async function extractNpmTarball(
   archivePath: string,
   destination: string,
+  members: string[],
   signal?: AbortSignal,
 ): Promise<void> {
   if (signal?.aborted) {
     throw createAbortError();
   }
 
+  await mkdir(destination, { recursive: true, mode: 0o700 });
+
   let child: Bun.Subprocess;
   try {
-    child = Bun.spawn(["tar", "-xf", archivePath, "-C", destination], {
-      cwd: destination,
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "pipe",
-    });
+    child = Bun.spawn(
+      ["tar", "-xzf", archivePath, "-C", destination, "--strip-components=1", ...members],
+      {
+        cwd: destination,
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "pipe",
+      },
+    );
   } catch (error) {
     throw new DomainError(
-      "voice_piper_download_failed",
-      "The Piper runtime archive could not be extracted.",
+      "voice_local_speech_download_failed",
+      "The local speech runtime archive could not be extracted.",
       { cause: error },
     );
   }
@@ -420,7 +465,7 @@ async function extractRuntimeArchive(
   const timeout = setTimeout(() => {
     timedOut = true;
     child.kill();
-  }, PIPER_EXTRACT_TIMEOUT_MS);
+  }, LOCAL_TTS_EXTRACT_TIMEOUT_MS);
   const abort = (): void => child.kill();
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) {
@@ -433,11 +478,11 @@ async function extractRuntimeArchive(
     clearTimeout(timeout);
     signal?.removeEventListener("abort", abort);
     throw new DomainError(
-      "voice_piper_download_failed",
-      "The Piper runtime extraction diagnostics are unavailable.",
+      "voice_local_speech_download_failed",
+      "The local speech runtime extraction diagnostics are unavailable.",
     );
   }
-  const stderr = readPiperStderr(stderrStream);
+  const stderr = readLocalSpeechStderr(stderrStream);
   try {
     const exitCode = await child.exited;
     const stderrText = await stderr;
@@ -446,18 +491,18 @@ async function extractRuntimeArchive(
     }
     if (timedOut) {
       throw new DomainError(
-        "voice_piper_timeout",
-        "Extracting the Piper runtime timed out.",
+        "voice_local_speech_timeout",
+        "Extracting the local speech runtime timed out.",
       );
     }
     if (exitCode !== 0) {
-      log.warn("Piper runtime archive extraction failed", {
+      log.warn("Local speech runtime archive extraction failed", {
         exitCode,
         stderr: stderrText.slice(0, 1_000),
       });
       throw new DomainError(
-        "voice_piper_download_failed",
-        "The Piper runtime archive could not be extracted.",
+        "voice_local_speech_download_failed",
+        "The local speech runtime archive could not be extracted.",
       );
     }
   } finally {
@@ -542,19 +587,19 @@ async function withSharedOperation<T>(
   }
 }
 
-class PiperAssetManager {
-  async getStatus(): Promise<PiperSpeechStatus> {
-    return { available: getRuntimeDefinition() !== null };
+class LocalSpeechAssetManager {
+  async getStatus(): Promise<LocalSpeechStatus> {
+    return { available: getSupportedPlatform() !== null };
   }
 
   async ensureVoice(
     language: VoiceLanguageHint,
     signal?: AbortSignal,
-  ): Promise<PiperVoiceFiles> {
+  ): Promise<LocalSpeechVoiceFiles> {
     const definition = voiceDefinitions[language];
     const voiceDirectory = join(
       getDataDir(),
-      PIPER_DATA_DIRECTORY,
+      LOCAL_TTS_DATA_DIRECTORY,
       "voices",
       definition.directory,
     );
@@ -563,7 +608,7 @@ class PiperAssetManager {
       signal,
       async (operationSignal) => {
         if (await isVoiceInstalled(voiceDirectory, definition)) {
-          return this.voiceFiles(voiceDirectory, definition);
+          return this.voiceFiles(language, voiceDirectory, definition);
         }
 
         const voiceParent = dirname(voiceDirectory);
@@ -575,9 +620,9 @@ class PiperAssetManager {
         let committed = false;
         try {
           const modelPath = join(temporaryDirectory, definition.model.fileName);
-          const configPath = join(temporaryDirectory, definition.config.fileName);
+          const voicePath = join(temporaryDirectory, definition.voice.fileName);
           await downloadVerifiedAsset(definition.model, modelPath, operationSignal);
-          await downloadVerifiedAsset(definition.config, configPath, operationSignal);
+          await downloadVerifiedAsset(definition.voice, voicePath, operationSignal);
           await writeFile(
             join(temporaryDirectory, ".complete"),
             expectedVoiceMarker(definition),
@@ -585,17 +630,17 @@ class PiperAssetManager {
           );
 
           if (await isVoiceInstalled(voiceDirectory, definition)) {
-            return this.voiceFiles(voiceDirectory, definition);
+            return this.voiceFiles(language, voiceDirectory, definition);
           }
           if (await pathExists(voiceDirectory)) {
             await rm(voiceDirectory, { recursive: true, force: true });
           }
           await rename(temporaryDirectory, voiceDirectory);
           committed = true;
-          return this.voiceFiles(voiceDirectory, definition);
+          return this.voiceFiles(language, voiceDirectory, definition);
         } catch (error) {
           if (await isVoiceInstalled(voiceDirectory, definition)) {
-            return this.voiceFiles(voiceDirectory, definition);
+            return this.voiceFiles(language, voiceDirectory, definition);
           }
           throw error;
         } finally {
@@ -607,23 +652,28 @@ class PiperAssetManager {
     );
   }
 
-  async ensureRuntime(signal?: AbortSignal): Promise<PiperRuntimeFiles> {
-    const definition = getRuntimeDefinition();
-    if (!definition) {
+  async ensureRuntime(signal?: AbortSignal): Promise<LocalSpeechRuntimeFiles> {
+    const platform = getSupportedPlatform();
+    if (!platform) {
       throw new DomainError(
-        "voice_piper_unsupported_platform",
-        "Local Piper speech is not supported on this server platform.",
+        "voice_local_speech_unsupported_platform",
+        "Local speech is not supported on this server platform.",
       );
     }
 
-    const runtimeName = `${process.platform}-${process.arch}-${PIPER_VERSION}`;
-    const runtimeDirectory = join(getDataDir(), PIPER_DATA_DIRECTORY, "runtime", runtimeName);
+    const runtimeName = `${platform.platform}-${platform.arch}-${RUNTIME_VERSION}`;
+    const runtimeDirectory = join(
+      getDataDir(),
+      LOCAL_TTS_DATA_DIRECTORY,
+      "runtime",
+      runtimeName,
+    );
     return await withSharedOperation(
       `runtime:${runtimeDirectory}`,
       signal,
       async (operationSignal) => {
-        if (await isRuntimeInstalled(runtimeDirectory, definition)) {
-          return this.runtimeFiles(runtimeDirectory);
+        if (await isRuntimeInstalled(runtimeDirectory, platform)) {
+          return runtimeFilesFor(runtimeDirectory, platform);
         }
 
         const runtimeParent = dirname(runtimeDirectory);
@@ -633,49 +683,63 @@ class PiperAssetManager {
           `.install-${runtimeName}-`,
         ));
         try {
-          const archivePath = join(temporaryDirectory, definition.fileName);
-          const extractedDirectory = join(temporaryDirectory, "extracted");
-          await mkdir(extractedDirectory, { mode: 0o700 });
-          await downloadVerifiedAsset(
-            {
-              url: runtimeUrl(definition),
-              size: definition.size,
-              sha256: definition.sha256,
-            },
-            archivePath,
+          const archivesDir = join(temporaryDirectory, "archives");
+          const stageDir = join(temporaryDirectory, "stage");
+          await mkdir(archivesDir, { recursive: true, mode: 0o700 });
+          await mkdir(stageDir, { recursive: true, mode: 0o700 });
+
+          const ortNodeArchive = join(archivesDir, RUNTIME_ASSETS.onnxruntimeNode.fileName);
+          const espeakArchive = join(archivesDir, RUNTIME_ASSETS.espeakNg.fileName);
+
+          await Promise.all([
+            downloadVerifiedAsset(RUNTIME_ASSETS.onnxruntimeNode, ortNodeArchive, operationSignal),
+            downloadVerifiedAsset(RUNTIME_ASSETS.espeakNg, espeakArchive, operationSignal),
+          ]);
+
+          const binPrefix = `package/bin/napi-v6/${platform.platform}/${platform.arch}`;
+          await extractNpmTarball(
+            ortNodeArchive,
+            join(stageDir, "onnxruntime"),
+            [
+              `${binPrefix}/onnxruntime_binding.node`,
+              `${binPrefix}/${platform.sharedLibraryName}`,
+            ],
             operationSignal,
           );
-          await extractRuntimeArchive(archivePath, extractedDirectory, operationSignal);
+          await extractNpmTarball(
+            espeakArchive,
+            join(stageDir, "espeak-ng"),
+            [
+              "package/espeak-ng.js",
+              "package/espeak-ng.data",
+            ],
+            operationSignal,
+          );
 
-          const packageDirectory = join(extractedDirectory, "piper");
-          const executablePath = join(packageDirectory, PIPER_EXECUTABLE);
-          if (
-            !await pathExists(executablePath)
-            || !await pathExists(join(packageDirectory, "espeak-ng-data", "phonindex"))
-          ) {
-            throw new DomainError(
-              "voice_piper_download_failed",
-              "The Piper runtime archive is missing required files.",
-            );
-          }
           await writeFile(
-            join(packageDirectory, ".complete"),
-            expectedRuntimeMarker(definition),
+            join(stageDir, ".complete"),
+            expectedRuntimeMarker(platform),
             { mode: 0o600 },
           );
-          await chmod(executablePath, 0o700);
 
-          if (await isRuntimeInstalled(runtimeDirectory, definition)) {
-            return this.runtimeFiles(runtimeDirectory);
+          if (!await isRuntimeInstalled(stageDir, platform)) {
+            throw new DomainError(
+              "voice_local_speech_download_failed",
+              "The local speech runtime archive is missing required files.",
+            );
+          }
+
+          if (await isRuntimeInstalled(runtimeDirectory, platform)) {
+            return runtimeFilesFor(runtimeDirectory, platform);
           }
           if (await pathExists(runtimeDirectory)) {
             await rm(runtimeDirectory, { recursive: true, force: true });
           }
-          await rename(packageDirectory, runtimeDirectory);
-          return this.runtimeFiles(runtimeDirectory);
+          await rename(stageDir, runtimeDirectory);
+          return runtimeFilesFor(runtimeDirectory, platform);
         } catch (error) {
-          if (await isRuntimeInstalled(runtimeDirectory, definition)) {
-            return this.runtimeFiles(runtimeDirectory);
+          if (await isRuntimeInstalled(runtimeDirectory, platform)) {
+            return runtimeFilesFor(runtimeDirectory, platform);
           }
           throw error;
         } finally {
@@ -686,22 +750,16 @@ class PiperAssetManager {
   }
 
   private voiceFiles(
+    language: VoiceLanguageHint,
     directory: string,
-    definition: PiperVoiceDefinition,
-  ): PiperVoiceFiles {
+    definition: LocalSpeechVoiceDefinition,
+  ): LocalSpeechVoiceFiles {
     return {
+      language,
       modelPath: join(directory, definition.model.fileName),
-      configPath: join(directory, definition.config.fileName),
-    };
-  }
-
-  private runtimeFiles(directory: string): PiperRuntimeFiles {
-    return {
-      directory,
-      executablePath: join(directory, PIPER_EXECUTABLE),
-      espeakDataPath: join(directory, "espeak-ng-data"),
+      voicePath: join(directory, definition.voice.fileName),
     };
   }
 }
 
-export const piperAssetManager = new PiperAssetManager();
+export const localSpeechAssetManager = new LocalSpeechAssetManager();

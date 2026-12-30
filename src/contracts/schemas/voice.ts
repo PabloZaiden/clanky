@@ -36,7 +36,7 @@ export const VoiceSettingsResponseSchema = z.object({
     text: VoiceCapabilityStatusSchema,
     live: VoiceCapabilityStatusSchema,
   }).strict(),
-  piper: z.object({ available: z.boolean() }).strict(),
+  localSpeech: z.object({ available: z.boolean() }).strict(),
   live: z.object({
     useVoiceProvider: z.boolean(),
     baseUrl: z.string(),

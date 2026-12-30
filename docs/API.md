@@ -59,7 +59,7 @@ a connected provider. They inherit the visible parent's authorization; a
 trashed, removed or unrelated parent does not expose the child.
 
 `messages/:messageId/speech` accepts a bodyless POST for an existing saved
-assistant message, using the normal summary/Piper policy. There are no child
+assistant message, using the normal summary/local-speech policy. There are no child
 send, steer, model-change or continuation routes.
 
 Realtime uses the `subagents` state resource and `subagent.transcript` content
