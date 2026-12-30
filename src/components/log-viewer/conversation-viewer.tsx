@@ -35,11 +35,13 @@ import "./conversation.css";
 const MAX_ANIMATED_CATCH_UP_ROWS = 8;
 const INITIAL_RENDER_MESSAGES = 50;
 const MAX_INITIAL_RENDER_ENTRIES = 120;
-const BACKGROUND_HYDRATE_BATCH_SIZE = 50;
-const TOP_SCROLL_BOOST_BATCH_SIZE = 80;
+const BACKGROUND_HYDRATE_BATCH_SIZE = 24;
+const TOP_SCROLL_BOOST_BATCH_SIZE = 32;
 const INITIAL_HYDRATE_DELAY_MS = 120;
 const BACKGROUND_HYDRATE_IDLE_TIMEOUT_MS = 60;
 const TOP_SCROLL_BOOST_THRESHOLD_PX = 800;
+const SCROLL_SETTLE_DELAY_MS = 180;
+const OVERSCROLL_RECHECK_DELAY_MS = 100;
 
 function findInitialDeferredPrefixCount(entries: readonly DisplayEntry[]): number {
   let messageCount = 0;
@@ -296,7 +298,9 @@ const ConversationPresentation = memo(function ConversationPresentation({
     preserveScrollPosition,
     cancelPreservedScrollPosition,
     anchorPrependBeforeUpdate,
-    clearOverflowAnchorSuppression,
+    cancelAnchorPrepend,
+    consumeProgrammaticPrependScroll,
+    isSmoothScrolling,
     releaseBottomPin,
     showJumpToLatest,
     jumpToLatest,
@@ -308,6 +312,21 @@ const ConversationPresentation = memo(function ConversationPresentation({
     shouldShowWorkingIndicator,
     markdownEnabled,
   ], chatId, catchUpScroll, visibleEntries.length >= 6);
+
+  const isTouchActiveRef = useRef(false);
+  const isScrollSettlingRef = useRef(false);
+  const isMinimapScrubbingRef = useRef(false);
+  const onHydrationPauseRef = useRef<(() => void) | null>(null);
+  const onHydrationResumeRef = useRef<(() => void) | null>(null);
+
+  const handleMinimapScrubbingChange = useCallback((scrubbing: boolean) => {
+    isMinimapScrubbingRef.current = scrubbing;
+    if (scrubbing) {
+      onHydrationPauseRef.current?.();
+    } else {
+      onHydrationResumeRef.current?.();
+    }
+  }, []);
 
   const ensureTurnRendered = useCallback((turnId: string): boolean => {
     if (deferredPrefixCount <= 0) {
@@ -325,6 +344,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
       return false;
     }
     hasHydratedBatchForChatRef.current = true;
+    cancelAnchorPrepend();
     const nextDeferredCount = targetEntryIndex <= BACKGROUND_HYDRATE_BATCH_SIZE
       ? 0
       : Math.max(0, targetEntryIndex - 10);
@@ -334,19 +354,149 @@ const ConversationPresentation = memo(function ConversationPresentation({
       deferredPrefixCount: nextDeferredCount,
     });
     return true;
-  }, [chatId, deferredPrefixCount, visibleEntries]);
+  }, [cancelAnchorPrepend, chatId, deferredPrefixCount, visibleEntries]);
 
   useLayoutEffect(() => {
     if (deferredPrefixCount <= 0) {
-      clearOverflowAnchorSuppression();
+      cancelAnchorPrepend();
     }
-  }, [clearOverflowAnchorSuppression, deferredPrefixCount]);
+  }, [cancelAnchorPrepend, deferredPrefixCount]);
 
+  // Track active touch drags, momentum deceleration, and rubber-band overscroll
+  // independently of deferredPrefixCount so hydration batches never reset interaction state.
   useEffect(() => {
-    if (deferredPrefixCount <= 0) {
+    if (!visible) {
       return;
     }
-    if (!visible) {
+    const container = containerRef.current;
+    if (!container) {
+      return;
+    }
+
+    let settleTimerId: ReturnType<typeof setTimeout> | null = null;
+    let wheelActiveUntil = 0;
+
+    const clearSettleTimer = () => {
+      if (settleTimerId !== null) {
+        clearTimeout(settleTimerId);
+        settleTimerId = null;
+      }
+    };
+
+    const isOverscrolled = () => {
+      const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+      return container.scrollTop < 0 || container.scrollTop > maxScrollTop + 1;
+    };
+
+    const hasRemainingContainerTouch = (touches: TouchList) => {
+      for (let index = 0; index < touches.length; index += 1) {
+        const target = touches[index]?.target;
+        if (target instanceof Node && container.contains(target)) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const markScrollSettled = () => {
+      clearSettleTimer();
+      isScrollSettlingRef.current = false;
+      onHydrationResumeRef.current?.();
+    };
+
+    const scheduleSettleCheck = (delayMs: number) => {
+      clearSettleTimer();
+      isScrollSettlingRef.current = true;
+      settleTimerId = setTimeout(() => {
+        settleTimerId = null;
+        if (
+          isTouchActiveRef.current
+          || isOverscrolled()
+          || isSmoothScrolling()
+          || performance.now() < wheelActiveUntil
+        ) {
+          scheduleSettleCheck(OVERSCROLL_RECHECK_DELAY_MS);
+          return;
+        }
+        markScrollSettled();
+      }, delayMs);
+    };
+
+    const handleTouchStart = () => {
+      isTouchActiveRef.current = true;
+      clearSettleTimer();
+      onHydrationPauseRef.current?.();
+    };
+
+    const handleTouchMove = () => {
+      isTouchActiveRef.current = true;
+      clearSettleTimer();
+      onHydrationPauseRef.current?.();
+    };
+
+    const handleTouchEnd = (event: TouchEvent) => {
+      if (hasRemainingContainerTouch(event.touches)) {
+        return;
+      }
+      isTouchActiveRef.current = false;
+      scheduleSettleCheck(SCROLL_SETTLE_DELAY_MS);
+    };
+
+    const handleScroll = () => {
+      if (consumeProgrammaticPrependScroll(container.scrollTop)) {
+        return;
+      }
+      onHydrationPauseRef.current?.();
+      scheduleSettleCheck(SCROLL_SETTLE_DELAY_MS);
+    };
+
+    const handleWheel = (event: WheelEvent) => {
+      if (event.defaultPrevented || !event.deltaY) {
+        return;
+      }
+      wheelActiveUntil = performance.now() + SCROLL_SETTLE_DELAY_MS;
+      onHydrationPauseRef.current?.();
+      scheduleSettleCheck(SCROLL_SETTLE_DELAY_MS);
+    };
+
+    const handleScrollEnd = () => {
+      if (
+        isTouchActiveRef.current
+        || isOverscrolled()
+        || isSmoothScrolling()
+        || performance.now() < wheelActiveUntil
+      ) {
+        return;
+      }
+      markScrollSettled();
+    };
+
+    container.addEventListener("touchstart", handleTouchStart, { passive: true });
+    container.addEventListener("touchmove", handleTouchMove, { passive: true });
+    container.addEventListener("touchend", handleTouchEnd, { passive: true });
+    container.addEventListener("touchcancel", handleTouchEnd, { passive: true });
+    container.addEventListener("scroll", handleScroll, { passive: true });
+    container.addEventListener("wheel", handleWheel, { passive: true });
+    container.addEventListener("scrollend", handleScrollEnd, { passive: true });
+
+    return () => {
+      clearSettleTimer();
+      isTouchActiveRef.current = false;
+      isScrollSettlingRef.current = false;
+      container.removeEventListener("touchstart", handleTouchStart);
+      container.removeEventListener("touchmove", handleTouchMove);
+      container.removeEventListener("touchend", handleTouchEnd);
+      container.removeEventListener("touchcancel", handleTouchEnd);
+      container.removeEventListener("scroll", handleScroll);
+      container.removeEventListener("wheel", handleWheel);
+      container.removeEventListener("scrollend", handleScrollEnd);
+    };
+  }, [chatId, consumeProgrammaticPrependScroll, containerRef, isSmoothScrolling, visible]);
+
+  useEffect(() => {
+    if (deferredPrefixCount <= 0 || !visible) {
+      onHydrationPauseRef.current = null;
+      onHydrationResumeRef.current = null;
       return;
     }
 
@@ -354,7 +504,6 @@ const ConversationPresentation = memo(function ConversationPresentation({
     let rafId = 0;
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
     let idleId: number | null = null;
-    let scheduledUrgent = false;
 
     const clearPending = () => {
       if (rafId) {
@@ -371,34 +520,24 @@ const ConversationPresentation = memo(function ConversationPresentation({
       }
     };
 
-    const runBatch = (batchSize: number) => {
-      if (cancelled) {
-        return;
+    const canHydrateNow = () => {
+      const container = containerRef.current;
+      if (!container) {
+        return false;
       }
-      anchorPrependBeforeUpdate();
-      setHydrationState((current) => {
-        const baseCount = current.chatId === chatId && current.initialized
-          ? current.deferredPrefixCount
-          : deferredPrefixCount;
-        return {
-          chatId,
-          initialized: true,
-          deferredPrefixCount: Math.max(0, baseCount - batchSize),
-        };
-      });
-    };
-
-    const scheduleUrgent = () => {
-      if (cancelled || scheduledUrgent) {
-        return;
+      if (
+        isTouchActiveRef.current
+        || isScrollSettlingRef.current
+        || isMinimapScrubbingRef.current
+        || isSmoothScrolling()
+      ) {
+        return false;
       }
-      scheduledUrgent = true;
-      clearPending();
-      rafId = requestAnimationFrame(() => {
-        rafId = 0;
-        hasHydratedBatchForChatRef.current = true;
-        runBatch(TOP_SCROLL_BOOST_BATCH_SIZE);
-      });
+      const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+      if (container.scrollTop < 0 || container.scrollTop > maxScrollTop + 1) {
+        return false;
+      }
+      return true;
     };
 
     const isNearTop = () => {
@@ -409,58 +548,85 @@ const ConversationPresentation = memo(function ConversationPresentation({
       );
     };
 
-    if (isNearTop()) {
-      scheduleUrgent();
-    } else if (!hasHydratedBatchForChatRef.current) {
-      timeoutId = setTimeout(() => {
-        timeoutId = null;
-        if (cancelled) return;
+    const runBatch = (batchSize: number) => {
+      if (cancelled || !canHydrateNow()) {
+        return;
+      }
+      const nextDeferredCount = Math.max(0, deferredPrefixCount - batchSize);
+      if (nextDeferredCount === deferredPrefixCount) {
+        return;
+      }
+      anchorPrependBeforeUpdate();
+      setHydrationState({
+        chatId,
+        initialized: true,
+        deferredPrefixCount: nextDeferredCount,
+      });
+    };
+
+    const scheduleNext = () => {
+      if (cancelled || !canHydrateNow()) {
+        return;
+      }
+      clearPending();
+      if (isNearTop()) {
         rafId = requestAnimationFrame(() => {
           rafId = 0;
           hasHydratedBatchForChatRef.current = true;
-          runBatch(BACKGROUND_HYDRATE_BATCH_SIZE);
+          runBatch(TOP_SCROLL_BOOST_BATCH_SIZE);
         });
-      }, INITIAL_HYDRATE_DELAY_MS);
-    } else {
-      rafId = requestAnimationFrame(() => {
-        rafId = 0;
-        if (cancelled) return;
-        if (typeof window.requestIdleCallback === "function") {
-          idleId = window.requestIdleCallback(
-            () => {
-              idleId = null;
-              runBatch(BACKGROUND_HYDRATE_BATCH_SIZE);
-            },
-            { timeout: BACKGROUND_HYDRATE_IDLE_TIMEOUT_MS },
-          );
-        } else {
-          timeoutId = setTimeout(() => {
-            timeoutId = null;
+      } else if (!hasHydratedBatchForChatRef.current) {
+        timeoutId = setTimeout(() => {
+          timeoutId = null;
+          if (cancelled || !canHydrateNow()) return;
+          rafId = requestAnimationFrame(() => {
+            rafId = 0;
+            hasHydratedBatchForChatRef.current = true;
             runBatch(BACKGROUND_HYDRATE_BATCH_SIZE);
-          }, 16);
-        }
-      });
-    }
-
-    const container = containerRef.current;
-    const handleScroll = () => {
-      if (isNearTop()) {
-        scheduleUrgent();
+          });
+        }, INITIAL_HYDRATE_DELAY_MS);
+      } else {
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          if (cancelled || !canHydrateNow()) return;
+          if (typeof window.requestIdleCallback === "function") {
+            idleId = window.requestIdleCallback(
+              () => {
+                idleId = null;
+                runBatch(BACKGROUND_HYDRATE_BATCH_SIZE);
+              },
+              { timeout: BACKGROUND_HYDRATE_IDLE_TIMEOUT_MS },
+            );
+          } else {
+            timeoutId = setTimeout(() => {
+              timeoutId = null;
+              runBatch(BACKGROUND_HYDRATE_BATCH_SIZE);
+            }, 16);
+          }
+        });
       }
     };
-    container?.addEventListener("scroll", handleScroll, { passive: true });
+
+    onHydrationPauseRef.current = clearPending;
+    onHydrationResumeRef.current = scheduleNext;
+    scheduleNext();
 
     return () => {
       cancelled = true;
       clearPending();
-      container?.removeEventListener("scroll", handleScroll);
+      if (onHydrationPauseRef.current === clearPending) {
+        onHydrationPauseRef.current = null;
+      }
+      if (onHydrationResumeRef.current === scheduleNext) {
+        onHydrationResumeRef.current = null;
+      }
     };
   }, [
     anchorPrependBeforeUpdate,
     chatId,
-    clearOverflowAnchorSuppression,
     containerRef,
     deferredPrefixCount,
+    isSmoothScrolling,
     visible,
   ]);
 
@@ -713,6 +879,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
           renderedEntryCount={renderedEntries.length}
           isHydrating={deferredPrefixCount > 0}
           onEnsureTurnRendered={ensureTurnRendered}
+          onScrubbingChange={handleMinimapScrubbingChange}
         />
         <button
           type="button"
