@@ -113,6 +113,7 @@ async function startFakeLiveVoiceServer() {
   const sockets = new Map<string, ServerWebSocket<{ callId: string }>>();
   let attachGate: Promise<void> | null = null;
   let attachRejectStatus: number | null = null;
+  let attachRejectCount: number | null = null;
 
   const server = Bun.serve<{ callId: string }>({
     hostname: "127.0.0.1",
@@ -129,7 +130,8 @@ async function startFakeLiveVoiceServer() {
         if (attachGate) {
           await attachGate;
         }
-        if (attachRejectStatus !== null) {
+        if (attachRejectStatus !== null && (attachRejectCount === null || attachRejectCount > 0)) {
+          if (attachRejectCount !== null) attachRejectCount -= 1;
           return new Response("Sideband unavailable", { status: attachRejectStatus });
         }
         if (srv.upgrade(request, { data: { callId } })) {
@@ -194,9 +196,10 @@ async function startFakeLiveVoiceServer() {
       if (!socket) throw new Error(`No active sideband socket for ${callId}`);
       socket.send(JSON.stringify(event));
     },
-    setAttachBehavior(options: { gate?: Promise<void> | null; rejectStatus?: number | null }) {
+    setAttachBehavior(options: { gate?: Promise<void> | null; rejectStatus?: number | null; rejectCount?: number | null }) {
       attachGate = options.gate ?? null;
       attachRejectStatus = options.rejectStatus ?? null;
+      attachRejectCount = options.rejectCount ?? null;
     },
     async [Symbol.asyncDispose]() {
       await server.stop(true);
@@ -1207,6 +1210,27 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
       );
       expect(failedState.error).toBeTruthy();
     } finally {
+      fakeLive.setAttachBehavior({});
+    }
+
+    // Stopping while initial sideband attach is pending and then fails still runs
+    // the bounded cleanup attachment so the provider session receives session.close.
+    const stopRaceGate = Promise.withResolvers<void>();
+    fakeLive.setAttachBehavior({ gate: stopRaceGate.promise, rejectStatus: 503, rejectCount: 1 });
+    try {
+      const stopRaceSession = await startLiveSession(application, clientId, 6, { view: "chat", chatId });
+      const stopRaceProviderCallId = fakeLive.calls.at(-1)!.callId;
+      const closePromise = application.json<{ status: string; error: string | null }>(
+        `/api/voice/live/${stopRaceSession.call.id}/close`,
+        { method: "POST", body: JSON.stringify({ clientId }) },
+      );
+      stopRaceGate.resolve();
+      const closed = (await closePromise).data;
+      expect(closed.status).toBe("closed");
+      expect(closed.error).toBeNull();
+      expect(fakeLive.cancelledCallIds).toContain(stopRaceProviderCallId);
+    } finally {
+      stopRaceGate.resolve();
       fakeLive.setAttachBehavior({});
     }
   } catch (error) {

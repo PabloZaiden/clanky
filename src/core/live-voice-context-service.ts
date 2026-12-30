@@ -8,8 +8,6 @@
  * explicit reset ("New conversation"), workspace change, promotion, or TTL expiry.
  */
 
-import { chmod, mkdir, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { Chat, ModelConfig, PersistedMessage, QuickChatSettings, Workspace } from "@/shared";
 import type { ExecutionHostBinding } from "@/shared/execution-host";
@@ -148,35 +146,12 @@ async function createEphemeralTempDirectory(
   workspaceDirectory: string,
   contextId: string,
 ): Promise<string> {
-  const suffix = `${buildTempDirPrefix(contextId)}${crypto.randomUUID().slice(0, 8)}`;
-  if (binding.host.kind === "local") {
-    const tempRoot = process.env["TMPDIR"] || process.env["TEMP"] || process.env["TMP"] || tmpdir() || "/tmp";
-    const targetDir = joinExecutionPath(tempRoot.replace(/[\\/]+$/, ""), suffix);
-    try {
-      await mkdir(targetDir, { recursive: true, mode: 0o700 });
-    } catch (error) {
-      throw new DomainError(
-        "voice_live_failed",
-        `Failed to create temporary Live Voice directory: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-    try {
-      await chmod(targetDir, 0o700);
-    } catch (error) {
-      await rm(targetDir, { recursive: true, force: true }).catch(() => {});
-      throw new DomainError(
-        "voice_live_failed",
-        `Failed to secure temporary Live Voice directory permissions: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-    return targetDir;
-  }
-
   const executor = await executionHostService.getCommandExecutor(binding, {
     directory: workspaceDirectory,
     operationId: `live-voice-temp-create-${contextId.slice(0, 8)}`,
   });
   try {
+    const suffix = `${buildTempDirPrefix(contextId)}${crypto.randomUUID().slice(0, 8)}`;
     const [tmpdirEnv, tempEnv, tmpEnv] = await Promise.all([
       executor.getEnvironmentVariable("TMPDIR"),
       executor.getEnvironmentVariable("TEMP"),
@@ -184,6 +159,17 @@ async function createEphemeralTempDirectory(
     ]);
     const tempRoot = tmpdirEnv || tempEnv || tmpEnv || "/tmp";
     const targetDir = joinExecutionPath(tempRoot.replace(/[\\/]+$/, ""), suffix);
+    if (executor.createDirectory) {
+      try {
+        await executor.createDirectory(targetDir, { mode: 0o700 });
+        return targetDir;
+      } catch (error) {
+        throw new DomainError(
+          "voice_live_failed",
+          `Failed to create temporary Live Voice directory: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
     const result = await executor.exec("mkdir", ["-p", "-m", "0700", targetDir], { timeout: 15_000 });
     if (!result.success) {
       throw new DomainError(
@@ -211,10 +197,6 @@ async function cleanupEphemeralTempDirectory(
   tempDir: string,
 ): Promise<boolean> {
   try {
-    if (binding.host.kind === "local") {
-      await rm(tempDir, { recursive: true, force: true });
-      return true;
-    }
     const executor = await executionHostService.getCommandExecutor(binding, {
       directory: workspaceDirectory,
       operationId: `live-voice-temp-cleanup-${crypto.randomUUID().slice(0, 8)}`,

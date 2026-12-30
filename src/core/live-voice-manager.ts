@@ -286,9 +286,11 @@ export class LiveVoiceManager {
 
       // Attach sideband concurrently with returning the SDP answer so browser
       // WebRTC ICE/DTLS/SCTP negotiation overlaps the server WebSocket handshake.
+      // Use an independent bounded signal so graceful controller shutdown lets
+      // finalize() await the in-flight attach and send session.close cleanly.
       const activeCall = call;
       const sidebandStartedAt = performance.now();
-      const sidebandPromise = activeCall.connection.connect(credentials, started.id, this.shutdown.signal);
+      const sidebandPromise = activeCall.connection.connect(credentials, started.id, AbortSignal.timeout(10_000));
       activeCall.activate();
       this.startMaintenance();
 
@@ -313,18 +315,7 @@ export class LiveVoiceManager {
           activeCall.state.error ??= "Live sideband could not be established.";
           activeCall.state.status = "closing";
           log.warn("Live sideband failed to attach after SDP answer", { callId: id, mode });
-          void runWithCurrentUser(user, async () => {
-            const providerSessionId = this.providerSessions.get(id);
-            if (!activeCall.closePromise && !activeCall.connection.connected && providerSessionId && !this.shutdown.signal.aborted) {
-              activeCall.connection.dispose();
-              try {
-                await activeCall.connection.connect(credentials, providerSessionId, AbortSignal.timeout(10_000));
-              } catch {
-                log.error("Created Live session could not be attached for cleanup", { callId: id });
-              }
-            }
-            await this.closeCall(activeCall);
-          }).catch(() => {
+          void runWithCurrentUser(user, () => this.closeCall(activeCall)).catch(() => {
             log.error("Live call cleanup failed after sideband attach error", { callId: id });
           });
         },
@@ -349,16 +340,6 @@ export class LiveVoiceManager {
       return { call: { ...activeCall.state }, sdp: started.sdp };
     } catch (error) {
       if (call) {
-        if (!call.connection.connected) {
-          call.connection.dispose();
-          // One bounded cleanup attachment can close a provider session whose
-          // initial sideband failed. This does not create another session.
-          try {
-            await call.connection.connect(call.scope.credentials, this.providerSessions.get(call.scope.id)!, AbortSignal.timeout(10_000));
-          } catch {
-            log.error("Created Live session could not be attached for cleanup", { callId: call.scope.id });
-          }
-        }
         call.closePromise ??= this.finalize(call);
         await call.closePromise;
         this.calls.delete(call.scope.id);
@@ -544,6 +525,23 @@ export class LiveVoiceManager {
       clearTimeout(drainTimer);
     }
     try {
+      await call.connection.waitForConnect(10_000);
+      const providerSessionId = this.providerSessions.get(call.scope.id);
+      if (
+        !call.connection.connected
+        && !call.connection.isFinalized
+        && !call.connection.wasOpened
+        && providerSessionId
+      ) {
+        call.connection.dispose();
+        // One bounded cleanup attachment can close a provider session whose
+        // initial sideband failed, including when Stop or shutdown raced it.
+        try {
+          await call.connection.connect(call.scope.credentials, providerSessionId, AbortSignal.timeout(10_000));
+        } catch {
+          log.error("Created Live session could not be attached for cleanup", { callId: call.scope.id });
+        }
+      }
       const finalized = await call.connection.close();
       if (!finalized) call.state.error ??= "The connection ended without confirmed Live finalization.";
     } catch {

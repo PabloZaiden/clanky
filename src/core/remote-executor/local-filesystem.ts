@@ -7,6 +7,7 @@ import { constants, createReadStream, createWriteStream } from "node:fs";
 import { Readable, Transform, type TransformCallback } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
+  chmod,
   copyFile,
   lstat,
   mkdir,
@@ -354,6 +355,18 @@ export class LocalFileSystem {
         errorCode: "operation_failed",
         error: String(error),
       };
+    }
+  }
+
+  async createDirectory(path: string, options?: { mode?: number }): Promise<void> {
+    await mkdir(path, { recursive: true, mode: options?.mode });
+    if (options?.mode !== undefined) {
+      try {
+        await chmod(path, options.mode);
+      } catch (error) {
+        await rm(path, { recursive: true, force: true }).catch(() => {});
+        throw error;
+      }
     }
   }
 

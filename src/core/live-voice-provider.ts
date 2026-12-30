@@ -211,6 +211,7 @@ export class LiveVoiceConnection {
   private pendingOutbound: string[] = [];
   private pendingOutboundBytes = 0;
   private closed = false;
+  private opened = false;
   private terminal = Promise.withResolvers<void>();
   private finalized = false;
   private transportClosed = false;
@@ -221,9 +222,25 @@ export class LiveVoiceConnection {
   }) {}
 
   get connected(): boolean { return this.socket?.readyState === WebSocket.OPEN; }
+  get wasOpened(): boolean { return this.opened; }
+  get isFinalized(): boolean { return this.finalized; }
+
+  async waitForConnect(timeoutMs = 10_000): Promise<void> {
+    if (!this.connectPromise) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.connectPromise,
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, Math.max(0, timeoutMs)); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   async connect(credentials: LiveVoiceCredentials, sessionId: string, signal: AbortSignal): Promise<void> {
     this.closed = false;
+    this.opened = false;
     this.finalized = false;
     this.transportClosed = false;
     this.connecting = true;
@@ -257,6 +274,7 @@ export class LiveVoiceConnection {
     signal.addEventListener("abort", abort, { once: true });
     socket.onopen = () => {
       opened = true;
+      this.opened = true;
       this.connecting = false;
       if (!this.closed && this.socket === socket && socket.readyState === WebSocket.OPEN) {
         const queued = this.pendingOutbound;
