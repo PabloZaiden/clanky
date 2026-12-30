@@ -3,7 +3,10 @@ import type {
   ComposerAttachment,
   ModelConfig,
 } from "@/shared";
-import type { UseVoiceRecorderResult } from "../../hooks/useVoiceRecorder";
+import type {
+  UseVoiceRecorderResult,
+  VoiceTranscriptAction,
+} from "../../hooks/useVoiceRecorder";
 
 export interface ConversationComposerSubmission {
   message: string | null;
@@ -38,7 +41,9 @@ export interface ConversationComposerPendingSubmission {
 
 export interface ConversationComposerVoice extends UseVoiceRecorderResult {
   available: boolean;
-  registerDraft: (appendTranscript: (text: string) => void) => () => void;
+  registerDraft: (
+    appendTranscript: (text: string, action: VoiceTranscriptAction) => void,
+  ) => () => void;
 }
 
 export interface ConversationComposerProps {

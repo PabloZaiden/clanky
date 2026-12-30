@@ -231,12 +231,18 @@
   color: var(--wapp-content-bg);
 }
 
-.clanky-composer-actions button:is(:disabled, [data-empty]) .clanky-composer-submit {
+.clanky-composer-submit-secondary {
+  background: var(--wapp-surface-pill);
+  color: var(--wapp-primary);
+  box-shadow: inset 0 0 0 1px var(--wapp-border);
+}
+
+:is(.clanky-composer-actions, .clanky-composer-voice) button:is(:disabled, [data-empty]) .clanky-composer-submit {
   background: var(--wapp-surface-pill);
   color: var(--wapp-muted);
 }
 
-.clanky-composer-actions button:disabled:has(.clanky-composer-submit),
+:is(.clanky-composer-actions, .clanky-composer-voice) button:disabled:has(.clanky-composer-submit),
 .clanky-queued-message .clanky-queued-remove:disabled[aria-busy="true"] {
   opacity: 1;
 }
@@ -307,6 +313,13 @@
   padding-inline: 12px;
   gap: 6px;
   font-size: 15px;
+}
+
+.clanky-composer-voice-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 2px;
 }
 
 .clanky-queued-messages {

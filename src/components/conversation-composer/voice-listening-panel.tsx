@@ -1,6 +1,6 @@
 import { useEffect, useRef, type KeyboardEvent } from "react";
 import { CloseIcon } from "../common";
-import { ActionIcon } from "../common/Icons";
+import { ArrowUpIcon } from "../common/Icons";
 import { VOICE_MAX_RECORDING_MS, type UseVoiceRecorderResult } from "../../hooks/useVoiceRecorder";
 
 function formatElapsed(milliseconds: number): string {
@@ -122,7 +122,17 @@ function MicrophoneLevels({ stream }: { stream: MediaStream }) {
   );
 }
 
-export function VoiceListeningPanel({ voice }: { voice: UseVoiceRecorderResult }) {
+export interface VoiceListeningPanelProps {
+  voice: UseVoiceRecorderResult;
+  sendLabel?: string;
+  sendDisabled?: boolean;
+}
+
+export function VoiceListeningPanel({
+  voice,
+  sendLabel = "Send",
+  sendDisabled = false,
+}: VoiceListeningPanelProps) {
   const { status, elapsedMs, stream, error, canRetryTranscription } = voice;
   const panelRef = useRef<HTMLElement>(null);
   const listening = status === "listening";
@@ -138,6 +148,9 @@ export function VoiceListeningPanel({ voice }: { voice: UseVoiceRecorderResult }
     if (event.key === "Escape") {
       event.preventDefault();
       cancel();
+    } else if (listening && !sendDisabled && (event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      event.preventDefault();
+      voice.stopAndSend();
     }
   }
 
@@ -169,9 +182,31 @@ export function VoiceListeningPanel({ voice }: { voice: UseVoiceRecorderResult }
           )}
         </div>
         {listening && (
-          <button type="button" aria-label="Confirm recording" title="Confirm recording" onClick={voice.stop}>
-            <ActionIcon name="check" size="size-5" />
-          </button>
+          <div className="clanky-composer-voice-actions">
+            <button
+              type="button"
+              aria-label="Stop and transcribe"
+              title="Stop and transcribe"
+              onClick={voice.stop}
+            >
+              <span className="clanky-composer-submit clanky-composer-submit-secondary" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 20 20">
+                  <rect x="4" y="4" width="12" height="12" rx="2" fill="currentColor" />
+                </svg>
+              </span>
+            </button>
+            <button
+              type="button"
+              aria-label={sendLabel}
+              title={sendLabel}
+              disabled={sendDisabled}
+              onClick={voice.stopAndSend}
+            >
+              <span className="clanky-composer-submit" aria-hidden="true">
+                <ArrowUpIcon size="h-5 w-5" />
+              </span>
+            </button>
+          </div>
         )}
         {failed && (
           <button type="button" aria-label={canRetryTranscription ? "Retry transcription" : "Retry microphone"}
