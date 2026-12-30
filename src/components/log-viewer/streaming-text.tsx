@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef } from "react";
 import type { Element, Root, RootContent } from "hast";
 import type { TranscriptMessage } from "@/shared";
 import { getStreamingTextStart } from "../../lib/streaming-text";
@@ -75,7 +75,7 @@ export function useStreamingTextReveal({
   enabled: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [animations] = useState(() => new StreamingTextAnimations());
+  const animationsRef = useRef<StreamingTextAnimations | null>(null);
   const previous = useRef<{ id: string; content: string; markdown: boolean; from: number } | null>(null);
   const prior = previous.current;
   const arrivalStart = enabled ? getStreamingTextStart(message) : undefined;
@@ -91,17 +91,33 @@ export function useStreamingTextReveal({
       if (arrivalStart !== undefined) {
         newFrom = Math.max(arrivalStart, prior?.content.length ?? 0, content.length - MAX_REVEAL_CHARACTERS);
       }
-      from = Math.min(newFrom, animations.firstOffset ?? newFrom);
+      const firstOffset = animationsRef.current?.firstOffset;
+      from = firstOffset !== undefined ? Math.min(newFrom, firstOffset) : newFrom;
     }
   }
 
-  useLayoutEffect(() => () => animations.clear(), [animations, message.id, markdown, enabled]);
+  const needsReveal = enabled && from < content.length;
+
+  useLayoutEffect(() => () => animationsRef.current?.clear(), [message.id, markdown, enabled]);
 
   useLayoutEffect(() => {
     previous.current = { id: message.id, content, markdown, from };
-    if (!enabled || !continuation) animations.clear();
-    if (enabled && ref.current) animations.sync(ref.current, newFrom);
-  }, [animations, message.id, content, markdown, enabled, from, newFrom, continuation]);
+    if (!enabled || !continuation) {
+      animationsRef.current?.clear();
+      return;
+    }
+    if (!needsReveal && !animationsRef.current) {
+      return;
+    }
+    if (ref.current) {
+      let animations = animationsRef.current;
+      if (!animations) {
+        animations = new StreamingTextAnimations();
+        animationsRef.current = animations;
+      }
+      animations.sync(ref.current, newFrom);
+    }
+  }, [message.id, content, markdown, enabled, from, newFrom, continuation, needsReveal]);
 
-  return { ref, from };
+  return { ref, from: needsReveal ? from : undefined };
 }

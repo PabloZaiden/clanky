@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -12,9 +13,17 @@ import { compareTranscriptTimestamps, type TranscriptMessage } from "@/shared";
 import { formatTime, getLocalDateKey } from "./utils";
 
 const MIN_TURNS_FOR_MINIMAP = 3;
+const PRE_SHOW_TURNS_FOR_MINIMAP = 6;
 const MIN_SHELL_WIDTH_PX = 280;
 const MIN_CONTAINER_HEIGHT_PX = 240;
 const MIN_OVERFLOW_PX = 120;
+
+function shouldInitiallyShowMinimap(turnCount: number): boolean {
+  return turnCount >= PRE_SHOW_TURNS_FOR_MINIMAP
+    && typeof window !== "undefined"
+    && window.innerWidth >= MIN_SHELL_WIDTH_PX
+    && window.innerHeight >= MIN_CONTAINER_HEIGHT_PX;
+}
 const PREVIEW_MAX_CHARS = 120;
 const SCRUB_LEFT_TOLERANCE_PX = 64;
 const SCRUB_RIGHT_TOLERANCE_PX = 24;
@@ -70,12 +79,16 @@ export const ConversationMinimap = memo(function ConversationMinimap({
   containerRef,
   contentRef,
   onBeforeJump,
+  renderedEntryCount,
+  onEnsureTurnRendered,
 }: {
   messages: TranscriptMessage[];
   localDayKey: number;
   containerRef: RefObject<HTMLDivElement | null>;
   contentRef: RefObject<HTMLDivElement | null>;
   onBeforeJump: () => void;
+  renderedEntryCount?: number;
+  onEnsureTurnRendered?: (turnId: string) => boolean;
 }) {
   const userTurnsCacheRef = useRef<{
     userMessages: TranscriptMessage[];
@@ -136,8 +149,10 @@ export const ConversationMinimap = memo(function ConversationMinimap({
     return map;
   }, [turns]);
 
-  const [visible, setVisible] = useState(false);
-  const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  const [visible, setVisible] = useState(() => shouldInitiallyShowMinimap(turns.length));
+  const [activeTurnId, setActiveTurnId] = useState<string | null>(
+    () => shouldInitiallyShowMinimap(turns.length) ? (turns[turns.length - 1]?.id ?? null) : null,
+  );
   const [hoveredTurn, setHoveredTurn] = useState<{ turn: MinimapTurn; top: number } | null>(null);
   const [isScrubbing, setIsScrubbing] = useState(false);
   const railRef = useRef<HTMLElement>(null);
@@ -145,8 +160,11 @@ export const ConversationMinimap = memo(function ConversationMinimap({
   const touchScrubRef = useRef<TouchScrubState | null>(null);
   const scrubAutoScrollFrameRef = useRef(0);
   const suppressNextClickRef = useRef<{ turnId: string; until: number } | null>(null);
+  const renderedEntryCountRef = useRef(renderedEntryCount);
+  renderedEntryCountRef.current = renderedEntryCount;
+  const pendingScrollRef = useRef<{ turnId: string; behavior: ScrollBehavior } | null>(null);
 
-  const computeActiveTurn = useCallback((anchors: NodeListOf<HTMLElement>): void => {
+  const computeActiveTurn = useCallback((getAnchors: () => NodeListOf<HTMLElement>): void => {
     if (touchScrubRef.current) {
       return;
     }
@@ -161,10 +179,16 @@ export const ConversationMinimap = memo(function ConversationMinimap({
       return;
     }
 
+    const anchors = getAnchors();
     const containerRect = container.getBoundingClientRect();
     const referenceY = containerRect.top + Math.min(120, containerRect.height * 0.25);
-    if (!anchors.length || anchors[0]!.getBoundingClientRect().top > referenceY) {
+    if (!anchors.length) {
       setActiveTurnId(turns[0]!.id);
+      return;
+    }
+    if (anchors[0]!.getBoundingClientRect().top > referenceY) {
+      const firstRenderedId = anchors[0]!.dataset["messageAnchor"];
+      setActiveTurnId(firstRenderedId && turnsById.has(firstRenderedId) ? firstRenderedId : turns[0]!.id);
       return;
     }
 
@@ -195,7 +219,15 @@ export const ConversationMinimap = memo(function ConversationMinimap({
 
     let frame = 0;
     const shell = container.parentElement;
-    const anchors = container.querySelectorAll<HTMLElement>('[data-message-role="user"][data-message-anchor]');
+    let cachedAnchors: NodeListOf<HTMLElement> | null = null;
+    let cachedAnchorEntryCount = renderedEntryCountRef.current;
+    const getAnchors = () => {
+      if (!cachedAnchors || cachedAnchorEntryCount !== renderedEntryCountRef.current) {
+        cachedAnchors = container.querySelectorAll<HTMLElement>('[data-message-role="user"][data-message-anchor]');
+        cachedAnchorEntryCount = renderedEntryCountRef.current;
+      }
+      return cachedAnchors;
+    };
     const updateMetrics = () => {
       const shellWidth = shell?.clientWidth ?? container.clientWidth;
       const shouldShow = shellWidth >= MIN_SHELL_WIDTH_PX
@@ -203,7 +235,7 @@ export const ConversationMinimap = memo(function ConversationMinimap({
         && container.scrollHeight > container.clientHeight + MIN_OVERFLOW_PX;
       setVisible(shouldShow);
       if (shouldShow) {
-        computeActiveTurn(anchors);
+        computeActiveTurn(getAnchors);
       }
     };
 
@@ -280,9 +312,15 @@ export const ConversationMinimap = memo(function ConversationMinimap({
       `[data-message-anchor="${CSS.escape(turnId)}"]`,
     );
     if (!anchor) {
+      if (onEnsureTurnRendered?.(turnId)) {
+        pendingScrollRef.current = { turnId, behavior };
+        onBeforeJump();
+        setActiveTurnId(turnId);
+      }
       return;
     }
 
+    pendingScrollRef.current = null;
     onBeforeJump();
     setActiveTurnId(turnId);
 
@@ -296,7 +334,32 @@ export const ConversationMinimap = memo(function ConversationMinimap({
       top: targetScrollTop,
       behavior: behavior === "smooth" && prefersReducedMotion ? "auto" : behavior,
     });
-  }, [containerRef, onBeforeJump]);
+  }, [containerRef, onBeforeJump, onEnsureTurnRendered]);
+
+  useLayoutEffect(() => {
+    const pending = pendingScrollRef.current;
+    if (!pending) {
+      return;
+    }
+    if (!turnsById.has(pending.turnId)) {
+      pendingScrollRef.current = null;
+      return;
+    }
+    const container = containerRef.current;
+    if (!container) {
+      return;
+    }
+    const anchor = container.querySelector<HTMLElement>(
+      `[data-message-anchor="${CSS.escape(pending.turnId)}"]`,
+    );
+    if (!anchor) {
+      return;
+    }
+    pendingScrollRef.current = null;
+    // Land immediately on newly demand-mounted turns instead of animating across
+    // tens of thousands of newly prepended pixels (which background batches could interrupt).
+    scrollToTurn(pending.turnId, "auto");
+  }, [containerRef, renderedEntryCount, scrollToTurn, turnsById]);
 
   const showTooltipForTick = useCallback((turn: MinimapTurn, element: HTMLButtonElement) => {
     const rail = railRef.current;

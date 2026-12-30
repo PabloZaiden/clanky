@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, memo } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, memo } from "react";
 import { Button, useToast } from "@pablozaiden/webapp/web";
 import type { VoiceTranslationResponse } from "@/contracts/schemas";
 import type { TranscriptMessage } from "@/shared";
@@ -33,6 +33,28 @@ import { GitHubReferenceProvider } from "./github-reference-links";
 import "./conversation.css";
 
 const MAX_ANIMATED_CATCH_UP_ROWS = 8;
+const INITIAL_RENDER_MESSAGES = 50;
+const MAX_INITIAL_RENDER_ENTRIES = 120;
+const BACKGROUND_HYDRATE_BATCH_SIZE = 50;
+const TOP_SCROLL_BOOST_BATCH_SIZE = 80;
+const INITIAL_HYDRATE_DELAY_MS = 120;
+const BACKGROUND_HYDRATE_IDLE_TIMEOUT_MS = 60;
+const TOP_SCROLL_BOOST_THRESHOLD_PX = 800;
+
+function findInitialDeferredPrefixCount(entries: readonly DisplayEntry[]): number {
+  let messageCount = 0;
+  let entryCount = 0;
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    entryCount += 1;
+    if (entries[index]!.type === "message") {
+      messageCount += 1;
+    }
+    if (messageCount >= INITIAL_RENDER_MESSAGES || entryCount >= MAX_INITIAL_RENDER_ENTRIES) {
+      return index;
+    }
+  }
+  return 0;
+}
 
 function getDisplayEntryId(entry: DisplayEntry): string {
   return entry.type === "message" || entry.type === "log" ? entry.data.id : entry.id;
@@ -147,6 +169,49 @@ const ConversationPresentation = memo(function ConversationPresentation({
     return nextCache.displayEntries;
   }, [hasActiveWork, localDayKey, logs, messages, toolCalls]);
 
+  const maxInitialDeferred = useMemo(
+    () => findInitialDeferredPrefixCount(visibleEntries),
+    [visibleEntries],
+  );
+  const [hydrationState, setHydrationState] = useState<{
+    chatId: string | undefined;
+    initialized: boolean;
+    deferredPrefixCount: number;
+  }>(() => ({
+    chatId,
+    initialized: visibleEntries.length > 0,
+    deferredPrefixCount: maxInitialDeferred,
+  }));
+  const hasHydratedBatchForChatRef = useRef(false);
+  const hydrationChatIdRef = useRef(chatId);
+  if (hydrationChatIdRef.current !== chatId) {
+    hydrationChatIdRef.current = chatId;
+    hasHydratedBatchForChatRef.current = false;
+  }
+
+  const needsHydrationReset = hydrationState.chatId !== chatId
+    || (!hydrationState.initialized && visibleEntries.length > 0);
+  const deferredPrefixCount = needsHydrationReset
+    ? maxInitialDeferred
+    : Math.min(hydrationState.deferredPrefixCount, maxInitialDeferred);
+
+  if (
+    needsHydrationReset
+    || hydrationState.deferredPrefixCount !== deferredPrefixCount
+  ) {
+    setHydrationState({
+      chatId,
+      initialized: visibleEntries.length > 0,
+      deferredPrefixCount,
+    });
+  }
+
+  const renderedEntries = useMemo(
+    () => (deferredPrefixCount > 0 ? visibleEntries.slice(deferredPrefixCount) : visibleEntries),
+    [deferredPrefixCount, visibleEntries],
+  );
+  const showOlderTranscriptActions = hasOlderTranscript && deferredPrefixCount === 0;
+
   const isEmpty = visibleEntries.length === 0;
   const hasActiveWorkRow = hasActiveWork && hasActiveWorkEntry(visibleEntries);
   const shouldShowWorkingIndicator = hasActiveWork && !hasActiveWorkRow;
@@ -214,8 +279,8 @@ const ConversationPresentation = memo(function ConversationPresentation({
     }
 
     if (newEntryCount > 0 || hasGrownMessage) {
-      const firstNewRowIndex = firstNewEntryIndex !== null
-        ? firstNewEntryIndex + (hasOlderTranscript ? 1 : 0)
+      const firstNewRowIndex = firstNewEntryIndex !== null && firstNewEntryIndex >= deferredPrefixCount
+        ? firstNewEntryIndex - deferredPrefixCount + (showOlderTranscriptActions ? 1 : 0)
         : null;
       if (firstNewRowIndex !== null && newEntryCount > 0) {
         catchUpAnimation = { firstNewRowIndex, newEntryCount };
@@ -226,20 +291,178 @@ const ConversationPresentation = memo(function ConversationPresentation({
 
   const {
     containerRef,
+    setContainerNode,
     contentRef,
     preserveScrollPosition,
     cancelPreservedScrollPosition,
+    anchorPrependBeforeUpdate,
+    clearOverflowAnchorSuppression,
     releaseBottomPin,
     showJumpToLatest,
     jumpToLatest,
   } = useStickyBottomScroll([
-    visibleEntries,
+    renderedEntries,
     isActive,
     hasActiveWork,
     isEmpty,
     shouldShowWorkingIndicator,
     markdownEnabled,
-  ], chatId, catchUpScroll);
+  ], chatId, catchUpScroll, visibleEntries.length >= 6);
+
+  const ensureTurnRendered = useCallback((turnId: string): boolean => {
+    if (deferredPrefixCount <= 0) {
+      return false;
+    }
+    let targetEntryIndex = -1;
+    for (let index = 0; index < visibleEntries.length; index += 1) {
+      const entry = visibleEntries[index]!;
+      if (entry.type === "message" && entry.data.id === turnId) {
+        targetEntryIndex = index;
+        break;
+      }
+    }
+    if (targetEntryIndex < 0 || targetEntryIndex >= deferredPrefixCount) {
+      return false;
+    }
+    hasHydratedBatchForChatRef.current = true;
+    const nextDeferredCount = targetEntryIndex <= BACKGROUND_HYDRATE_BATCH_SIZE
+      ? 0
+      : Math.max(0, targetEntryIndex - 10);
+    setHydrationState({
+      chatId,
+      initialized: true,
+      deferredPrefixCount: nextDeferredCount,
+    });
+    return true;
+  }, [chatId, deferredPrefixCount, visibleEntries]);
+
+  useLayoutEffect(() => {
+    if (deferredPrefixCount <= 0) {
+      clearOverflowAnchorSuppression();
+    }
+  }, [clearOverflowAnchorSuppression, deferredPrefixCount]);
+
+  useEffect(() => {
+    if (deferredPrefixCount <= 0) {
+      return;
+    }
+    if (!visible) {
+      return;
+    }
+
+    let cancelled = false;
+    let rafId = 0;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    let idleId: number | null = null;
+    let scheduledUrgent = false;
+
+    const clearPending = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      if (idleId !== null && typeof window.cancelIdleCallback === "function") {
+        window.cancelIdleCallback(idleId);
+        idleId = null;
+      }
+    };
+
+    const runBatch = (batchSize: number) => {
+      if (cancelled) {
+        return;
+      }
+      anchorPrependBeforeUpdate();
+      setHydrationState((current) => {
+        const baseCount = current.chatId === chatId && current.initialized
+          ? current.deferredPrefixCount
+          : deferredPrefixCount;
+        return {
+          chatId,
+          initialized: true,
+          deferredPrefixCount: Math.max(0, baseCount - batchSize),
+        };
+      });
+    };
+
+    const scheduleUrgent = () => {
+      if (cancelled || scheduledUrgent) {
+        return;
+      }
+      scheduledUrgent = true;
+      clearPending();
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        hasHydratedBatchForChatRef.current = true;
+        runBatch(TOP_SCROLL_BOOST_BATCH_SIZE);
+      });
+    };
+
+    const isNearTop = () => {
+      const container = containerRef.current;
+      return Boolean(
+        container
+        && container.scrollTop < Math.max(TOP_SCROLL_BOOST_THRESHOLD_PX, container.clientHeight * 1.5),
+      );
+    };
+
+    if (isNearTop()) {
+      scheduleUrgent();
+    } else if (!hasHydratedBatchForChatRef.current) {
+      timeoutId = setTimeout(() => {
+        timeoutId = null;
+        if (cancelled) return;
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          hasHydratedBatchForChatRef.current = true;
+          runBatch(BACKGROUND_HYDRATE_BATCH_SIZE);
+        });
+      }, INITIAL_HYDRATE_DELAY_MS);
+    } else {
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        if (cancelled) return;
+        if (typeof window.requestIdleCallback === "function") {
+          idleId = window.requestIdleCallback(
+            () => {
+              idleId = null;
+              runBatch(BACKGROUND_HYDRATE_BATCH_SIZE);
+            },
+            { timeout: BACKGROUND_HYDRATE_IDLE_TIMEOUT_MS },
+          );
+        } else {
+          timeoutId = setTimeout(() => {
+            timeoutId = null;
+            runBatch(BACKGROUND_HYDRATE_BATCH_SIZE);
+          }, 16);
+        }
+      });
+    }
+
+    const container = containerRef.current;
+    const handleScroll = () => {
+      if (isNearTop()) {
+        scheduleUrgent();
+      }
+    };
+    container?.addEventListener("scroll", handleScroll, { passive: true });
+
+    return () => {
+      cancelled = true;
+      clearPending();
+      container?.removeEventListener("scroll", handleScroll);
+    };
+  }, [
+    anchorPrependBeforeUpdate,
+    chatId,
+    clearOverflowAnchorSuppression,
+    containerRef,
+    deferredPrefixCount,
+    visible,
+  ]);
 
   const cancelEntryAnimations = useCallback(() => {
     for (const animation of entryAnimationsRef.current) {
@@ -326,7 +549,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
     [cancelPreservedScrollPosition, preserveScrollPosition],
   );
 
-  const transcriptHistoryActions = hasOlderTranscript && (
+  const transcriptHistoryActions = showOlderTranscriptActions && (
     <div
       className="mb-5 flex flex-wrap items-center justify-center gap-2 border-b border-gray-200/70 pb-4 dark:border-white/10"
       data-testid="transcript-history-actions"
@@ -386,13 +609,13 @@ const ConversationPresentation = memo(function ConversationPresentation({
       >
         <ResyncHairline active={isResyncing} testId="chat-resync-hairline" />
         <div
-          ref={containerRef}
+          ref={setContainerNode}
           id={id}
           className="clanky-thread dark-scrollbar min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
         >
           <div
             ref={contentRef}
-            className={`clanky-thread-history flex w-full flex-col ${isEmpty && !hasActiveWork ? "min-h-full" : ""}`}
+            className={`clanky-thread-history relative flex w-full flex-col ${isEmpty && !hasActiveWork ? "min-h-full" : ""}`}
             data-testid="conversation-transcript"
           >
           {isEmpty ? (
@@ -402,12 +625,13 @@ const ConversationPresentation = memo(function ConversationPresentation({
               </div>
             )
           ) : transcriptHistoryActions}
-          {visibleEntries.map(
+          {renderedEntries.map(
             (entry, index) => {
-              const spacingClass = getEntrySpacingClass(entry, visibleEntries[index - 1]);
+              const fullIndex = deferredPrefixCount + index;
+              const spacingClass = getEntrySpacingClass(entry, visibleEntries[fullIndex - 1]);
               if (entry.type === "message") {
                 const isStreamingMessage = hasActiveWork
-                  && index === visibleEntries.length - 1
+                  && fullIndex === visibleEntries.length - 1
                   && entry.data.role === "assistant";
                 return renderMessage(
                   entry.data,
@@ -486,6 +710,8 @@ const ConversationPresentation = memo(function ConversationPresentation({
           containerRef={containerRef}
           contentRef={contentRef}
           onBeforeJump={releaseBottomPin}
+          renderedEntryCount={renderedEntries.length}
+          onEnsureTurnRendered={ensureTurnRendered}
         />
         <button
           type="button"

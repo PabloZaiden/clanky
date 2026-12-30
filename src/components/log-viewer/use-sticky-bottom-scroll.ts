@@ -9,6 +9,7 @@ export interface CatchUpScrollRequest {
 
 interface ActiveSmoothScroll {
   rafId: number;
+  startTop: number;
   targetTop: number;
   pinOnFinish: boolean;
   followBottom: boolean;
@@ -19,6 +20,52 @@ const GROWN_MESSAGE_TOP_OFFSET_RATIO = 0.25;
 const NEW_ENTRY_TOP_MARGIN_PX = 16;
 const JUMP_BUTTON_THRESHOLD_PX = 24;
 
+let cachedScrollbarWidth: number | null = null;
+let cachedNarrowViewport: { innerWidth: number; isNarrow: boolean } | null = null;
+
+function measurePlatformScrollbarWidth(): number {
+  if (cachedScrollbarWidth !== null) {
+    return cachedScrollbarWidth;
+  }
+  if (typeof document === "undefined" || !document.body) {
+    return 0;
+  }
+  const probe = document.createElement("div");
+  probe.className = "dark-scrollbar";
+  probe.style.cssText =
+    "position:fixed;top:-9999px;left:-9999px;width:50px;height:50px;overflow-y:scroll;visibility:hidden;pointer-events:none";
+  document.body.appendChild(probe);
+  const width = Math.max(0, probe.offsetWidth - probe.clientWidth);
+  probe.remove();
+  cachedScrollbarWidth = width;
+  return width;
+}
+
+function estimateInitialIsNarrow(): boolean {
+  if (typeof window === "undefined") {
+    return false;
+  }
+  if (cachedNarrowViewport && cachedNarrowViewport.innerWidth === window.innerWidth) {
+    return cachedNarrowViewport.isNarrow;
+  }
+  return window.innerWidth < 600;
+}
+
+function applyInitialThreadLayout(container: HTMLElement, expectOverflow: boolean, isNarrow: boolean) {
+  if (container.hasAttribute("data-narrow") !== isNarrow) {
+    container.toggleAttribute("data-narrow", isNarrow);
+  }
+  const scrollbarWidth = expectOverflow ? (cachedScrollbarWidth ?? 0) : 0;
+  const scrollbar = scrollbarWidth > 0 ? `${scrollbarWidth}px` : "";
+  if (container.style.getPropertyValue("--thread-scrollbar") !== scrollbar) {
+    if (scrollbar) {
+      container.style.setProperty("--thread-scrollbar", scrollbar);
+    } else {
+      container.style.removeProperty("--thread-scrollbar");
+    }
+  }
+}
+
 // A size query around the history makes WebKit restyle every message on every
 // frame of a sidebar toggle. Only the breakpoint and scrollbar affect the CSS.
 // Measure the parent shell for data-narrow so mounting or resizing the sibling
@@ -27,8 +74,14 @@ function fitTranscript(container: HTMLElement) {
   const width = container.offsetWidth;
   const shellWidth = container.parentElement?.offsetWidth || width;
   const scrollbarWidth = width - container.clientWidth;
+  if (container.scrollHeight > container.clientHeight) {
+    cachedScrollbarWidth = scrollbarWidth;
+  }
   const scrollbar = scrollbarWidth > 0 ? `${scrollbarWidth}px` : "";
   const isNarrow = shellWidth < 600;
+  if (typeof window !== "undefined") {
+    cachedNarrowViewport = { innerWidth: window.innerWidth, isNarrow };
+  }
   if (container.hasAttribute("data-narrow") !== isNarrow) {
     container.toggleAttribute("data-narrow", isNarrow);
   }
@@ -64,15 +117,38 @@ export function useStickyBottomScroll(
   dependencies: DependencyList,
   chatId?: string,
   catchUpScroll?: CatchUpScrollRequest | null,
+  expectOverflow = false,
 ) {
   const visible = useDocumentVisibility();
   const containerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const expectOverflowRef = useRef(expectOverflow);
+  expectOverflowRef.current = expectOverflow;
+  // Probe scrollbar width and viewport breakpoint during render — before React
+  // attaches the transcript DOM — so setContainerNode never reads window.innerWidth
+  // on a dirty 20k-node tree and fitTranscript avoids a second full layout.
+  const initialIsNarrowRef = useRef(false);
+  if (chatId) {
+    initialIsNarrowRef.current = estimateInitialIsNarrow();
+    if (expectOverflow && cachedScrollbarWidth === null) {
+      measurePlatformScrollbarWidth();
+    }
+  }
+  const setContainerNode = useCallback((node: HTMLDivElement | null) => {
+    const previous = containerRef.current;
+    containerRef.current = node;
+    if (node && node !== previous && chatId) {
+      applyInitialThreadLayout(node, expectOverflowRef.current, initialIsNarrowRef.current);
+    }
+  }, [chatId]);
   const isPinnedToBottomRef = useRef(true);
   const wasVisibleRef = useRef(visible);
   const lastVisibleScrollTopRef = useRef(0);
   const lastCommittedScrollHeightRef = useRef(0);
   const pendingPrependScrollRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+  const pendingAnchorPrependRef = useRef<{ element: HTMLElement; prevTopInContent: number } | null>(null);
+  const prependScrollRemainderRef = useRef(0);
+  const syncRecordedLayoutRef = useRef<(() => void) | null>(null);
   const smoothScrollRef = useRef<ActiveSmoothScroll | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
 
@@ -89,12 +165,12 @@ export function useStickyBottomScroll(
     options: { pinOnFinish: boolean; followBottom: boolean; duration: number },
   ) => {
     cancelSmoothScroll();
-    const resolveTarget = () => {
+    const resolveTarget = (currentTargetTop: number) => {
       const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
-      const raw = options.followBottom ? maxTop : targetTop;
+      const raw = options.followBottom ? maxTop : currentTargetTop;
       return Math.max(0, Math.min(raw, maxTop));
     };
-    const finalTarget = resolveTarget();
+    const finalTarget = resolveTarget(targetTop);
     if (prefersReducedMotion() || options.duration <= 0 || Math.abs(finalTarget - container.scrollTop) < 2) {
       container.scrollTop = finalTarget;
       lastVisibleScrollTopRef.current = container.scrollTop;
@@ -103,10 +179,10 @@ export function useStickyBottomScroll(
       return;
     }
 
-    const startTop = container.scrollTop;
     const startedAt = performance.now();
     const state: ActiveSmoothScroll = {
       rafId: 0,
+      startTop: container.scrollTop,
       targetTop: finalTarget,
       pinOnFinish: options.pinOnFinish,
       followBottom: options.followBottom,
@@ -118,11 +194,11 @@ export function useStickyBottomScroll(
         smoothScrollRef.current = null;
         return;
       }
-      const nextTarget = resolveTarget();
+      const nextTarget = resolveTarget(state.targetTop);
       state.targetTop = nextTarget;
       const progress = Math.min(1, (now - startedAt) / options.duration);
       const eased = 1 - Math.pow(1 - progress, 3);
-      container.scrollTop = startTop + (nextTarget - startTop) * eased;
+      container.scrollTop = state.startTop + (nextTarget - state.startTop) * eased;
       lastVisibleScrollTopRef.current = container.scrollTop;
       if (progress < 1) {
         state.rafId = requestAnimationFrame(step);
@@ -151,8 +227,37 @@ export function useStickyBottomScroll(
     };
   }, [cancelSmoothScroll]);
 
+  const anchorPrependBeforeUpdate = useCallback(() => {
+    const container = containerRef.current;
+    const content = contentRef.current;
+    if (!container || !content) {
+      return;
+    }
+    const firstChild = content.firstElementChild;
+    if (!(firstChild instanceof HTMLElement)) {
+      return;
+    }
+    // Suppress browser scroll anchoring while we shift scrollTop manually by the
+    // exact subpixel prepended delta so Chromium cannot double-adjust scrollTop.
+    container.style.overflowAnchor = "none";
+    pendingAnchorPrependRef.current = {
+      element: firstChild,
+      prevTopInContent: firstChild.getBoundingClientRect().top - content.getBoundingClientRect().top,
+    };
+  }, []);
+
+  const clearOverflowAnchorSuppression = useCallback(() => {
+    const container = containerRef.current;
+    if (container && container.style.overflowAnchor === "none") {
+      container.style.overflowAnchor = "";
+    }
+    prependScrollRemainderRef.current = 0;
+  }, []);
+
   const releaseBottomPin = useCallback(() => {
     cancelSmoothScroll();
+    pendingAnchorPrependRef.current = null;
+    prependScrollRemainderRef.current = 0;
     isPinnedToBottomRef.current = false;
     if (containerRef.current) {
       lastVisibleScrollTopRef.current = containerRef.current.scrollTop;
@@ -179,7 +284,10 @@ export function useStickyBottomScroll(
 
   useLayoutEffect(() => {
     const container = containerRef.current;
+    pendingAnchorPrependRef.current = null;
+    prependScrollRemainderRef.current = 0;
     if (!container || !chatId) return;
+    container.style.overflowAnchor = "";
     fitTranscript(container);
     const followLatest = () => {
       cancelSmoothScroll();
@@ -227,6 +335,7 @@ export function useStickyBottomScroll(
       lastCommittedScrollHeightRef.current = scrollHeight;
       anchor = content && !isPinnedToBottomRef.current ? readingAnchor(container, content) : null;
     };
+    syncRecordedLayoutRef.current = recordLayout;
     const interruptSmoothScroll = () => {
       if (!smoothScrollRef.current) return;
       cancelSmoothScroll();
@@ -346,6 +455,7 @@ export function useStickyBottomScroll(
     }
 
     return () => {
+      syncRecordedLayoutRef.current = null;
       container.removeEventListener("scroll", updatePinnedState);
       container.removeEventListener("scrollend", handleScrollEnd);
       container.removeEventListener("wheel", handleWheel);
@@ -369,6 +479,34 @@ export function useStickyBottomScroll(
     const clientHeight = container.clientHeight;
     const maxScrollTop = Math.max(0, nextScrollHeight - clientHeight);
     const addedHeight = prevScrollHeight > 0 ? nextScrollHeight - prevScrollHeight : 0;
+
+    const pendingAnchorPrepend = pendingAnchorPrependRef.current;
+    if (pendingAnchorPrepend) {
+      pendingAnchorPrependRef.current = null;
+      const content = contentRef.current;
+      if (content && pendingAnchorPrepend.element.parentElement === content) {
+        const nextTopInContent = pendingAnchorPrepend.element.getBoundingClientRect().top
+          - content.getBoundingClientRect().top;
+        const deltaY = nextTopInContent - pendingAnchorPrepend.prevTopInContent;
+        if (isPinnedToBottomRef.current && !smoothScrollRef.current) {
+          container.scrollTop = container.scrollHeight;
+          prependScrollRemainderRef.current = 0;
+        } else if (deltaY !== 0) {
+          if (smoothScrollRef.current) {
+            smoothScrollRef.current.startTop += deltaY;
+            smoothScrollRef.current.targetTop += deltaY;
+          }
+          const desiredScrollTop = container.scrollTop + deltaY + prependScrollRemainderRef.current;
+          container.scrollTop = desiredScrollTop;
+          // Carry subpixel rounding error forward so drift stays bounded <= 0.5px across batches.
+          prependScrollRemainderRef.current = desiredScrollTop - container.scrollTop;
+        }
+        lastVisibleScrollTopRef.current = container.scrollTop;
+        lastCommittedScrollHeightRef.current = container.scrollHeight;
+        syncRecordedLayoutRef.current?.();
+        return;
+      }
+    }
 
     const pendingPrependScroll = pendingPrependScrollRef.current;
     if (pendingPrependScroll) {
@@ -439,9 +577,12 @@ export function useStickyBottomScroll(
 
   return {
     containerRef,
+    setContainerNode,
     contentRef,
     preserveScrollPosition,
     cancelPreservedScrollPosition,
+    anchorPrependBeforeUpdate,
+    clearOverflowAnchorSuppression,
     releaseBottomPin,
     showJumpToLatest,
     jumpToLatest,
