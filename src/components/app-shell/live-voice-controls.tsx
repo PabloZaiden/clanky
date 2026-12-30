@@ -2,7 +2,7 @@
  * Idle sidebar launcher and shared sidebar/floating Live controls.
  */
 
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Button, FloatingPanel, type SidebarAction } from "@pablozaiden/webapp/web";
 import type { UseLiveVoiceResult } from "../../hooks/useLiveVoice";
 import type {
@@ -487,56 +487,93 @@ export function LiveVoiceControls({
       {resumeLabel}
     </Button>
   ) : null;
+  const statusColorClass = voice.status === "active" && !voice.muted && !voice.paused && !voice.restarting
+    ? "text-emerald-700 dark:text-emerald-300"
+    : "text-[var(--wapp-muted)]";
+  const actions = (
+    <div className={`clanky-live-voice-bar-actions ml-auto flex items-center justify-end ${expanded ? "min-w-0 flex-wrap gap-1" : "shrink-0 flex-nowrap gap-0.5"}`}>
+      {expanded && resumeButton}
+      {voice.mode === "global" && voice.chatId && voice.status !== "connecting" && onToggleConversationPanel ? <button type="button"
+        className={`${CONTROL_BUTTON_CLASS_NAME} ${conversationPanelOpen ? "clanky-live-camera-active" : ""}`}
+        title={conversationLabel} aria-label={conversationLabel} aria-pressed={conversationPanelOpen}
+        disabled={voice.restarting} onClick={onToggleConversationPanel}>
+        <span aria-hidden="true" className="inline-flex"><ConversationPanelIcon /></span>
+      </button> : null}
+      {expanded && voice.mode === "global" && voice.status !== "connecting" ? <button type="button"
+        className={`${CONTROL_BUTTON_CLASS_NAME}${voice.chatId && onToggleConversationPanel ? " clanky-live-voice-bar-secondary" : ""}`}
+        title="New Live conversation" aria-label="New Live conversation"
+        disabled={voice.status !== "active" || voice.restarting} onClick={() => void voice.startNewConversation()}>
+        <span aria-hidden="true"><RefreshIcon /></span>
+      </button> : null}
+      {voice.status === "active" ? <button type="button" className={CONTROL_BUTTON_CLASS_NAME}
+        title={muteLabel} aria-label={muteLabel} aria-pressed={voice.muted} onClick={voice.toggleMute}>
+        <span aria-hidden="true" className="relative inline-flex">
+          <MicrophoneIcon />
+          {voice.muted ? <span className="absolute inset-x-0 top-1/2 h-0.5 -rotate-45 bg-current" /> : null}
+        </span>
+      </button> : null}
+      {voice.status === "active" && voice.appAudioSupported ? <LiveSystemAudioToggle voice={voice} /> : null}
+      {voice.status === "active" && voice.videoSupported ? <LiveVideoSourceMenu voice={voice} /> : null}
+      {voice.status === "active" && voice.playbackBlocked ? <button type="button"
+        className={CONTROL_BUTTON_CLASS_NAME} title="Enable Live audio playback" aria-label="Enable Live audio playback"
+        onClick={() => void voice.playAudio()}>
+        <OutlineIcon className="size-4">
+          <path d="M11 5 6 9H3v6h3l5 4V5Zm4 3a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14" />
+        </OutlineIcon>
+      </button> : null}
+      <button type="button" className={`${CONTROL_BUTTON_CLASS_NAME} clanky-live-end`} title={stopLabel} aria-label={stopLabel}
+        onClick={() => void voice.end()}>
+        <CloseIcon />
+      </button>
+      {expanded ? <button type="button" className={CONTROL_BUTTON_CLASS_NAME} title={placementLabel} aria-label={placementLabel}
+        onClick={onToggleExpanded}>
+        <ActionIcon name="collapse" size="size-4" />
+      </button> : null}
+    </div>
+  );
+  if (!expanded) {
+    // Allow tapping dock padding around the expand button without intercepting action buttons or portal menus.
+    const handleDockSurfaceClick = (event: MouseEvent<HTMLDivElement>) => {
+      if (event.target === event.currentTarget) onToggleExpanded();
+    };
+    return (
+      <div
+        role="group"
+        aria-label="Live voice controls"
+        className="clanky-live-voice-bar clanky-live-dock flex min-w-0 flex-col gap-1.5 rounded-xl p-1.5"
+        onClick={handleDockSurfaceClick}
+      >
+        <div className="flex min-w-0 flex-nowrap items-center gap-1" onClick={handleDockSurfaceClick}>
+          <button
+            type="button"
+            className="clanky-live-dock-expand flex min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-lg px-1 text-left"
+            title={placementLabel}
+            aria-label={placementLabel}
+            onClick={onToggleExpanded}
+          >
+            <span className="inline-flex size-5 shrink-0 items-center justify-center text-[var(--wapp-primary)]">
+              <VoiceIndicator voice={voice} />
+            </span>
+            <span className="min-w-0 flex-1" role="status">
+              <span title={title} className="block truncate text-sm font-semibold">{title}</span>
+              <span title={status} className={`block truncate text-[13px] ${statusColorClass}`}>{status}</span>
+            </span>
+          </button>
+          {actions}
+        </div>
+        {resumeButton}
+      </div>
+    );
+  }
   return (
     <div role="group" aria-label="Live voice controls"
-      className={`clanky-live-voice-bar flex min-w-0 flex-wrap items-center gap-1.5 ${expanded
-        ? "min-h-14 border-t pt-1.5 pb-[max(var(--wapp-safe-area-bottom),0.375rem)] pl-[max(var(--wapp-main-safe-area-left),0.75rem)] pr-[max(var(--wapp-safe-area-right),0.75rem)]"
-        : "clanky-live-dock rounded-xl p-1.5"}`}>
+      className="clanky-live-voice-bar flex min-w-0 flex-wrap items-center gap-1.5 min-h-14 border-t pt-1.5 pb-[max(var(--wapp-safe-area-bottom),0.375rem)] pl-[max(var(--wapp-main-safe-area-left),0.75rem)] pr-[max(var(--wapp-safe-area-right),0.75rem)]">
       <span className="inline-flex size-5 shrink-0 items-center justify-center text-[var(--wapp-primary)]"><VoiceIndicator voice={voice} /></span>
       <div className="min-w-12 flex-1" role="status">
         <span title={title} className="block truncate text-sm font-semibold">{title}</span>
-        <span title={status} className={`block truncate text-[13px] ${voice.status === "active" && !voice.muted && !voice.paused && !voice.restarting ? "text-emerald-700 dark:text-emerald-300" : "text-[var(--wapp-muted)]"}`}>{status}</span>
+        <span title={status} className={`block truncate text-[13px] ${statusColorClass}`}>{status}</span>
       </div>
-      {!expanded && resumeButton}
-      <div className="clanky-live-voice-bar-actions ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
-        {expanded && resumeButton}
-        {voice.mode === "global" && voice.chatId && voice.status !== "connecting" && onToggleConversationPanel ? <button type="button"
-          className={`${CONTROL_BUTTON_CLASS_NAME} ${conversationPanelOpen ? "clanky-live-camera-active" : ""}`}
-          title={conversationLabel} aria-label={conversationLabel} aria-pressed={conversationPanelOpen}
-          disabled={voice.restarting} onClick={onToggleConversationPanel}>
-          <span aria-hidden="true" className="inline-flex"><ConversationPanelIcon /></span>
-        </button> : null}
-        {expanded && voice.mode === "global" && voice.status !== "connecting" ? <button type="button"
-          className={`${CONTROL_BUTTON_CLASS_NAME}${voice.chatId && onToggleConversationPanel ? " clanky-live-voice-bar-secondary" : ""}`}
-          title="New Live conversation" aria-label="New Live conversation"
-          disabled={voice.status !== "active" || voice.restarting} onClick={() => void voice.startNewConversation()}>
-          <span aria-hidden="true"><RefreshIcon /></span>
-        </button> : null}
-        {voice.status === "active" ? <button type="button" className={CONTROL_BUTTON_CLASS_NAME}
-          title={muteLabel} aria-label={muteLabel} aria-pressed={voice.muted} onClick={voice.toggleMute}>
-          <span aria-hidden="true" className="relative inline-flex">
-            <MicrophoneIcon />
-            {voice.muted ? <span className="absolute inset-x-0 top-1/2 h-0.5 -rotate-45 bg-current" /> : null}
-          </span>
-        </button> : null}
-        {voice.status === "active" && voice.appAudioSupported ? <LiveSystemAudioToggle voice={voice} /> : null}
-        {voice.status === "active" && voice.videoSupported ? <LiveVideoSourceMenu voice={voice} /> : null}
-        {voice.status === "active" && voice.playbackBlocked ? <button type="button"
-          className={CONTROL_BUTTON_CLASS_NAME} title="Enable Live audio playback" aria-label="Enable Live audio playback"
-          onClick={() => void voice.playAudio()}>
-          <OutlineIcon className="size-4">
-            <path d="M11 5 6 9H3v6h3l5 4V5Zm4 3a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14" />
-          </OutlineIcon>
-        </button> : null}
-        <button type="button" className={`${CONTROL_BUTTON_CLASS_NAME} clanky-live-end`} title={stopLabel} aria-label={stopLabel}
-          onClick={() => void voice.end()}>
-          <CloseIcon />
-        </button>
-        <button type="button" className={CONTROL_BUTTON_CLASS_NAME} title={placementLabel} aria-label={placementLabel}
-          onClick={onToggleExpanded}>
-          <ActionIcon name={expanded ? "collapse" : "expand"} size="size-4" />
-        </button>
-      </div>
+      {actions}
     </div>
   );
 }
