@@ -86,7 +86,10 @@ struct WebView: UIViewRepresentable {
     @ObservedObject var browser: BrowserModel
     func makeCoordinator() -> BrowserDelegate { BrowserDelegate(browser: browser) }
     func makeUIView(context: Context) -> WebContentView {
-        WebContentView(webView: context.coordinator.attach(), toolbar: browser.nativeToolbar)
+        let webView = context.coordinator.attach()
+        let contentView = WebContentView(webView: webView, toolbar: browser.nativeToolbar)
+        context.coordinator.bindContentView(contentView)
+        return contentView
     }
     func updateUIView(_ view: WebContentView, context: Context) {}
     static func dismantleUIView(_ view: WebContentView, coordinator: BrowserDelegate) { coordinator.stop() }
@@ -94,12 +97,20 @@ struct WebView: UIViewRepresentable {
 
 final class WebContentView: UIView {
     private var backgroundObservation: NSKeyValueObservation?
+    private let webView: WKWebView
     private let toolbar: NativeToolbar
     private var hasHinge = false
+    private var awaitingPagePaint: Bool
 
     init(webView: WKWebView, toolbar: NativeToolbar) {
+        self.webView = webView
         self.toolbar = toolbar
+        let alreadyLoaded = webView.url != nil && !webView.isLoading
+        self.awaitingPagePaint = !alreadyLoaded
         super.init(frame: .zero)
+        // Match the native launch/loading surface until the loaded document paints its own theme.
+        backgroundColor = .systemBackground
+        webView.alpha = alreadyLoaded ? 1 : 0
         addSubview(webView)
         webView.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -109,9 +120,8 @@ final class WebContentView: UIView {
             webView.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
         backgroundObservation = webView.observe(\.underPageBackgroundColor, options: [.initial, .new]) { [weak self] view, _ in
-            let color = view.underPageBackgroundColor
-            self?.backgroundColor = color
-            DispatchQueue.main.async { [weak self] in self?.toolbar.setBackgroundColor(color ?? .clear) }
+            guard let self, !self.awaitingPagePaint else { return }
+            self.applyUnderPageBackgroundColor(view.underPageBackgroundColor)
         }
         if #available(iOS 27.1, *) {
             addInteraction(UIHingeInteraction { [weak self] _, update in
@@ -121,6 +131,22 @@ final class WebContentView: UIView {
                 self.setNeedsLayout()
             })
         }
+    }
+
+    func setAwaitingPagePaint(_ waiting: Bool) {
+        guard awaitingPagePaint != waiting else { return }
+        awaitingPagePaint = waiting
+        if waiting {
+            webView.alpha = 0
+        } else {
+            applyUnderPageBackgroundColor(webView.underPageBackgroundColor)
+            webView.alpha = 1
+        }
+    }
+
+    private func applyUnderPageBackgroundColor(_ color: UIColor?) {
+        backgroundColor = color ?? .systemBackground
+        DispatchQueue.main.async { [weak self] in self?.toolbar.setBackgroundColor(color ?? .clear) }
     }
 
     override func layoutSubviews() {
@@ -185,8 +211,10 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
     }
     private var transfers: [ObjectIdentifier: Transfer] = [:]
     private var stopped = false
+    private var navigationGeneration: UInt64 = 0
     #if os(iOS)
     private var microphoneCaptureObservation: NSKeyValueObservation?
+    private weak var contentView: WebContentView?
     #endif
 
     init(browser: BrowserModel) {
@@ -194,10 +222,68 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
         webView = browser.webView
     }
 
+    #if os(iOS)
+    func bindContentView(_ contentView: WebContentView) {
+        self.contentView = contentView
+    }
+    #endif
+
+    private func setAwaitingPagePaint(_ waiting: Bool) {
+        #if os(iOS)
+        contentView?.setAwaitingPagePaint(waiting)
+        #else
+        webView.alphaValue = waiting ? 0 : 1
+        #endif
+    }
+
+    private func waitForThemedPaint(in webView: WKWebView, generation: UInt64) {
+        // Reveal only after stylesheets load and at least one styled frame has painted
+        // (two rAF ticks: first before paint, second after paint), without waiting on
+        // slow subresources like eager images that can delay didFinish.
+        let script = """
+        await new Promise((resolve) => {
+          const afterPaint = () => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
+          const waitForStyles = () => {
+            const pending = Array.from(document.querySelectorAll('link[rel="stylesheet"]'))
+              .filter((el) => !el.disabled && !el.sheet);
+            if (pending.length === 0) {
+              afterPaint();
+              return;
+            }
+            let remaining = pending.length;
+            const done = () => {
+              if (--remaining === 0) afterPaint();
+            };
+            for (const el of pending) {
+              el.addEventListener('load', done, { once: true });
+              el.addEventListener('error', done, { once: true });
+            }
+          };
+          if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', waitForStyles, { once: true });
+          } else {
+            waitForStyles();
+          }
+        });
+        """
+        webView.callAsyncJavaScript(script, arguments: [:], in: nil, in: .defaultClient) { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self, !self.stopped, self.navigationGeneration == generation else { return }
+                if case .success = result {
+                    self.setAwaitingPagePaint(false)
+                }
+            }
+        }
+    }
+
     func attach() -> WKWebView {
         stopped = false
         webView.navigationDelegate = self
         webView.uiDelegate = self
+        #if os(macOS)
+        let alreadyLoaded = webView.url != nil && !webView.isLoading
+        webView.alphaValue = alreadyLoaded ? 1 : 0
+        #endif
         webView.configuration.userContentController.addScriptMessageHandler(
             self, contentWorld: .page, name: "clankyDownloads")
         #if os(iOS)
@@ -219,6 +305,7 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
     func stop() {
         stopped = true
         #if os(iOS)
+        contentView = nil
         microphoneCaptureObservation?.invalidate()
         microphoneCaptureObservation = nil
         browser.setMicrophoneCapture(false)
@@ -399,10 +486,16 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         reportNavigationError(error, in: webView)
+        if !stopped, webView === browser.webView, !webView.isLoading {
+            setAwaitingPagePaint(false)
+        }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         reportNavigationError(error, in: webView)
+        if !stopped, webView === browser.webView, !webView.isLoading {
+            setAwaitingPagePaint(false)
+        }
     }
 
     private func reportNavigationError(_ error: Error, in webView: WKWebView) {
@@ -418,6 +511,8 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard !stopped else { return }
         if webView === browser.webView {
+            navigationGeneration &+= 1
+            setAwaitingPagePaint(true)
             browser.contentProcessTerminated()
         } else if browser.popup?.webView === webView {
             webViewDidClose(webView)
@@ -436,12 +531,19 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        guard !stopped, webView === browser.webView, let url = webView.url else { return }
-        browser.rememberConnection(url)
+        guard !stopped, webView === browser.webView else { return }
+        navigationGeneration &+= 1
+        let generation = navigationGeneration
+        setAwaitingPagePaint(true)
+        if let url = webView.url {
+            browser.rememberConnection(url)
+        }
+        waitForThemedPaint(in: webView, generation: generation)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard !stopped, webView === browser.webView else { return }
+        setAwaitingPagePaint(false)
         browser.navigationFinished()
     }
 
