@@ -418,10 +418,17 @@ async function createOptionalDraftClient() {
   if (!draftKeyId || !draftIssuer || !draftPrivateKey) {
     return { client: null, reason: "Incomplete App Store Connect App Manager credentials for draft pre-staging." };
   }
-  return {
-    client: await createAppStoreConnectClient(draftKeyId, draftIssuer, draftPrivateKey, { redact, safe }),
-    reason: null,
-  };
+  try {
+    return {
+      client: await createAppStoreConnectClient(draftKeyId, draftIssuer, draftPrivateKey, { redact, safe }),
+      reason: null,
+    };
+  } catch (error) {
+    return {
+      client: null,
+      reason: `Invalid App Store Connect App Manager credentials for draft pre-staging: ${safe(error instanceof Error ? error.message : String(error))}`,
+    };
+  }
 }
 
 async function finishPublication(receipt: UploadReceipt) {
