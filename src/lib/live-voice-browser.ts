@@ -31,6 +31,13 @@ const CAMERA_ON_INSTRUCTIONS = "Sharing has resumed with the user's camera. Use 
 const SCREEN_ON_INSTRUCTIONS = "Screen sharing is active. Use new frames to read and describe the user's shared screen, code, UI, or errors accurately. Don't announce this change.";
 const VIDEO_OFF_INSTRUCTIONS = "Live video is off. Treat earlier images as history. If asked what's visible now, say you have no live view. Don't announce this change.";
 
+// Singleton macOS native media bridge ownership counters and cleanup chains so late
+// teardown from an ended call cannot stop a replacement call's active capture.
+let nativeScreenOwner = 0;
+let nativeScreenCleanup: Promise<void> = Promise.resolve();
+let nativeAppAudioOwner = 0;
+let nativeAppAudioCleanup: Promise<void> = Promise.resolve();
+
 export type LiveVoiceVideoSource = "off" | "camera" | "screen";
 
 export interface LiveVoiceCameraState {
@@ -321,8 +328,10 @@ export class LiveVoiceBrowser {
   private screenCanvas?: HTMLCanvasElement;
   private latestNativeScreenJpeg: string | null = null;
   private nativeScreenFrameUnsub?: () => void;
+  private nativeScreenToken: number | null = null;
   private pendingNativeScreenShare = false;
   private nativeAppAudioUnsub?: () => void;
+  private nativeAppAudioToken: number | null = null;
   private nativeSourceEndedUnsub?: () => void;
   private videoDevices: MediaDeviceInfo[] = [];
   private activeDeviceId: string | null = null;
@@ -771,16 +780,39 @@ export class LiveVoiceBrowser {
     void this.captureVideo.play().catch(() => {});
   }
 
+  private stopOwnedNativeScreenShare(token: number | null = this.nativeScreenToken): Promise<void> {
+    if (token !== null && this.nativeScreenToken === token) {
+      this.nativeScreenToken = null;
+    }
+    if (token === null || nativeScreenOwner !== token) return Promise.resolve();
+    nativeScreenOwner += 1;
+    const bridge = getNativeLiveVoiceMediaBridge();
+    if (!bridge) return Promise.resolve();
+    const task = settleWithin(bridge.stopScreenShare().catch(() => {}), TEARDOWN_TIMEOUT_MS).then(() => undefined);
+    nativeScreenCleanup = nativeScreenCleanup.then(() => task, () => task);
+    return task;
+  }
+
+  private stopOwnedNativeSystemAudio(token: number | null = this.nativeAppAudioToken): Promise<void> {
+    if (token !== null && this.nativeAppAudioToken === token) {
+      this.nativeAppAudioToken = null;
+    }
+    if (token === null || nativeAppAudioOwner !== token) return Promise.resolve();
+    nativeAppAudioOwner += 1;
+    const bridge = getNativeLiveVoiceMediaBridge();
+    if (!bridge || typeof bridge.stopSystemAudio !== "function") return Promise.resolve();
+    const task = settleWithin(bridge.stopSystemAudio().catch(() => {}), TEARDOWN_TIMEOUT_MS).then(() => undefined);
+    nativeAppAudioCleanup = nativeAppAudioCleanup.then(() => task, () => task);
+    return task;
+  }
+
   private async stopCameraTracks(): Promise<void> {
     this.cameraTransitioning = true;
     this.nativeScreenFrameUnsub?.();
     this.nativeScreenFrameUnsub = undefined;
     this.latestNativeScreenJpeg = null;
     this.screenCanvas = undefined;
-    const bridge = getNativeLiveVoiceMediaBridge();
-    if (bridge && this.cameraState.source === "screen") {
-      await settleWithin(bridge.stopScreenShare().catch(() => {}), TEARDOWN_TIMEOUT_MS);
-    }
+    await this.stopOwnedNativeScreenShare();
     const stream = this.cameraStream;
     this.cameraStream = undefined;
     this.attachCaptureVideo(null);
@@ -797,10 +829,7 @@ export class LiveVoiceBrowser {
     this.nativeAppAudioUnsub?.();
     this.nativeAppAudioUnsub = undefined;
     this.audioMixer?.detachExternalAudio();
-    const bridge = getNativeLiveVoiceMediaBridge();
-    if (bridge && typeof bridge.stopSystemAudio === "function") {
-      await settleWithin(bridge.stopSystemAudio().catch(() => {}), TEARDOWN_TIMEOUT_MS);
-    }
+    await this.stopOwnedNativeSystemAudio();
   }
 
   private bindCameraTrackEnded(track: MediaStreamTrack, reason = "The camera is no longer available."): void {
@@ -1001,11 +1030,20 @@ export class LiveVoiceBrowser {
     let stream: MediaStream | undefined;
     let replacedTrack = false;
     let earlyFrameUnsub: (() => void) | undefined;
+    let nativeToken: number | null = null;
     const earlyState: { frame: { jpegBase64: string; width: number; height: number } | null } = { frame: null };
     let drawFrame: ((jpegBase64: string, width: number, height: number) => void) | null = null;
     try {
       await this.stopCameraTracks();
       if (this.shouldAbortCameraOp()) {
+        await this.cleanupAbortedCameraOp(undefined, false);
+        return false;
+      }
+      nativeToken = ++nativeScreenOwner;
+      this.nativeScreenToken = nativeToken;
+      await nativeScreenCleanup;
+      if (this.shouldAbortCameraOp() || nativeScreenOwner !== nativeToken) {
+        await this.stopOwnedNativeScreenShare(nativeToken);
         await this.cleanupAbortedCameraOp(undefined, false);
         return false;
       }
@@ -1021,10 +1059,10 @@ export class LiveVoiceBrowser {
         }
       });
       const started = await bridge.startScreenShare(target);
-      if (this.shouldAbortCameraOp()) {
+      if (this.shouldAbortCameraOp() || nativeScreenOwner !== nativeToken) {
         earlyFrameUnsub();
         earlyFrameUnsub = undefined;
-        await bridge.stopScreenShare().catch(() => {});
+        await this.stopOwnedNativeScreenShare(nativeToken);
         await this.cleanupAbortedCameraOp(undefined, false);
         return false;
       }
@@ -1035,7 +1073,7 @@ export class LiveVoiceBrowser {
       if (!ctx) {
         earlyFrameUnsub();
         earlyFrameUnsub = undefined;
-        await bridge.stopScreenShare().catch(() => {});
+        await this.stopOwnedNativeScreenShare(nativeToken);
         throw new Error("Unable to initialize screen share canvas.");
       }
       ctx.fillStyle = "#111";
@@ -1075,15 +1113,15 @@ export class LiveVoiceBrowser {
         this.screenCanvas = undefined;
         earlyFrameUnsub();
         earlyFrameUnsub = undefined;
-        await bridge.stopScreenShare().catch(() => {});
+        await this.stopOwnedNativeScreenShare(nativeToken);
         throw new Error("No video track was created for screen sharing.");
       }
       await this.videoTransceiver.sender.replaceTrack(track);
       replacedTrack = true;
-      if (this.shouldAbortCameraOp()) {
+      if (this.shouldAbortCameraOp() || nativeScreenOwner !== nativeToken) {
         earlyFrameUnsub();
         earlyFrameUnsub = undefined;
-        await bridge.stopScreenShare().catch(() => {});
+        await this.stopOwnedNativeScreenShare(nativeToken);
         await this.cleanupAbortedCameraOp(stream, true);
         return false;
       }
@@ -1100,7 +1138,7 @@ export class LiveVoiceBrowser {
       earlyFrameUnsub?.();
       earlyFrameUnsub = undefined;
       const disableRequested = this.cameraDisableRequested;
-      await bridge.stopScreenShare().catch(() => {});
+      await this.stopOwnedNativeScreenShare(nativeToken);
       await this.cleanupAbortedCameraOp(stream, replacedTrack);
       if (!this.stopped && !this.releasing && !disableRequested) {
         this.update.cameraError(error instanceof Error ? error.message : "Screen sharing could not be started.");
@@ -1310,9 +1348,17 @@ export class LiveVoiceBrowser {
     this.appAudioOpInFlight = true;
     this.emitAppAudioState({ switching: true });
     let audioUnsub: (() => void) | undefined;
+    let nativeToken: number | null = null;
     try {
       await this.stopAppAudioTracks();
-      if (this.stopped || this.releasing) return false;
+      if (this.stopped || this.releasing || !this.audioMixer) return false;
+      nativeToken = ++nativeAppAudioOwner;
+      this.nativeAppAudioToken = nativeToken;
+      await nativeAppAudioCleanup;
+      if (this.stopped || this.releasing || !this.audioMixer || nativeAppAudioOwner !== nativeToken) {
+        await this.stopOwnedNativeSystemAudio(nativeToken);
+        return false;
+      }
       this.audioMixer.resume();
       this.audioMixer.prepareExternalAudio();
       audioUnsub = bridge.onSystemAudioPcm((sampleRate, pcmBase64) => {
@@ -1323,10 +1369,10 @@ export class LiveVoiceBrowser {
         }
       });
       const started = await bridge.startSystemAudio();
-      if (this.stopped || this.releasing) {
+      if (this.stopped || this.releasing || nativeAppAudioOwner !== nativeToken) {
         audioUnsub();
         audioUnsub = undefined;
-        await bridge.stopSystemAudio().catch(() => {});
+        await this.stopOwnedNativeSystemAudio(nativeToken);
         return false;
       }
       this.nativeAppAudioUnsub = audioUnsub;
@@ -1340,6 +1386,7 @@ export class LiveVoiceBrowser {
     } catch (error) {
       audioUnsub?.();
       audioUnsub = undefined;
+      await this.stopOwnedNativeSystemAudio(nativeToken);
       await this.stopAppAudioTracks();
       if (!this.stopped && !this.releasing) {
         this.emitAppAudioState({ active: false, switching: false, label: null });
@@ -1430,9 +1477,6 @@ export class LiveVoiceBrowser {
     this.stopped = true;
     this.releasing = true;
 
-    const shouldStopNativeScreen = this.cameraState.source === "screen" || this.pendingNativeScreenShare;
-    const shouldStopNativeAppAudio = this.appAudioState.active || this.appAudioOpInFlight;
-
     this.nativeSourceEndedUnsub?.();
     this.nativeSourceEndedUnsub = undefined;
     this.nativeScreenFrameUnsub?.();
@@ -1484,16 +1528,10 @@ export class LiveVoiceBrowser {
     }
     this.peer.close();
 
-    const teardownTasks: Array<Promise<unknown>> = [];
-    const bridge = getNativeLiveVoiceMediaBridge();
-    if (bridge) {
-      if (shouldStopNativeScreen) {
-        teardownTasks.push(settleWithin(bridge.stopScreenShare().catch(() => {}), TEARDOWN_TIMEOUT_MS));
-      }
-      if (shouldStopNativeAppAudio && typeof bridge.stopSystemAudio === "function") {
-        teardownTasks.push(settleWithin(bridge.stopSystemAudio().catch(() => {}), TEARDOWN_TIMEOUT_MS));
-      }
-    }
+    const teardownTasks: Array<Promise<unknown>> = [
+      this.stopOwnedNativeScreenShare(),
+      this.stopOwnedNativeSystemAudio(),
+    ];
     if (mixer) {
       teardownTasks.push(settleWithin(mixer.dispose(), TEARDOWN_TIMEOUT_MS));
     }

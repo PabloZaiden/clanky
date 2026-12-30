@@ -1224,6 +1224,13 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
         `/api/voice/live/${stopRaceSession.call.id}/close`,
         { method: "POST", body: JSON.stringify({ clientId }) },
       );
+      await pollUntil(
+        async () => (await application.json<{ status: string }>(
+          `/api/voice/live/${stopRaceSession.call.id}`,
+        )).data,
+        (state) => state.status === "closing",
+        { description: "call entering closing state before gated sideband attach rejects" },
+      );
       stopRaceGate.resolve();
       const closed = (await closePromise).data;
       expect(closed.status).toBe("closed");
