@@ -567,7 +567,7 @@ export function LiveVoiceControls({
   }
   return (
     <div role="group" aria-label="Live voice controls"
-      className="clanky-live-voice-bar flex min-w-0 flex-wrap items-center gap-1.5 min-h-14 border-t pt-1.5 pb-[max(var(--wapp-safe-area-bottom),0.375rem)] pl-[max(var(--wapp-main-safe-area-left),0.75rem)] pr-[max(var(--wapp-main-safe-area-right),0.75rem)]">
+      className="clanky-live-voice-bar flex min-w-0 flex-wrap items-center gap-1.5 min-h-14 border-t pt-1.5 pb-[max(var(--wapp-safe-area-bottom),0.375rem)] pl-[max(var(--wapp-main-safe-area-left),0.75rem)] pr-[max(var(--wapp-safe-area-right),0.75rem)]">
       <span className="inline-flex size-5 shrink-0 items-center justify-center text-[var(--wapp-primary)]"><VoiceIndicator voice={voice} /></span>
       <div className="min-w-12 flex-1" role="status">
         <span title={title} className="block truncate text-sm font-semibold">{title}</span>
