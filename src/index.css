@@ -504,6 +504,27 @@
   color: var(--wapp-primary);
 }
 
+.clanky-live-dock {
+  cursor: pointer;
+}
+
+.clanky-live-dock-expand {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+:where(:root:not([data-wapp-touch])) .clanky-live-dock-expand:hover {
+  background: var(--wapp-sidebar-hover-bg);
+}
+
+.clanky-live-dock-expand:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--wapp-muted), transparent 20%);
+  outline-offset: 2px;
+}
+
 .clanky-live-dock .wapp-action-menu-trigger {
   width: 2.25rem;
 }
@@ -522,6 +543,16 @@
   .clanky-live-voice-bar-secondary {
     display: none;
   }
+}
+
+.clanky-live-dock .clanky-live-voice-bar-actions:has(> button:nth-of-type(5)) {
+  gap: 0;
+}
+
+.clanky-live-dock .clanky-live-voice-bar-actions:has(> button:nth-of-type(5)) .wapp-action-menu-trigger,
+:root[data-wapp-mobile] .clanky-live-dock .clanky-live-voice-bar-actions:has(> button:nth-of-type(5)) .wapp-action-menu-trigger {
+  width: 2rem;
+  min-width: 2rem;
 }
 
 :root[data-wapp-mobile] .clanky-live-voice-panel-header .wapp-action-menu-trigger {
