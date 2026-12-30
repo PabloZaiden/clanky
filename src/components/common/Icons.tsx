@@ -130,6 +130,15 @@ export function ChatIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   );
 }
 
+export function QuickChatIcon({ className = "", size = "h-4 w-4" }: IconProps) {
+  return (
+    <OutlineIcon className={`${size} ${className}`.trim()}>
+      <path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z" />
+      <path d="M12.75 5.75 8.25 11.75h3.4l-.4 4.5 4.5-6h-3.4Z" fill="currentColor" stroke="none" />
+    </OutlineIcon>
+  );
+}
+
 export function MicrophoneIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   return (
     <OutlineIcon className={`${size} ${className}`.trim()}>

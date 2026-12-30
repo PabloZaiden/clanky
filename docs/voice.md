@@ -186,8 +186,9 @@ While listening, the indicator keeps a stable waveform animation and fixed
 dimensions even when background delegation or chat work is processing internally.
 
 **Minimize Live voice to sidebar** moves the controls to the existing position
-above the sidebar footer without ending or muting the call. **Expand Live
-voice** moves them back below the main content and dismisses the mobile sidebar.
+above the sidebar footer without ending or muting the call. Selecting the
+minimized Live bar (**Expand Live voice**) moves them back below the main
+content and dismisses the mobile sidebar.
 In minimized mode, open the sidebar to reach the controls. **Stop Live voice**
 is a separate action that ends the call. **Mute** disables microphone input
 without stopping spoken output. If playback is blocked, use its speaker button
