@@ -22,6 +22,10 @@ import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
 
 const MAX_HIGHLIGHT_CHARS = 200_000;
+const MAX_HIGHLIGHT_CACHE_ENTRIES = 512;
+const MAX_CACHED_SNIPPET_CHARS = 16_000;
+
+const highlightCache = new Map<string, { nodes: HighlightedCodeNode[]; language: string }>();
 
 const LANGUAGES = [
   ["bash", bash],
@@ -197,11 +201,31 @@ export function highlightMarkdownCode(
   }
   try {
     const trimmed = code.endsWith("\n") ? code.slice(0, -1) : code;
+    const cacheable = trimmed.length <= MAX_CACHED_SNIPPET_CHARS;
+    const cacheKey = cacheable ? `${language}\0${trimmed}` : "";
+    if (cacheable) {
+      const cached = highlightCache.get(cacheKey);
+      if (cached) {
+        highlightCache.delete(cacheKey);
+        highlightCache.set(cacheKey, cached);
+        return cached;
+      }
+    }
     const html = hljs.highlight(trimmed, {
       language,
       ignoreIllegals: true,
     }).value;
-    return { nodes: parseHighlightedHtml(html), language };
+    const result = { nodes: parseHighlightedHtml(html), language };
+    if (cacheable) {
+      if (highlightCache.size >= MAX_HIGHLIGHT_CACHE_ENTRIES) {
+        const oldest = highlightCache.keys().next().value;
+        if (oldest !== undefined) {
+          highlightCache.delete(oldest);
+        }
+      }
+      highlightCache.set(cacheKey, result);
+    }
+    return result;
   } catch {
     return null;
   }

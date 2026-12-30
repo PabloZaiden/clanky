@@ -12,6 +12,7 @@ import {
 import {
   getMessageAttachmentKind,
   isBlobMessageAttachment,
+  isInlineMessageAttachment,
   isRestoredComposerAttachment,
   type ComposerAttachment,
   type MessageAttachment,
@@ -33,6 +34,7 @@ import {
   MAX_RESTORED_PREVIEW_IMAGE_BYTES,
   MAX_RESTORED_PREVIEW_TOTAL_BYTES,
   MESSAGE_ATTACHMENT_LIMIT,
+  stripComposerAttachmentPreviewUrls,
 } from "../../lib/image-attachments";
 import {
   createConversationComposerDraftPersistence,
@@ -86,7 +88,7 @@ export function useConversationComposer({
     if (pendingSubmission) {
       return {
         message: pendingSubmission.message,
-        attachments: hydrateComposerAttachments(pendingSubmission.attachments),
+        attachments: stripComposerAttachmentPreviewUrls(pendingSubmission.attachments),
         submissionError: pendingSubmission.status === "failed" ? pendingSubmission.error : null,
         pendingSubmissionId: pendingSubmission.submissionId,
       };
@@ -94,7 +96,7 @@ export function useConversationComposer({
     const stored = getStoredConversationComposerDraft(draftId);
     return {
       message: stored?.message ?? "",
-      attachments: createRestoredComposerAttachments(stored?.attachments ?? []),
+      attachments: createRestoredComposerAttachments(stored?.attachments ?? [], { createPreviews: false }),
       submissionError: null,
       pendingSubmissionId: stored?.pendingSubmissionId ?? null,
     };
@@ -122,6 +124,7 @@ export function useConversationComposer({
   const previewPendingQueueRef = useRef<PendingBlobPreviewItem[]>([]);
   const previewActiveCountRef = useRef(0);
   const previewInFlightBytesRef = useRef(0);
+  const revokedHydratedPreviewUrlsRef = useRef<Set<string>>(new Set());
   const visualViewport = useVisualViewport(true);
   const layoutHeight = getLayoutViewportHeight();
   const isKeyboardVisible = isVisualViewportReduced(visualViewport, layoutHeight);
@@ -260,6 +263,79 @@ export function useConversationComposer({
     return true;
   }, []);
 
+  // Allocate initial local and inline image preview URLs only after commit so
+  // abandoned concurrent renders never leak object URLs.
+  useEffect(() => {
+    const revokedUrls = revokedHydratedPreviewUrlsRef.current;
+    const current: ComposerAttachment[] = attachmentsRef.current.map((attachment) => {
+      if (attachment.previewUrl && revokedUrls.has(attachment.previewUrl)) {
+        const { previewUrl: _revoked, ...rest } = attachment;
+        return rest;
+      }
+      return attachment;
+    });
+    const needsPreview = current.some((attachment) => {
+      if (attachment.previewUrl) {
+        return false;
+      }
+      if (isRestoredComposerAttachment(attachment)) {
+        return (
+          getMessageAttachmentKind(attachment.existingAttachment) === "image"
+          && isInlineMessageAttachment(attachment.existingAttachment)
+        );
+      }
+      return getMessageAttachmentKind(attachment) === "image";
+    });
+    if (!needsPreview) {
+      return;
+    }
+
+    let cancelled = false;
+    const hydrated = hydrateComposerAttachments(current);
+    const createdUrls = new Map<string, string>();
+    for (let index = 0; index < current.length; index += 1) {
+      const before = current[index]!;
+      const after = hydrated[index]!;
+      if (!before.previewUrl && after.previewUrl) {
+        createdUrls.set(before.id, after.previewUrl);
+      }
+    }
+    if (createdUrls.size === 0) {
+      return;
+    }
+
+    setAttachmentsState((latest) => {
+      if (cancelled) {
+        return latest;
+      }
+      let changed = false;
+      const next = latest.map((attachment) => {
+        const previewUrl = createdUrls.get(attachment.id);
+        const hasLivePreview = Boolean(
+          attachment.previewUrl && !revokedUrls.has(attachment.previewUrl),
+        );
+        if (!previewUrl || hasLivePreview) {
+          return attachment;
+        }
+        changed = true;
+        return { ...attachment, previewUrl };
+      });
+      if (!changed) {
+        return latest;
+      }
+      attachmentsRef.current = next;
+      return next;
+    });
+
+    return () => {
+      cancelled = true;
+      for (const url of createdUrls.values()) {
+        revokedUrls.add(url);
+        URL.revokeObjectURL(url);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     previewAbortControllerRef.current?.abort();
     const controller = new AbortController();
@@ -289,17 +365,25 @@ export function useConversationComposer({
     }
 
     let currentPreviewBytes = 0;
+    let reservedInlineBytes = 0;
     for (const attachment of attachments) {
       if (
         isRestoredComposerAttachment(attachment)
         && getMessageAttachmentKind(attachment.existingAttachment) === "image"
-        && attachment.previewUrl
       ) {
-        currentPreviewBytes += attachment.size;
+        if (attachment.previewUrl) {
+          currentPreviewBytes += attachment.size;
+        } else if (
+          isInlineMessageAttachment(attachment.existingAttachment)
+          && attachment.size <= MAX_RESTORED_PREVIEW_IMAGE_BYTES
+          && currentPreviewBytes + reservedInlineBytes + attachment.size <= MAX_RESTORED_PREVIEW_TOTAL_BYTES
+        ) {
+          reservedInlineBytes += attachment.size;
+        }
       }
     }
 
-    let reservedBytes = currentPreviewBytes + previewInFlightBytesRef.current;
+    let reservedBytes = currentPreviewBytes + reservedInlineBytes + previewInFlightBytesRef.current;
     for (const attachment of attachments) {
       if (
         !isRestoredComposerAttachment(attachment)

@@ -26,10 +26,18 @@ const JUMP_BUTTON_THRESHOLD_PX = 24;
 function fitTranscript(container: HTMLElement) {
   const width = container.offsetWidth;
   const shellWidth = container.parentElement?.offsetWidth || width;
-  const scrollbar = `${width - container.clientWidth}px`;
-  container.toggleAttribute("data-narrow", shellWidth < 600);
+  const scrollbarWidth = width - container.clientWidth;
+  const scrollbar = scrollbarWidth > 0 ? `${scrollbarWidth}px` : "";
+  const isNarrow = shellWidth < 600;
+  if (container.hasAttribute("data-narrow") !== isNarrow) {
+    container.toggleAttribute("data-narrow", isNarrow);
+  }
   if (container.style.getPropertyValue("--thread-scrollbar") !== scrollbar) {
-    container.style.setProperty("--thread-scrollbar", scrollbar);
+    if (scrollbar) {
+      container.style.setProperty("--thread-scrollbar", scrollbar);
+    } else {
+      container.style.removeProperty("--thread-scrollbar");
+    }
   }
 }
 
