@@ -21,6 +21,7 @@ import {
 import type { LiveVoiceAvailabilityResponse } from "@/contracts/schemas/voice";
 
 const log = createLogger("core:live-voice-manager");
+const latencyLog = createLogger("core:live-voice-latency");
 const LEASE_MS = 30_000;
 const RETENTION_MS = 10 * 60_000;
 
@@ -88,19 +89,20 @@ export class LiveVoiceManager {
     }
   }
 
-  private async supersedeChatCalls(owner: string, chatId: string, signal: AbortSignal): Promise<void> {
+  private async supersedeChatCalls(owner: string, chatId: string, signal: AbortSignal): Promise<number> {
     const existingCalls = [...this.calls.values()].filter((existing) =>
       existing.scope.user.id === owner
       && existing.state.chatId === chatId
       && !["closed", "failed"].includes(existing.state.status),
     );
-    if (existingCalls.length === 0) return;
+    if (existingCalls.length === 0) return 0;
     await Promise.all(existingCalls.map((existing) =>
       this.close(existing.scope.id, existing.scope.clientId).catch(() => {}),
     ));
     if (signal.aborted) {
       throw new DomainError("voice_provider_unreachable", "Live session creation was cancelled.");
     }
+    return existingCalls.length;
   }
 
   private ensureChatDeletionListener(): void {
@@ -127,6 +129,7 @@ export class LiveVoiceManager {
   }
 
   async create(options: LiveVoiceSessionOptions): Promise<LiveVoiceSessionResponse> {
+    const createStartedAt = performance.now();
     const { sdp, clientId, context } = options;
     let { signal } = options;
     signal = AbortSignal.any([signal, this.shutdown.signal]);
@@ -138,12 +141,18 @@ export class LiveVoiceManager {
     const creationSeq = ++this.nextCreationSeq;
 
     this.ensureChatDeletionListener();
+    // Resolve Live credentials in parallel with chat/context lookup so settings decryption
+    // does not add serial latency to the connection critical path.
+    const liveConfigPromise = voiceManager.requireLiveConfiguration();
+    void liveConfigPromise.catch(() => {});
+
     const routeChatId = !options.forceGlobal
       && context.route["view"] === "chat"
       && typeof context.route["chatId"] === "string"
       ? context.route["chatId"]
       : null;
 
+    const resolveStartedAt = performance.now();
     let targetChat: Chat;
     let mode: LiveVoiceMode;
     const eligibleRouteChat = routeChatId ? await resolveEligibleLiveVoiceChat(routeChatId) : null;
@@ -161,6 +170,7 @@ export class LiveVoiceManager {
       });
       mode = "global";
     }
+    const resolveMs = Math.round(performance.now() - resolveStartedAt);
 
     if (signal.aborted) {
       throw new DomainError("voice_provider_unreachable", "Live session creation was cancelled.");
@@ -188,6 +198,7 @@ export class LiveVoiceManager {
     let call: LiveVoiceCall | undefined;
     let creatingChat: { userId: string; chatId: string; deleted: boolean } | undefined;
     try {
+      const supersedeStartedAt = performance.now();
       if (previous) {
         previous.controller.abort();
         await previous.done;
@@ -196,12 +207,15 @@ export class LiveVoiceManager {
         throw new DomainError("voice_provider_unreachable", "Live session creation was superseded.");
       }
 
-      await this.supersedeChatCalls(owner, targetChatId, effectiveSignal);
+      const supersededCount = await this.supersedeChatCalls(owner, targetChatId, effectiveSignal);
       if (effectiveSignal.aborted || this.creating.get(key) !== pending) {
         throw new DomainError("voice_provider_unreachable", "Live session creation was superseded.");
       }
+      const supersedeMs = Math.round(performance.now() - supersedeStartedAt);
 
-      const freshChat = await chatManager.getChat(targetChatId);
+      const freshChat = previous || supersededCount > 0
+        ? await chatManager.getChat(targetChatId)
+        : targetChat;
       if (!freshChat || freshChat.config.deletedAt) {
         throw new DomainError("chat_not_found", "The chat was deleted while Live voice was connecting.");
       }
@@ -211,9 +225,12 @@ export class LiveVoiceManager {
       creatingChat = { userId: owner, chatId: resolvedSession.chat.config.id, deleted: false };
       this.creatingChats.add(creatingChat);
 
-      const { credentials, voice, personalInstructions } = await voiceManager.requireLiveConfiguration();
+      const configWaitStartedAt = performance.now();
+      const { credentials, voice, personalInstructions } = await liveConfigPromise;
+      const configWaitMs = Math.round(performance.now() - configWaitStartedAt);
       const limiter = this.admit(credentials);
       const conversationHistory = priorChatContinuity?.voiceHistory ?? [];
+      const providerStartedAt = performance.now();
       const started = await createLiveVoiceSession(credentials, sdp, {
         signal: effectiveSignal,
         history: resolvedSession.history,
@@ -232,6 +249,7 @@ export class LiveVoiceManager {
         }
         throw error;
       });
+      const providerSessionMs = Math.round(performance.now() - providerStartedAt);
       const id = crypto.randomUUID();
       call = new LiveVoiceCall({
         id,
@@ -258,7 +276,6 @@ export class LiveVoiceManager {
       if (creatingChat.deleted) call.chatDeleted = true;
       this.calls.set(id, call);
       this.providerSessions.set(id, started.id);
-      await call.connection.connect(credentials, started.id, effectiveSignal);
       if (call.chatDeleted || creatingChat.deleted) {
         call.chatDeleted = true;
         throw new DomainError("chat_not_found", "The chat was deleted while Live voice was connecting.");
@@ -266,27 +283,63 @@ export class LiveVoiceManager {
       if (call.state.error || effectiveSignal.aborted || this.creating.get(key) !== pending) {
         throw new DomainError("voice_provider_unreachable", "Live sideband could not be established.");
       }
-      call.activate();
+
+      // Attach sideband concurrently with returning the SDP answer so browser
+      // WebRTC ICE/DTLS/SCTP negotiation overlaps the server WebSocket handshake.
+      // Use an independent bounded signal so graceful controller shutdown lets
+      // finalize() await the in-flight attach and send session.close cleanly.
+      const activeCall = call;
+      const sidebandStartedAt = performance.now();
+      const sidebandPromise = activeCall.connection.connect(credentials, started.id, AbortSignal.timeout(10_000));
+      activeCall.activate();
       this.startMaintenance();
+
+      void sidebandPromise.then(
+        () => {
+          latencyLog.info("Live voice sideband attached", {
+            callId: id,
+            mode,
+            sidebandMs: Math.round(performance.now() - sidebandStartedAt),
+            totalSinceCreateMs: Math.round(performance.now() - createStartedAt),
+          });
+          if (activeCall.chatDeleted && !activeCall.closePromise && !["closing", "closed", "failed"].includes(activeCall.state.status)) {
+            void runWithCurrentUser(user, () => this.closeCall(activeCall)).catch(() => {
+              log.error("Live call finalization failed after chat deletion", { callId: id });
+            });
+          }
+        },
+        () => {
+          if (activeCall.closePromise || ["closing", "closed", "failed"].includes(activeCall.state.status)) {
+            return;
+          }
+          activeCall.state.error ??= "Live sideband could not be established.";
+          activeCall.state.status = "closing";
+          log.warn("Live sideband failed to attach after SDP answer", { callId: id, mode });
+          void runWithCurrentUser(user, () => this.closeCall(activeCall)).catch(() => {
+            log.error("Live call cleanup failed after sideband attach error", { callId: id });
+          });
+        },
+      );
+
+      const httpResponseMs = Math.round(performance.now() - createStartedAt);
+      latencyLog.info("Live voice connection timing", {
+        callId: id,
+        mode,
+        resolveMs,
+        supersedeMs,
+        configWaitMs,
+        providerSessionMs,
+        httpResponseMs,
+      });
       log.info(mode === "chat" ? "Chat-bound Live call started" : "Global Live call started", {
         callId: id,
         clientId,
         mode,
         chatId: resolvedSession.chat.config.id,
       });
-      return { call: { ...call.state }, sdp: started.sdp };
+      return { call: { ...activeCall.state }, sdp: started.sdp };
     } catch (error) {
       if (call) {
-        if (!call.connection.connected) {
-          call.connection.dispose();
-          // One bounded cleanup attachment can close a provider session whose
-          // initial sideband failed. This does not create another session.
-          try {
-            await call.connection.connect(call.scope.credentials, this.providerSessions.get(call.scope.id)!, AbortSignal.timeout(10_000));
-          } catch {
-            log.error("Created Live session could not be attached for cleanup", { callId: call.scope.id });
-          }
-        }
         call.closePromise ??= this.finalize(call);
         await call.closePromise;
         this.calls.delete(call.scope.id);
@@ -321,18 +374,31 @@ export class LiveVoiceManager {
       if (replacement.controller.signal.aborted || options.signal.aborted) {
         throw new DomainError("voice_provider_unreachable", "The conversation change was cancelled.");
       }
+      let purgePromise: Promise<void> = Promise.resolve();
       if (previousChatId) {
         this.memory.deleteChat(userId, previousChatId);
-        await liveVoiceContextService.retireAndPurgeByChatId(previousChatId);
+        const finishPurge = await liveVoiceContextService.beginRetireByChatId(previousChatId);
+        purgePromise = finishPurge().catch((error: unknown) => {
+          log.warn("Failed to purge replaced Global Live Voice context", {
+            chatId: previousChatId,
+            error: String(error),
+          });
+        });
       }
-      const session = await this.create({
-        ...options,
-        forceGlobal: true,
-        forceCreateGlobalChat: true,
-        signal: AbortSignal.any([options.signal, replacement.controller.signal]),
-      });
-      replacement.callId = session.call.id;
-      return session;
+      try {
+        const session = await this.create({
+          ...options,
+          forceGlobal: true,
+          forceCreateGlobalChat: true,
+          signal: AbortSignal.any([options.signal, replacement.controller.signal]),
+        });
+        await purgePromise;
+        replacement.callId = session.call.id;
+        return session;
+      } catch (error) {
+        await purgePromise;
+        throw error;
+      }
     } finally { settled.resolve(); }
   }
 
@@ -459,6 +525,23 @@ export class LiveVoiceManager {
       clearTimeout(drainTimer);
     }
     try {
+      await call.connection.waitForConnect(10_000);
+      const providerSessionId = this.providerSessions.get(call.scope.id);
+      if (
+        !call.connection.connected
+        && !call.connection.isFinalized
+        && !call.connection.wasOpened
+        && providerSessionId
+      ) {
+        call.connection.dispose();
+        // One bounded cleanup attachment can close a provider session whose
+        // initial sideband failed, including when Stop or shutdown raced it.
+        try {
+          await call.connection.connect(call.scope.credentials, providerSessionId, AbortSignal.timeout(10_000));
+        } catch {
+          log.error("Created Live session could not be attached for cleanup", { callId: call.scope.id });
+        }
+      }
       const finalized = await call.connection.close();
       if (!finalized) call.state.error ??= "The connection ended without confirmed Live finalization.";
     } catch {

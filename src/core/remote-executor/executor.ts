@@ -531,6 +531,10 @@ export class CommandExecutorImpl implements CommandExecutor {
     return await this.localFileSystem.movePath(sourcePath, destinationPath, options);
   }
 
+  async createDirectory(path: string, options?: { mode?: number }): Promise<void> {
+    await this.localFileSystem.createDirectory(path, options);
+  }
+
   async deletePath(path: string, options: FileDeleteOptions): Promise<boolean> {
     return await this.localFileSystem.deletePath(path, options);
   }

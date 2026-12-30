@@ -373,6 +373,12 @@ export interface CommandExecutor {
   ): Promise<FileMoveResult>;
 
   /**
+   * Create a directory on the execution host without spawning a shell command
+   * when supported by the host implementation.
+   */
+  createDirectory?(path: string, options?: { mode?: number }): Promise<void>;
+
+  /**
    * Delete a file or directory on the execution host.
    */
   deletePath(path: string, options: FileDeleteOptions): Promise<boolean>;

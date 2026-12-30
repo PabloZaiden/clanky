@@ -111,6 +111,9 @@ async function startFakeLiveVoiceServer() {
   const cancelledCallIds: string[] = [];
   const sidebandEvents: RecordedSidebandEvent[] = [];
   const sockets = new Map<string, ServerWebSocket<{ callId: string }>>();
+  let attachGate: Promise<void> | null = null;
+  let attachRejectStatus: number | null = null;
+  let attachRejectCount: number | null = null;
 
   const server = Bun.serve<{ callId: string }>({
     hostname: "127.0.0.1",
@@ -124,6 +127,13 @@ async function startFakeLiveVoiceServer() {
       const attachMatch = /^\/v1\/live\/sessions\/([^/]+)\/attach$/u.exec(url.pathname);
       if (attachMatch && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
         const callId = decodeURIComponent(attachMatch[1]!);
+        if (attachGate) {
+          await attachGate;
+        }
+        if (attachRejectStatus !== null && (attachRejectCount === null || attachRejectCount > 0)) {
+          if (attachRejectCount !== null) attachRejectCount -= 1;
+          return new Response("Sideband unavailable", { status: attachRejectStatus });
+        }
         if (srv.upgrade(request, { data: { callId } })) {
           return undefined;
         }
@@ -185,6 +195,11 @@ async function startFakeLiveVoiceServer() {
       const socket = sockets.get(callId);
       if (!socket) throw new Error(`No active sideband socket for ${callId}`);
       socket.send(JSON.stringify(event));
+    },
+    setAttachBehavior(options: { gate?: Promise<void> | null; rejectStatus?: number | null; rejectCount?: number | null }) {
+      attachGate = options.gate ?? null;
+      attachRejectStatus = options.rejectStatus ?? null;
+      attachRejectCount = options.rejectCount ?? null;
     },
     async [Symbol.asyncDispose]() {
       await server.stop(true);
@@ -1144,6 +1159,80 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
       part.text.includes(spokenNote) || part.text.includes(spokenReply)))).toBe(false);
 
     await closeLiveSession(application, postRestoreSession.call.id, clientId);
+
+    // Parallel sideband attach: SDP answer returns while /attach is still in flight,
+    // and early outbound media context updates flush once sideband opens.
+    const delayedAttach = Promise.withResolvers<void>();
+    fakeLive.setAttachBehavior({ gate: delayedAttach.promise });
+    try {
+      const parallelSession = await startLiveSession(application, clientId, 4, { view: "chat", chatId });
+      expect(parallelSession.sdp).toBe(FAKE_ANSWER_SDP);
+      const parallelProviderCallId = fakeLive.calls.at(-1)!.callId;
+
+      await application.json(`/api/voice/live/${parallelSession.call.id}/media`, {
+        method: "POST",
+        body: JSON.stringify({
+          clientId,
+          videoSource: "screen",
+          videoLabel: "Main Display",
+          appAudioActive: true,
+          appAudioLabel: "Microsoft Teams",
+        }),
+      });
+
+      delayedAttach.resolve();
+      await fakeLive.waitForSideband(parallelProviderCallId);
+      await pollUntil(
+        () => fakeLive.sidebandEvents.filter((entry) => entry.callId === parallelProviderCallId),
+        (events) => events.some((entry) =>
+          entry.event.type === "session.thinking.append"
+          && entry.event.content?.includes("Microsoft Teams")
+          && entry.event.content.includes("Main Display")),
+        { description: "queued media context flushed after parallel sideband attach" },
+      );
+
+      await closeLiveSession(application, parallelSession.call.id, clientId);
+    } finally {
+      delayedAttach.resolve();
+      fakeLive.setAttachBehavior({});
+    }
+
+    // Parallel sideband attach failure transitions the call cleanly to failed.
+    fakeLive.setAttachBehavior({ rejectStatus: 503 });
+    try {
+      const failedAttachSession = await startLiveSession(application, clientId, 5, { view: "chat", chatId });
+      const failedState = await pollUntil(
+        async () => (await application.json<{ status: string; error: string | null }>(
+          `/api/voice/live/${failedAttachSession.call.id}`,
+        )).data,
+        (state) => state.status === "failed",
+        { description: "call failed state after sideband attach rejection" },
+      );
+      expect(failedState.error).toBeTruthy();
+    } finally {
+      fakeLive.setAttachBehavior({});
+    }
+
+    // Stopping while initial sideband attach is pending and then fails still runs
+    // the bounded cleanup attachment so the provider session receives session.close.
+    const stopRaceGate = Promise.withResolvers<void>();
+    fakeLive.setAttachBehavior({ gate: stopRaceGate.promise, rejectStatus: 503, rejectCount: 1 });
+    try {
+      const stopRaceSession = await startLiveSession(application, clientId, 6, { view: "chat", chatId });
+      const stopRaceProviderCallId = fakeLive.calls.at(-1)!.callId;
+      const closePromise = application.json<{ status: string; error: string | null }>(
+        `/api/voice/live/${stopRaceSession.call.id}/close`,
+        { method: "POST", body: JSON.stringify({ clientId }) },
+      );
+      stopRaceGate.resolve();
+      const closed = (await closePromise).data;
+      expect(closed.status).toBe("closed");
+      expect(closed.error).toBeNull();
+      expect(fakeLive.cancelledCallIds).toContain(stopRaceProviderCallId);
+    } finally {
+      stopRaceGate.resolve();
+      fakeLive.setAttachBehavior({});
+    }
   } catch (error) {
     console.error(await application.diagnostics().catch((cause) => cause));
     throw error;

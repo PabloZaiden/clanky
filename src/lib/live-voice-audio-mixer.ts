@@ -694,7 +694,10 @@ export class LiveVoiceAudioMixer {
   private workletNode?: AudioWorkletNode;
   private refCaptureNode?: AudioWorkletNode;
   private workletUrl?: string;
+  private workletInitialized = false;
+  private externalAudioEnabled = false;
   private scheduledNextTime = 0;
+  private remoteReferenceStream?: MediaStream;
   private referenceSource?: MediaStreamAudioSourceNode;
   private referenceAnalyser?: AnalyserNode;
   private referenceSinkGain?: GainNode;
@@ -729,7 +732,6 @@ export class LiveVoiceAudioMixer {
 
     // Keep AudioContext running even if created before/around user gesture.
     void this.context.resume().catch(() => {});
-    this.initWorklet();
     this.startMonitorLoop();
   }
 
@@ -759,10 +761,31 @@ export class LiveVoiceAudioMixer {
   }
 
   /**
+   * Lazily initializes the AudioWorklet and anti-echo reference capture when
+   * external application audio is enabled, avoiding startup work on mic-only calls.
+   */
+  prepareExternalAudio(): void {
+    if (this.disposed) return;
+    const wasEnabled = this.externalAudioEnabled;
+    this.externalAudioEnabled = true;
+    this.initWorklet();
+    if (!wasEnabled && this.remoteReferenceStream && !this.referenceSource) {
+      this.connectReferenceNodes(this.remoteReferenceStream);
+    }
+  }
+
+  /**
    * Connects Clanky's outgoing WebRTC remote audio stream as the anti-echo reference.
    */
   attachReferenceStream(remoteStream: MediaStream): void {
     if (this.disposed) return;
+    this.remoteReferenceStream = remoteStream;
+    this.disconnectReferenceNodes();
+    if (!this.externalAudioEnabled) return;
+    this.connectReferenceNodes(remoteStream);
+  }
+
+  private disconnectReferenceNodes(): void {
     if (this.refCaptureNode) this.refCaptureNode.port.onmessage = null;
     try { this.referenceSource?.disconnect(); } catch {}
     try { this.referenceAnalyser?.disconnect(); } catch {}
@@ -774,6 +797,9 @@ export class LiveVoiceAudioMixer {
     this.referenceSinkGain = undefined;
     this.refPcmActive = false;
     this.suppressor.reset();
+  }
+
+  private connectReferenceNodes(remoteStream: MediaStream): void {
     if (!remoteStream.getAudioTracks().length) return;
     this.referenceSource = this.context.createMediaStreamSource(remoteStream);
     this.referenceAnalyser = this.context.createAnalyser();
@@ -817,6 +843,7 @@ export class LiveVoiceAudioMixer {
    */
   pushExternalPcm(samples: Float32Array<ArrayBuffer>, sampleRate: number): void {
     if (this.disposed || !samples.length) return;
+    this.prepareExternalAudio();
     if (this.context.state === "suspended") {
       void this.context.resume().catch(() => {});
     }
@@ -870,6 +897,7 @@ export class LiveVoiceAudioMixer {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    this.remoteReferenceStream = undefined;
     clearInterval(this.monitorTimer);
     this.monitorTimer = undefined;
     this.detachExternalAudio();
@@ -890,6 +918,8 @@ export class LiveVoiceAudioMixer {
   }
 
   private initWorklet(): void {
+    if (this.workletInitialized || this.disposed) return;
+    this.workletInitialized = true;
     if (!this.context.audioWorklet || typeof Blob === "undefined" || typeof URL === "undefined") {
       return;
     }

@@ -203,8 +203,15 @@ export async function createLiveVoiceSession(
 }
 
 export class LiveVoiceConnection {
+  private static readonly MAX_PENDING_OUTBOUND = 64;
+  private static readonly MAX_PENDING_OUTBOUND_BYTES = 1_000_000;
   private socket?: WebSocket;
+  private connecting = false;
+  private connectPromise?: Promise<void>;
+  private pendingOutbound: string[] = [];
+  private pendingOutboundBytes = 0;
   private closed = false;
+  private opened = false;
   private terminal = Promise.withResolvers<void>();
   private finalized = false;
   private transportClosed = false;
@@ -215,14 +222,36 @@ export class LiveVoiceConnection {
   }) {}
 
   get connected(): boolean { return this.socket?.readyState === WebSocket.OPEN; }
+  get wasOpened(): boolean { return this.opened; }
+  get isFinalized(): boolean { return this.finalized; }
+
+  async waitForConnect(timeoutMs = 10_000): Promise<void> {
+    if (!this.connectPromise) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.connectPromise,
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, Math.max(0, timeoutMs)); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   async connect(credentials: LiveVoiceCredentials, sessionId: string, signal: AbortSignal): Promise<void> {
     this.closed = false;
+    this.opened = false;
     this.finalized = false;
     this.transportClosed = false;
+    this.connecting = true;
+    this.pendingOutbound = [];
+    this.pendingOutboundBytes = 0;
     this.terminal = Promise.withResolvers<void>();
     const destination = buildVoiceV1Url(credentials.baseUrl, `live/sessions/${encodeURIComponent(sessionId)}/attach`);
-    if (signal.aborted) throw new DOMException("Live connection aborted.", "AbortError");
+    if (signal.aborted) {
+      this.connecting = false;
+      throw new DOMException("Live connection aborted.", "AbortError");
+    }
     const url = new URL(destination);
     url.protocol = "wss:";
     const BunWebSocket = WebSocket as {
@@ -233,40 +262,84 @@ export class LiveVoiceConnection {
       headers: { Authorization: `Bearer ${credentials.apiKey}`, "api-key": credentials.apiKey },
     });
     const ready = Promise.withResolvers<void>();
+    const connectSettled = ready.promise.then(() => {}, () => {});
+    this.connectPromise = connectSettled;
+    let opened = false;
     const abort = (): void => {
+      this.connecting = false;
       ready.reject(new DomainError("voice_provider_unreachable", "Live sideband could not connect."));
       this.dispose();
     };
     const timer = setTimeout(abort, 10_000);
     signal.addEventListener("abort", abort, { once: true });
-    socket.onopen = () => ready.resolve();
+    socket.onopen = () => {
+      opened = true;
+      this.opened = true;
+      this.connecting = false;
+      if (!this.closed && this.socket === socket && socket.readyState === WebSocket.OPEN) {
+        const queued = this.pendingOutbound;
+        this.pendingOutbound = [];
+        this.pendingOutboundBytes = 0;
+        for (const payload of queued) {
+          if (socket.bufferedAmount > LiveVoiceConnection.MAX_PENDING_OUTBOUND_BYTES) {
+            this.handlers.failure();
+            break;
+          }
+          socket.send(payload);
+        }
+      }
+      ready.resolve();
+    };
     socket.onerror = () => {
+      this.connecting = false;
+      this.pendingOutbound = [];
+      this.pendingOutboundBytes = 0;
       ready.reject(new DomainError("voice_provider_unreachable", "Live sideband connection failed."));
-      if (!this.closed) this.handlers.failure();
+      if (opened && !this.closed) this.handlers.failure();
     };
     socket.onclose = () => {
+      this.connecting = false;
+      this.pendingOutbound = [];
+      this.pendingOutboundBytes = 0;
       this.transportClosed = true;
       ready.reject(new DomainError("voice_provider_unreachable", "Live sideband closed before it connected."));
-      if (!this.finalized && !this.closed) this.handlers.failure();
+      if (opened && !this.finalized && !this.closed) this.handlers.failure();
       this.terminal.resolve();
     };
     socket.onmessage = (message) => this.receive(message);
     try {
       await ready.promise;
     } finally {
+      this.connecting = false;
+      if (this.connectPromise === connectSettled) this.connectPromise = undefined;
       clearTimeout(timer);
       signal.removeEventListener("abort", abort);
     }
   }
 
   send(event: Record<string, unknown>): void {
-    if (this.closed || this.socket?.readyState !== WebSocket.OPEN) {
+    if (this.closed) {
+      throw new DomainError("voice_provider_unreachable", "Live sideband is disconnected.");
+    }
+    const payload = JSON.stringify(event);
+    if (this.connecting && this.socket?.readyState === WebSocket.CONNECTING) {
+      if (
+        this.pendingOutbound.length >= LiveVoiceConnection.MAX_PENDING_OUTBOUND
+        || this.pendingOutboundBytes + payload.length > LiveVoiceConnection.MAX_PENDING_OUTBOUND_BYTES
+      ) {
+        throw new DomainError("voice_provider_response_too_large", "Live control connection is congested.");
+      }
+      this.pendingOutbound.push(payload);
+      this.pendingOutboundBytes += payload.length;
+      return;
+    }
+    if (this.socket?.readyState !== WebSocket.OPEN) {
       throw new DomainError("voice_provider_unreachable", "Live sideband is disconnected.");
     }
     if (this.socket.bufferedAmount > 1_000_000) {
       throw new DomainError("voice_provider_response_too_large", "Live control connection is congested.");
     }
-    this.socket.send(JSON.stringify(event));
+    this.socket.send(payload);
   }
 
   private receive(message: MessageEvent): void {
@@ -293,12 +366,28 @@ export class LiveVoiceConnection {
 
   async close(): Promise<boolean> {
     if (this.finalized) { this.dispose(); return true; }
+    const deadline = Date.now() + 10_000;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
+      if (this.connectPromise) {
+        const remaining = Math.max(0, deadline - Date.now());
+        await Promise.race([
+          this.connectPromise,
+          new Promise<void>((resolve) => { timer = setTimeout(resolve, remaining); }),
+        ]);
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (this.finalized) return true;
+      if (this.closed || this.socket?.readyState !== WebSocket.OPEN) {
+        log.warn("Live finalization was not confirmed", { reason: this.transportClosed ? "transport_closed" : "not_connected" });
+        return false;
+      }
       this.send({ type: "session.close" });
+      const remaining = Math.max(0, deadline - Date.now());
       await Promise.race([
         this.terminal.promise,
-        new Promise<void>((resolve) => { timer = setTimeout(resolve, 10_000); }),
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, remaining); }),
       ]);
       if (!this.finalized) log.warn("Live finalization was not confirmed", { reason: this.transportClosed ? "transport_closed" : "timeout" });
       return this.finalized;
@@ -310,6 +399,9 @@ export class LiveVoiceConnection {
 
   dispose(): void {
     this.closed = true;
+    this.connecting = false;
+    this.pendingOutbound = [];
+    this.pendingOutboundBytes = 0;
     const socket = this.socket;
     if (socket) {
       socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
