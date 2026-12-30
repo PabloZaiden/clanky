@@ -1,6 +1,6 @@
 import type { SidebarAction, SidebarNode, SidebarNodeSnapshot } from "@pablozaiden/webapp/web";
 import type { WebAppRootProps } from "@/platform/web/root-types";
-import { BellIcon, ChatIcon, ServerIcon, TerminalIcon, TrashIcon } from "../common";
+import { BellIcon, ChatIcon, QuickChatIcon, ServerIcon, TerminalIcon, TrashIcon } from "../common";
 import { AutomationIcon } from "../common/Icons";
 import { NameMark } from "../common/WorkspaceIdentity";
 import {
@@ -147,7 +147,7 @@ export function buildShellSidebarComposition(
         title: options.quickChatUnavailableReason ?? "Start Quick Chat",
         label: options.quickChatCreating ? "Creating..." : "Start Quick Chat",
         disabled: Boolean(options.quickChatUnavailableReason),
-        icon: "chat" as const,
+        icon: <QuickChatIcon size="size-5" />,
         systemImage: "bubble.left",
         onAction: options.onQuickChat,
       },

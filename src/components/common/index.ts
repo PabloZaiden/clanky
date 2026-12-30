@@ -44,6 +44,7 @@ export {
   PauseIcon,
   PlayIcon,
   PreviewIcon,
+  QuickChatIcon,
   QueuedMessagesIcon,
   RefreshIcon,
   SaveIcon,
