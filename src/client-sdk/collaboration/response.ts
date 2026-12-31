@@ -3,6 +3,12 @@
  */
 import { isReadRecord } from "./resource-read";
 import type { CollaborationResourceKind } from "@/shared/collaboration-reference";
+import {
+  decodeRetainedChatsCursor,
+  decodeRetainedChatSearchCursor,
+  encodeRetainedChatsCursor,
+  encodeRetainedChatSearchCursor,
+} from "@/contracts/schemas/retained-chats";
 
 const REFERENCE_FIELDS = {
   workspaceId: "workspace",
@@ -20,6 +26,7 @@ const REFERENCE_FIELDS = {
 
 export interface WorkspaceSourceResponseContext {
   resource: CollaborationResourceKind;
+  action?: string;
   controllerName?: string;
   qualify(resource: CollaborationResourceKind, id: string): string;
   qualifyUrl(path: string): string;
@@ -164,10 +171,80 @@ function isEntity(value: Record<string, unknown>): boolean {
       || isReadRecord(value["activity"]) && isReadRecord(value["binding"]));
 }
 
+function qualifyRetainedChatSummary(
+  value: Record<string, unknown>,
+  context: WorkspaceSourceResponseContext,
+): Record<string, unknown> {
+  const result = { ...value };
+  if (typeof result["id"] === "string") result["id"] = context.qualify("retained-chat", result["id"]);
+  if (typeof result["parentChatId"] === "string") {
+    result["parentChatId"] = context.qualify("retained-chat", result["parentChatId"]);
+  }
+  if (typeof result["workspaceId"] === "string") {
+    result["workspaceId"] = context.qualify("workspace", result["workspaceId"]);
+  }
+  if (Array.isArray(result["childChats"])) {
+    result["childChats"] = result["childChats"].map((child: unknown) =>
+      isReadRecord(child) ? qualifyRetainedChatSummary(child, context) : child);
+  }
+  return result;
+}
+
+function qualifyRetainedChatResponse(
+  value: unknown,
+  context: WorkspaceSourceResponseContext,
+): unknown {
+  if (!isReadRecord(value)) return value;
+  if (typeof value["id"] === "string" && typeof value["deletedAt"] === "string") {
+    return qualifyRetainedChatSummary(value, context);
+  }
+  const result = { ...value };
+  if (typeof result["chatId"] === "string") result["chatId"] = context.qualify("retained-chat", result["chatId"]);
+  if (typeof result["workspaceId"] === "string") result["workspaceId"] = context.qualify("workspace", result["workspaceId"]);
+  if (Array.isArray(result["items"])) {
+    result["items"] = result["items"].map((item: unknown) => {
+      if (!isReadRecord(item)) return item;
+      if (typeof item["id"] === "string" && typeof item["deletedAt"] === "string") {
+        return qualifyRetainedChatSummary(item, context);
+      }
+      if (typeof item["chatId"] === "string" && typeof item["matchKind"] === "string") {
+        const match: Record<string, unknown> = {
+          ...item,
+          chatId: context.qualify("retained-chat", item["chatId"]),
+        };
+        if (typeof match["workspaceId"] === "string") {
+          match["workspaceId"] = context.qualify("workspace", match["workspaceId"]);
+        }
+        return match;
+      }
+      return item;
+    });
+  }
+  if (typeof result["nextCursor"] === "string") {
+    if (context.action === "retained-chat-list") {
+      const cursor = decodeRetainedChatsCursor(result["nextCursor"]);
+      result["nextCursor"] = encodeRetainedChatsCursor({
+        ...cursor,
+        id: context.qualify("retained-chat", cursor.id),
+      });
+    } else if (context.action === "retained-chat-search") {
+      const cursor = decodeRetainedChatSearchCursor(result["nextCursor"]);
+      result["nextCursor"] = encodeRetainedChatSearchCursor({
+        ...cursor,
+        chatId: context.qualify("retained-chat", cursor.chatId),
+      });
+    }
+  }
+  return result;
+}
+
 export function qualifyWorkspaceResponse(
   value: unknown,
   context: WorkspaceSourceResponseContext,
 ): unknown {
+  if (context.resource === "retained-chat") {
+    return qualifyRetainedChatResponse(value, context);
+  }
   if (Array.isArray(value)) {
     return value.map((entry: unknown) => {
       if (!isReadRecord(entry)) return entry;

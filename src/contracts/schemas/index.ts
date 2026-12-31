@@ -303,6 +303,7 @@ export {
 } from "./mesh-tcp-tunnel";
 export * from "./resource-read";
 export * from "./chat-trash";
+export * from "./retained-chats";
 export * from "./stats";
 export * from "./collaboration";
 export * from "./workspace-mcp";

@@ -35,7 +35,9 @@ emptying Trash, expiration and workspace deletion, Clanky keeps an account-owned
 record of the chat title, project and model context, ordered messages (including
 questions and answers), tool names, categories and recorded statuses, and available
 usage statistics. This includes dependent chats and available native subagent
-transcripts. The record cannot be opened, shared, exported or restored as a chat.
+transcripts. The record cannot be restored or continued as a chat, and has no
+dedicated UI screen, but authorized users and workspace collaborators can browse
+and search it read-only through `/api/retained-chats`.
 Anything pasted into a message remains in its text.
 
 The record excludes attachments, previews, rendered HTML, tool arguments and
@@ -114,3 +116,39 @@ treating the operation as complete. A chat removed despite incomplete external
 cleanup counts as deleted, not failed. Chat-record deletion failures do not
 prevent other selected chats from being processed. Details are bounded to the
 first 100 failures; the count includes every failure.
+
+## Retained history API
+
+Purged chat records remain queryable read-only through HTTP, `clanky api`, and
+Clanky Control:
+
+| Operation | Endpoint |
+| --- | --- |
+| List and filter retained chats | `GET /api/retained-chats` |
+| Search retained titles and messages | `GET /api/retained-chats/search` |
+| Read metadata, retained child chats, and native subagents | `GET /api/retained-chats/:id` |
+| Paginate retained messages and tool headers | `GET /api/retained-chats/:id/entries` |
+| Paginate per-turn timing, model, and usage statistics | `GET /api/retained-chats/:id/turns` |
+
+All retained-chat routes exclude private chats, chats in private workspaces, and
+descendants of private chats by default (`includePrivate=false`). Pass
+`includePrivate=true` to include them.
+
+- `GET /api/retained-chats` returns `{ items, nextCursor }` (`limit` 1-100,
+  default 30) sorted by `deletedAt` (default) or `createdAt`. Filters include
+  `workspaceId`, `parentChatId`, `sourceKind` (`workspace` or `execution_host`),
+  `scope` (`workspace`, `subagent`, `side_chat`, `all`; defaults to `workspace`,
+  or `all` when `parentChatId` is supplied), `harnessAdapter`, `model`, `from`,
+  `until`, and title substring `q`.
+- `GET /api/retained-chats/search` requires `q` and returns `{ items, nextCursor }`
+  matching chat titles and/or message text (`in=all|title|messages`, optional
+  `role`, `workspaceId`, `sourceKind`, `scope`, `from`, `until`) with contextual snippets.
+- `GET /api/retained-chats/:id/entries` paginates ordered messages and tool
+  headers (`order=asc|desc`, `kind`, `role`, `subagentId`, `fromSequence`,
+  `toSequence`).
+- Workspace-scoped control grants and [shared workspace collaborators](workspace-collaboration.md)
+  can query retained history for their authorized workspace(s), with opaque
+  remote references and `X-Clanky-Partial: true` when a remote origin is
+  unavailable. Account-wide callers also see direct-host chats and chats whose
+  original workspace was deleted (with the preserved `workspaceName`).
+

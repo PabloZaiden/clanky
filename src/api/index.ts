@@ -19,6 +19,7 @@ import { sshKeyAccessRoutes } from "./ssh-key-access";
 import { workerUpdateRoutes } from "./worker-update-jobs";
 import { chatsRoutes } from "./chats/index";
 import { trashRoutes } from "./trash";
+import { retainedChatsRoutes } from "./retained-chats";
 import { statsRoutes } from "./stats";
 import { automationsRoutes } from "./automations";
 import { previewRoutes } from "./previews";
@@ -54,6 +55,7 @@ export const nativeApiRoutes = {
   ...workerUpdateRoutes,
   ...chatsRoutes,
   ...trashRoutes,
+  ...retainedChatsRoutes,
   ...statsRoutes,
   ...automationsRoutes,
   ...previewRoutes,

@@ -1,5 +1,16 @@
 import type { SqlExecutor } from "./sql-connection";
 
+export function chatRetentionIndexes(): string[] {
+  return [
+    `CREATE INDEX IF NOT EXISTS idx_retained_chats_user_deleted ON retained_chats(user_id, deleted_at DESC, chat_id DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_retained_chats_user_created ON retained_chats(user_id, created_at DESC, chat_id DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_retained_chats_user_workspace_deleted ON retained_chats(user_id, workspace_id, deleted_at DESC, chat_id DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_retained_chats_user_parent ON retained_chats(user_id, parent_chat_id) WHERE parent_chat_id IS NOT NULL`,
+    `CREATE INDEX IF NOT EXISTS idx_retained_chat_entries_chat_order ON retained_chat_entries(user_id, chat_id, subagent_id, timestamp, sequence, entry_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_chat_turn_stats_chat_time ON chat_turn_stats(user_id, chat_id, started_at, turn_id)`,
+  ];
+}
+
 // These records belong to the account, not to the removable workspace or chat.
 export function chatRetentionSchema(dialect: SqlExecutor["dialect"]): string[] {
   const text = dialect === "postgres" ? 'TEXT COLLATE "C"' : "TEXT";
@@ -65,5 +76,6 @@ export function chatRetentionSchema(dialect: SqlExecutor["dialect"]): string[] {
       PRIMARY KEY (user_id, chat_id, turn_id)
     )`,
     `CREATE INDEX IF NOT EXISTS idx_chat_turn_stats_time ON chat_turn_stats(user_id, started_at)`,
+    ...chatRetentionIndexes(),
   ];
 }

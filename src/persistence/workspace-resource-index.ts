@@ -10,6 +10,7 @@ interface WorkspaceResourceRow {
 const RESOURCE_QUERIES: Readonly<Record<string, string>> = {
   workspace: `SELECT id AS "workspaceId" FROM workspaces WHERE id = $1 AND user_id = $2`,
   chat: `SELECT workspace_id AS "workspaceId" FROM chats WHERE id = $1 AND user_id = $2 AND source_kind = 'workspace'`,
+  "retained-chat": `SELECT workspace_id AS "workspaceId" FROM retained_chats WHERE chat_id = $1 AND user_id = $2 AND workspace_id IS NOT NULL`,
   subagent: `SELECT c.workspace_id AS "workspaceId"
     FROM harness_subagents s
     JOIN chats c ON c.id = s.chat_id AND c.user_id = s.user_id AND c.deleted_at IS NULL

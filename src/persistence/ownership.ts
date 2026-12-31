@@ -8,11 +8,12 @@ import { DomainError } from "../domain/domain-error";
 import { getSqlExecutor } from "./database";
 import type { SqlExecutor } from "./sql-connection";
 
-export type WorkspacePersistenceResource = "workspace" | "chat" | "automation" | "automation-run" | "terminal" | "preview" | "subagent";
+export type WorkspacePersistenceResource = "workspace" | "chat" | "retained-chat" | "automation" | "automation-run" | "terminal" | "preview" | "subagent";
 
 const RESOURCE_BINDINGS: Record<WorkspacePersistenceResource, string> = {
   workspace: "SELECT user_id AS owner, id AS workspace FROM workspaces WHERE id = $1",
   chat: "SELECT user_id AS owner, workspace_id AS workspace FROM chats WHERE id = $1",
+  "retained-chat": "SELECT user_id AS owner, workspace_id AS workspace FROM retained_chats WHERE chat_id = $1",
   automation: "SELECT user_id AS owner, workspace_id AS workspace FROM automations WHERE id = $1",
   "automation-run": "SELECT run.user_id AS owner, automation.workspace_id AS workspace FROM automation_runs run JOIN automations automation ON automation.id = run.automation_id AND automation.user_id = run.user_id WHERE run.id = $1",
   terminal: "SELECT user_id AS owner, workspace_id AS workspace FROM terminal_sessions WHERE id = $1",

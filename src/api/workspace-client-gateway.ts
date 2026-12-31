@@ -8,7 +8,19 @@ import type { WebAppServer } from "@/platform/server";
 import { WorkspaceClientEnrollmentSchema } from "@/contracts/schemas/mesh-client";
 import { CollaborationGuestGrantSchema } from "@/contracts/schemas/collaboration";
 import { ChatTrashPageSchema, ChatTrashQuerySchema, type ChatTrashPage } from "@/contracts/schemas/chat-trash";
+import {
+  RetainedChatSearchPageSchema,
+  RetainedChatSearchQuerySchema,
+  RetainedChatsPageSchema,
+  RetainedChatsQuerySchema,
+  type RetainedChatSearchPage,
+  type RetainedChatsPage,
+} from "@/contracts/schemas/retained-chats";
 import { mergeChatTrashPages } from "../client-sdk/collaboration/trash-pagination";
+import {
+  mergeRetainedChatSearchPages,
+  mergeRetainedChatsPages,
+} from "../client-sdk/collaboration/retained-chat-pagination";
 import { MESH_RELAY_CLIENT_ENROLLMENT_PATH } from "@/shared/mesh-relay";
 import type { ClankyRealtimeEvent } from "@/shared/realtime";
 import { runWithCollaborationActor, runWithCurrentUser } from "../context/user-context";
@@ -114,7 +126,11 @@ export async function dispatchWorkspaceClient(request: Request): Promise<Respons
           }
           const results: unknown[] = [];
           const trash: ChatTrashPage[] = [];
-          const pagedTrash = invocation.operation.delegation.action === "trash-list";
+          const retainedChats: RetainedChatsPage[] = [];
+          const retainedSearch: RetainedChatSearchPage[] = [];
+          const pagedTrash = action === "trash-list";
+          const pagedRetainedChats = action === "retained-chat-list";
+          const pagedRetainedSearch = action === "retained-chat-search";
           for (const workspaceId of invocation.authorization.workspaceIds) {
             const result = await collaborationService.withWorkspaceAccess(workspaceId, async () => {
               await authorizeWorkspaceOperation({
@@ -132,14 +148,37 @@ export async function dispatchWorkspaceClient(request: Request): Promise<Respons
               trash.push(page.data);
               continue;
             }
+            if (pagedRetainedChats) {
+              const page = RetainedChatsPageSchema.safeParse(value);
+              if (!page.success) throw new DomainError("collaboration_response_invalid", "The delegated retained chats page is invalid.");
+              retainedChats.push(page.data);
+              continue;
+            }
+            if (pagedRetainedSearch) {
+              const page = RetainedChatSearchPageSchema.safeParse(value);
+              if (!page.success) throw new DomainError("collaboration_response_invalid", "The delegated retained chat search page is invalid.");
+              retainedSearch.push(page.data);
+              continue;
+            }
             if (!Array.isArray(value)) {
               throw new DomainError("collaboration_response_invalid", "The delegated collection has an invalid response.");
             }
             results.push(...value);
           }
-          return Response.json(pagedTrash
-            ? mergeChatTrashPages(trash, ChatTrashQuerySchema.parse(Object.fromEntries(new URL(inner.url).searchParams)).limit)
-            : results);
+          if (pagedTrash) {
+            return Response.json(
+              mergeChatTrashPages(trash, ChatTrashQuerySchema.parse(Object.fromEntries(new URL(inner.url).searchParams)).limit),
+            );
+          }
+          if (pagedRetainedChats) {
+            const parsedQuery = RetainedChatsQuerySchema.parse(Object.fromEntries(new URL(inner.url).searchParams));
+            return Response.json(mergeRetainedChatsPages(retainedChats, parsedQuery.limit, parsedQuery.sort));
+          }
+          if (pagedRetainedSearch) {
+            const parsedQuery = RetainedChatSearchQuerySchema.parse(Object.fromEntries(new URL(inner.url).searchParams));
+            return Response.json(mergeRetainedChatSearchPages(retainedSearch, parsedQuery.limit));
+          }
+          return Response.json(results);
         },
       }),
     ));

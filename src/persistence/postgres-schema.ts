@@ -1,5 +1,5 @@
 import type { SqlExecutor } from "./sql-connection";
-import { chatRetentionSchema } from "./chat-retention-schema";
+import { chatRetentionIndexes, chatRetentionSchema } from "./chat-retention-schema";
 import { automationWorkflowSchema } from "./automations/schema";
 import { chatAgentProfileSchema } from "./chat-agent-bundles";
 import {
@@ -9,7 +9,7 @@ import {
 } from "./home-dispatches";
 import { liveVoiceContextsSchema, migrateLiveVoiceContextsPostgres } from "./live-voice-contexts";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 129;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 130;
 
 const attachmentSchemaV115 = (guard: "" | " IF NOT EXISTS") => ({
   blobs: `CREATE TABLE${guard} attachment_blobs (
@@ -1549,5 +1549,11 @@ export async function upgradeControllerPostgresFrom127(transaction: SqlExecutor)
 export async function upgradeControllerPostgresFrom128(transaction: SqlExecutor): Promise<void> {
   if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
   await migrateHomeDispatchPendingRemoteReleasePostgres(transaction);
+  await recordPostgresUpgrade(transaction, 129);
+}
+
+export async function upgradeControllerPostgresFrom129(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  for (const statement of chatRetentionIndexes()) await transaction.run(statement);
   await recordPostgresUpgrade(transaction, CONTROLLER_POSTGRES_SCHEMA_VERSION);
 }
