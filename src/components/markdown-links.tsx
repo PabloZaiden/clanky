@@ -1,6 +1,10 @@
 import { memo, useState, type ReactNode } from "react";
 import { GitHubReferenceQueryItemSchema } from "@/contracts/schemas/github-references";
-import { GitHubReferenceLink, useGitHubReference } from "./log-viewer/github-reference-links";
+import {
+  GitHubReferenceLink,
+  useGitHubReference,
+  useGitHubReferenceVisibility,
+} from "./log-viewer/github-reference-links";
 
 const GITHUB_RESERVED_ROOTS = new Set([
   "about",
@@ -267,37 +271,53 @@ function ExternalLinkFavicon({ url }: { url: URL }) {
   );
 }
 
+type EnrichableGitHubLink =
+  | Extract<ParsedGitHubLink, { number: string }>
+  | Extract<ParsedGitHubLink, { kind: "run" }>;
+
 const EnrichedGitHubExternalLink = memo(function EnrichedGitHubExternalLink({
   href,
   parsedGitHub,
+  isRawUrl,
+  children,
   deferred = false,
 }: {
   href: string;
-  parsedGitHub: Extract<ParsedGitHubLink, { number: string }>;
+  parsedGitHub: EnrichableGitHubLink;
+  isRawUrl: boolean;
+  children: ReactNode;
   deferred?: boolean;
 }) {
-  const parsedQuery = GitHubReferenceQueryItemSchema.safeParse({
-    repository: `${parsedGitHub.owner}/${parsedGitHub.repo}`,
-    number: Number(parsedGitHub.number),
-  });
+  const isRun = parsedGitHub.kind === "run";
+  const { ref: visibilityRef, visible } = useGitHubReferenceVisibility(isRun);
+  const queryKind = isRun ? "run" : "issue_or_pr";
+  const parsedQuery = GitHubReferenceQueryItemSchema.safeParse(
+    parsedGitHub.kind === "run"
+      ? { kind: "run", repository: `${parsedGitHub.owner}/${parsedGitHub.repo}`, number: Number(parsedGitHub.runId) }
+      : { repository: `${parsedGitHub.owner}/${parsedGitHub.repo}`, number: Number(parsedGitHub.number) },
+  );
   const resolution = useGitHubReference(
     parsedQuery.success ? (parsedQuery.data.repository ?? null) : null,
     parsedQuery.success ? parsedQuery.data.number : 0,
-    deferred || !parsedQuery.success,
+    deferred || !parsedQuery.success || (isRun && !visible),
+    queryKind,
   );
 
   if (resolution?.status === "found") {
     return (
       <GitHubReferenceLink
+        linkRef={isRun ? visibilityRef : undefined}
         item={resolution.item}
         showRepository={true}
         hrefOverride={href}
+        customLabel={isRawUrl ? undefined : children}
       />
     );
   }
 
   return (
     <a
+      ref={isRun ? visibilityRef : undefined}
       href={href}
       target="_blank"
       rel="noopener noreferrer"
@@ -308,7 +328,7 @@ const EnrichedGitHubExternalLink = memo(function EnrichedGitHubExternalLink({
       <span className="mr-1 inline-flex align-[-0.14em] no-underline">
         <GitHubIcon />
       </span>
-      {renderGitHubLabel(parsedGitHub)}
+      {isRawUrl ? renderGitHubLabel(parsedGitHub) : children}
     </a>
   );
 });
@@ -342,13 +362,19 @@ export function MarkdownExternalLink({
   const parsedGitHub = github ? parseGitHubUrl(parsedUrl) : null;
   const isRawUrl = Boolean(parsedGitHub && isRawUrlText(children, href));
 
-  if (isRawUrl && parsedGitHub && (parsedGitHub.kind === "pr" || parsedGitHub.kind === "issue")) {
+  if (
+    parsedGitHub
+    && (parsedGitHub.kind === "pr" || parsedGitHub.kind === "issue" || parsedGitHub.kind === "run")
+  ) {
     return (
       <EnrichedGitHubExternalLink
         href={href}
         parsedGitHub={parsedGitHub}
+        isRawUrl={isRawUrl}
         deferred={deferGitHubReference}
-      />
+      >
+        {children}
+      </EnrichedGitHubExternalLink>
     );
   }
 

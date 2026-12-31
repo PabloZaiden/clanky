@@ -126,7 +126,7 @@ export const chatsDirectoryRoutes = defineRoutes({
     delegation: workspaceOperation("chat"),
     auth: "user",
     sameOrigin: "mutations",
-    description: "Resolve a batch of GitHub pull request or issue references (#number or owner/repo#number) through the chat's execution host with server-side caching.",
+    description: "Resolve a batch of GitHub pull request, issue, or Actions workflow run references through the chat's execution host with server-side caching.",
     operations: {
       POST: {
         requestSchema: ResolveChatGitHubReferencesRequestSchema,
@@ -147,7 +147,9 @@ export const chatsDirectoryRoutes = defineRoutes({
         return errorResponse("validation_error", "Provide between 1 and 40 valid GitHub references.", 400);
       }
       return readChatDirectory(chatId, async () => Response.json(
-        await chatManager.resolveGitHubReferences(chatId, parsed.data.references),
+        await chatManager.resolveGitHubReferences(chatId, parsed.data.references, {
+          forceRefresh: parsed.data.forceRefresh,
+        }),
       ));
     },
   },

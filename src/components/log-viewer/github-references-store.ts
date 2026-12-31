@@ -2,7 +2,9 @@ import {
   formatGitHubReferenceKey,
   GITHUB_REFERENCE_MAX_BATCH,
   GitHubReferenceQueryItemSchema,
+  isGitHubReferenceStateActive,
   type GitHubReferenceQueryItem,
+  type GitHubReferenceQueryKind,
   type GitHubReferenceResolution,
   type ResolveChatGitHubReferencesResponse,
 } from "@/contracts/schemas/github-references";
@@ -10,16 +12,20 @@ import { getDemoStorage } from "../../client-sdk/demo/storage";
 import { apiRequest } from "../../lib/api-client";
 
 const BATCH_DELAY_MS = 60;
+const ACTIVE_RUN_TTL_MS = 45_000;
+const COMPLETED_RUN_TTL_MS = 60 * 60_000;
 const OPEN_TTL_MS = 5 * 60_000;
 const SETTLED_TTL_MS = 30 * 60_000;
 const NOT_FOUND_TTL_MS = 15 * 60_000;
 const UNAVAILABLE_COOLDOWN_MS = 2 * 60_000;
 const DEFAULT_REPO_TTL_MS = 5 * 60_000;
+const MIN_PERIODIC_DELAY_MS = 1_000;
 const MAX_CLIENT_CACHE_ENTRIES = 1_000;
 
 interface CachedClientEntry {
   resolution: GitHubReferenceResolution;
   expiresAt: number;
+  seq: number;
 }
 
 interface ChatScopeMeta {
@@ -34,6 +40,7 @@ interface ActiveReferenceDemand {
   chatId: string;
   chatScopeKey: string;
   explicitScopeKey: string;
+  kind: GitHubReferenceQueryKind;
   repository: string | null;
   number: number;
   count: number;
@@ -52,24 +59,94 @@ function ttlForClientResolution(resolution: GitHubReferenceResolution): number |
     return NOT_FOUND_TTL_MS;
   }
   if (resolution.status === "found") {
-    return resolution.item.state === "open" || resolution.item.state === "draft"
+    if (resolution.item.kind === "run") {
+      return isGitHubReferenceStateActive(resolution.item.state)
+        ? ACTIVE_RUN_TTL_MS
+        : COMPLETED_RUN_TTL_MS;
+    }
+    return isGitHubReferenceStateActive(resolution.item.state)
       ? OPEN_TTL_MS
       : SETTLED_TTL_MS;
   }
   return null;
 }
 
-function entryKey(scopeKey: string, refKey: string): string {
+function scopedEntryKey(scopeKey: string, refKey: string): string {
   return `${scopeKey}\0${refKey}`;
 }
 
+function globalListenerKey(refKey: string): string {
+  return `global\0${refKey}`;
+}
+
+function bareListenerKey(chatScopeKey: string, refKey: string): string {
+  return `bare\0${chatScopeKey}\0${refKey}`;
+}
+
+function isDocumentVisible(): boolean {
+  return typeof document === "undefined" || document.visibilityState !== "hidden";
+}
+
+function parseExplicitRefKey(refKey: string): { kind: GitHubReferenceQueryKind; repository: string; number: number } | null {
+  const runMarker = refKey.lastIndexOf("#run:");
+  if (runMarker > 0) {
+    const repository = refKey.slice(0, runMarker);
+    const number = Number(refKey.slice(runMarker + 5));
+    if (repository && Number.isSafeInteger(number) && number > 0) {
+      return { kind: "run", repository, number };
+    }
+    return null;
+  }
+  const hashIndex = refKey.lastIndexOf("#");
+  if (hashIndex > 0) {
+    const repository = refKey.slice(0, hashIndex);
+    const number = Number(refKey.slice(hashIndex + 1));
+    if (repository && Number.isSafeInteger(number) && number > 0) {
+      return { kind: "issue_or_pr", repository, number };
+    }
+  }
+  return null;
+}
+
 export class GitHubReferencesClientStore {
-  private readonly cache = new Map<string, CachedClientEntry>();
+  /** Instance-wide shared cache for positive (`found`) explicit references across all chats/workspaces. */
+  private readonly foundCache = new Map<string, CachedClientEntry>();
+  /** Scoped cache for bare `#123` references and negative (`not_found`) lookups. */
+  private readonly scopedCache = new Map<string, CachedClientEntry>();
   private readonly chatMeta = new Map<string, ChatScopeMeta>();
   private readonly activeDemands = new Map<string, Map<string, ActiveReferenceDemand>>();
   private readonly inFlight = new Set<string>();
   private readonly pendingBatches = new Map<string, PendingBatch>();
   private readonly listeners = new Map<string, Set<() => void>>();
+  private periodicTimer: ReturnType<typeof setTimeout> | null = null;
+  private visibilityBound = false;
+  private cacheSeq = 0;
+
+  private ensureVisibilityListeners(): void {
+    if (this.visibilityBound || typeof document === "undefined") {
+      return;
+    }
+    this.visibilityBound = true;
+    const onForeground = () => {
+      if (!isDocumentVisible()) {
+        this.clearPeriodicTimer();
+        return;
+      }
+      this.revalidateStaleDemands(true);
+      this.schedulePeriodicRefresh();
+    };
+    document.addEventListener("visibilitychange", onForeground);
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", onForeground);
+    }
+  }
+
+  private clearPeriodicTimer(): void {
+    if (this.periodicTimer !== null) {
+      clearTimeout(this.periodicTimer);
+      this.periodicTimer = null;
+    }
+  }
 
   private getOrCreateChatMeta(chatScopeKey: string): ChatScopeMeta {
     let meta = this.chatMeta.get(chatScopeKey);
@@ -97,50 +174,82 @@ export class GitHubReferencesClientStore {
     return meta.defaultRepository;
   }
 
-  private primaryEntryKey(
+  private listenerKeyFor(
     chatScopeKey: string,
-    explicitScopeKey: string,
     repository: string | null,
     number: number,
+    kind: GitHubReferenceQueryKind,
   ): string {
-    const refKey = formatGitHubReferenceKey(repository, number);
-    return entryKey(repository ? explicitScopeKey : chatScopeKey, refKey);
+    const refKey = formatGitHubReferenceKey(repository, number, kind);
+    return repository ? globalListenerKey(refKey) : bareListenerKey(chatScopeKey, refKey);
   }
 
-  private resolveEffectiveKey(
+  private inFlightKeyFor(
+    chatScopeKey: string,
+    repository: string | null,
+    number: number,
+    kind: GitHubReferenceQueryKind,
+  ): string {
+    return `${chatScopeKey}\0${formatGitHubReferenceKey(repository, number, kind)}`;
+  }
+
+  private setBoundedMapEntry(
+    map: Map<string, CachedClientEntry>,
+    key: string,
+    resolution: GitHubReferenceResolution,
+    ttlMs: number,
+    now: number,
+  ): void {
+    if (map.has(key)) {
+      map.delete(key);
+    }
+    map.set(key, { resolution, expiresAt: now + ttlMs, seq: ++this.cacheSeq });
+    while (map.size > MAX_CLIENT_CACHE_ENTRIES) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+  }
+
+  private lookupCacheEntry(
     chatScopeKey: string,
     explicitScopeKey: string,
     repository: string | null,
     number: number,
+    kind: GitHubReferenceQueryKind,
     now: number,
-  ): { primaryKey: string; aliasKey: string | null } {
-    const primaryKey = this.primaryEntryKey(chatScopeKey, explicitScopeKey, repository, number);
-    const defaultRepo = this.getKnownDefaultRepository(chatScopeKey, now);
-    if (!repository && defaultRepo) {
-      return {
-        primaryKey,
-        aliasKey: entryKey(explicitScopeKey, formatGitHubReferenceKey(defaultRepo, number)),
-      };
+  ): CachedClientEntry | null {
+    const refKey = formatGitHubReferenceKey(repository, number, kind);
+    if (repository) {
+      const found = this.foundCache.get(refKey);
+      const scoped = this.scopedCache.get(scopedEntryKey(explicitScopeKey, refKey));
+      if (scoped && scoped.resolution.status === "not_found" && (!found || scoped.seq >= found.seq)) {
+        return scoped.expiresAt > now ? scoped : null;
+      }
+      if (found) {
+        return found;
+      }
+      if (scoped && (scoped.resolution.status === "found" || scoped.expiresAt > now)) {
+        return scoped;
+      }
+      return null;
     }
-    if (repository && defaultRepo && repository.toLowerCase() === defaultRepo.toLowerCase()) {
-      return {
-        primaryKey,
-        aliasKey: entryKey(chatScopeKey, formatGitHubReferenceKey(null, number)),
-      };
-    }
-    return { primaryKey, aliasKey: null };
-  }
 
-  private setCacheEntry(key: string, resolution: GitHubReferenceResolution, ttlMs: number, now: number): void {
-    if (this.cache.has(key)) {
-      this.cache.delete(key);
+    const bare = this.scopedCache.get(scopedEntryKey(chatScopeKey, refKey));
+    const defaultRepo = kind === "issue_or_pr" ? this.getKnownDefaultRepository(chatScopeKey, now) : undefined;
+    const explicitFound = defaultRepo
+      ? this.foundCache.get(formatGitHubReferenceKey(defaultRepo, number, "issue_or_pr"))
+      : undefined;
+    if (bare && bare.resolution.status === "not_found" && (!explicitFound || bare.seq >= explicitFound.seq)) {
+      return bare.expiresAt > now ? bare : null;
     }
-    this.cache.set(key, { resolution, expiresAt: now + ttlMs });
-    while (this.cache.size > MAX_CLIENT_CACHE_ENTRIES) {
-      const oldestKey = this.cache.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.cache.delete(oldestKey);
+    if (bare && bare.resolution.status === "found" && (!explicitFound || bare.seq >= explicitFound.seq)) {
+      return bare;
     }
+    if (explicitFound) {
+      return explicitFound;
+    }
+    return null;
   }
 
   private notifyKey(key: string): void {
@@ -184,18 +293,107 @@ export class GitHubReferencesClientStore {
         this.scheduleCooldownRetry(chatScopeKey, retryNow);
         return;
       }
-      this.retryActiveDemands(chatScopeKey, retryNow);
+      if (isDocumentVisible()) {
+        this.retryActiveDemands(chatScopeKey, retryNow);
+      }
     }, delayMs);
+  }
+
+  private schedulePeriodicRefresh(): void {
+    this.clearPeriodicTimer();
+    if (!isDocumentVisible() || this.activeDemands.size === 0) {
+      return;
+    }
+
+    const now = Date.now();
+    let earliestDueAt = Number.POSITIVE_INFINITY;
+
+    for (const [chatScopeKey, scopeDemands] of this.activeDemands.entries()) {
+      const meta = this.chatMeta.get(chatScopeKey);
+      if (meta && meta.unavailableUntil > now) {
+        continue;
+      }
+      for (const demand of scopeDemands.values()) {
+        const cached = this.lookupCacheEntry(
+          demand.chatScopeKey,
+          demand.explicitScopeKey,
+          demand.repository,
+          demand.number,
+          demand.kind,
+          now,
+        );
+        // Only auto-refresh active items (open/draft PRs & issues, queued/in-progress runs).
+        if (!cached || cached.resolution.status !== "found") {
+          continue;
+        }
+        if (!isGitHubReferenceStateActive(cached.resolution.item.state)) {
+          continue;
+        }
+        if (cached.expiresAt < earliestDueAt) {
+          earliestDueAt = cached.expiresAt;
+        }
+      }
+    }
+
+    if (!Number.isFinite(earliestDueAt)) {
+      return;
+    }
+
+    const delayMs = Math.max(MIN_PERIODIC_DELAY_MS, earliestDueAt - now);
+    this.periodicTimer = setTimeout(() => {
+      this.periodicTimer = null;
+      if (!isDocumentVisible()) {
+        return;
+      }
+      this.revalidateStaleDemands(false);
+      this.schedulePeriodicRefresh();
+    }, delayMs);
+  }
+
+  private revalidateStaleDemands(includeSettledExpired: boolean): void {
+    const now = Date.now();
+    for (const scopeDemands of this.activeDemands.values()) {
+      for (const demand of scopeDemands.values()) {
+        const cached = this.lookupCacheEntry(
+          demand.chatScopeKey,
+          demand.explicitScopeKey,
+          demand.repository,
+          demand.number,
+          demand.kind,
+          now,
+        );
+        if (cached && cached.expiresAt > now) {
+          continue;
+        }
+        if (
+          !includeSettledExpired
+          && cached?.resolution.status === "found"
+          && !isGitHubReferenceStateActive(cached.resolution.item.state)
+        ) {
+          continue;
+        }
+        this.enqueueReference(
+          demand.chatId,
+          demand.chatScopeKey,
+          demand.explicitScopeKey,
+          demand.repository,
+          demand.number,
+          demand.kind,
+          now,
+        );
+      }
+    }
   }
 
   subscribe(
     chatScopeKey: string,
-    explicitScopeKey: string,
+    _explicitScopeKey: string,
     repository: string | null,
     number: number,
     listener: () => void,
+    kind: GitHubReferenceQueryKind = "issue_or_pr",
   ): () => void {
-    const key = this.primaryEntryKey(chatScopeKey, explicitScopeKey, repository, number);
+    const key = this.listenerKeyFor(chatScopeKey, repository, number, kind);
     let set = this.listeners.get(key);
     if (!set) {
       set = new Set();
@@ -217,26 +415,17 @@ export class GitHubReferencesClientStore {
     explicitScopeKey: string,
     repository: string | null,
     number: number,
+    kind: GitHubReferenceQueryKind = "issue_or_pr",
   ): GitHubReferenceResolution | null {
-    const now = Date.now();
-    const { primaryKey, aliasKey } = this.resolveEffectiveKey(
+    const cached = this.lookupCacheEntry(
       chatScopeKey,
       explicitScopeKey,
       repository,
       number,
-      now,
+      kind,
+      Date.now(),
     );
-    const direct = this.cache.get(primaryKey);
-    if (direct && direct.expiresAt > now) {
-      return direct.resolution;
-    }
-    if (aliasKey) {
-      const aliased = this.cache.get(aliasKey);
-      if (aliased && aliased.expiresAt > now) {
-        return aliased.resolution;
-      }
-    }
-    return null;
+    return cached?.resolution ?? null;
   }
 
   request(
@@ -245,21 +434,27 @@ export class GitHubReferencesClientStore {
     explicitScopeKey: string,
     repository: string | null,
     number: number,
+    kind: GitHubReferenceQueryKind = "issue_or_pr",
   ): () => void {
     if (getDemoStorage() !== undefined) {
       return () => {};
     }
 
     const parsed = GitHubReferenceQueryItemSchema.safeParse(
-      repository ? { repository, number } : { number },
+      kind === "run"
+        ? { kind: "run", repository, number }
+        : (repository ? { repository, number } : { number }),
     );
     if (!parsed.success) {
       return () => {};
     }
+    const validKind: GitHubReferenceQueryKind = parsed.data.kind ?? "issue_or_pr";
     const validRepository = parsed.data.repository ?? null;
     const validNumber = parsed.data.number;
 
-    const refKey = formatGitHubReferenceKey(validRepository, validNumber);
+    this.ensureVisibilityListeners();
+
+    const refKey = formatGitHubReferenceKey(validRepository, validNumber, validKind);
     let scopeDemands = this.activeDemands.get(chatScopeKey);
     if (!scopeDemands) {
       scopeDemands = new Map();
@@ -273,6 +468,7 @@ export class GitHubReferencesClientStore {
         chatId,
         chatScopeKey,
         explicitScopeKey,
+        kind: validKind,
         repository: validRepository,
         number: validNumber,
         count: 1,
@@ -280,7 +476,8 @@ export class GitHubReferencesClientStore {
     }
 
     const now = Date.now();
-    this.enqueueReference(chatId, chatScopeKey, explicitScopeKey, validRepository, validNumber, now);
+    this.enqueueReference(chatId, chatScopeKey, explicitScopeKey, validRepository, validNumber, validKind, now);
+    this.schedulePeriodicRefresh();
 
     let released = false;
     return () => {
@@ -299,7 +496,52 @@ export class GitHubReferencesClientStore {
         this.activeDemands.delete(chatScopeKey);
         this.clearCooldownRetry(chatScopeKey);
       }
+      this.schedulePeriodicRefresh();
     };
+  }
+
+  /** Force-refresh all currently mounted GitHub references in a chat (e.g. from Chat Info). */
+  async refreshChat(chatId: string): Promise<void> {
+    if (getDemoStorage() !== undefined) {
+      return;
+    }
+    const chatScopeKey = `chat:${chatId}`;
+    const scopeDemands = this.activeDemands.get(chatScopeKey);
+    if (!scopeDemands || scopeDemands.size === 0) {
+      return;
+    }
+
+    const meta = this.getOrCreateChatMeta(chatScopeKey);
+    meta.unavailableUntil = 0;
+    this.clearCooldownRetry(chatScopeKey);
+
+    const pending = this.pendingBatches.get(chatId);
+    if (pending) {
+      if (pending.timer !== null) {
+        clearTimeout(pending.timer);
+      }
+      this.pendingBatches.delete(chatId);
+    }
+
+    const entries: Array<readonly [string, GitHubReferenceQueryItem]> = [];
+    let explicitScopeKey = chatScopeKey;
+    for (const [refKey, demand] of scopeDemands.entries()) {
+      explicitScopeKey = demand.explicitScopeKey;
+      entries.push([
+        refKey,
+        demand.kind === "run"
+          ? { kind: "run", repository: demand.repository, number: demand.number }
+          : (demand.repository ? { repository: demand.repository, number: demand.number } : { number: demand.number }),
+      ]);
+    }
+
+    const sends: Array<Promise<void>> = [];
+    for (let index = 0; index < entries.length; index += GITHUB_REFERENCE_MAX_BATCH) {
+      const slice = entries.slice(index, index + GITHUB_REFERENCE_MAX_BATCH);
+      sends.push(this.sendBatch(chatId, chatScopeKey, explicitScopeKey, slice, true));
+    }
+    await Promise.all(sends);
+    this.schedulePeriodicRefresh();
   }
 
   private enqueueReference(
@@ -308,9 +550,11 @@ export class GitHubReferencesClientStore {
     explicitScopeKey: string,
     repository: string | null,
     number: number,
+    kind: GitHubReferenceQueryKind,
     now: number,
   ): void {
-    if (this.getSnapshot(chatScopeKey, explicitScopeKey, repository, number) !== null) {
+    const cached = this.lookupCacheEntry(chatScopeKey, explicitScopeKey, repository, number, kind, now);
+    if (cached && cached.expiresAt > now) {
       return;
     }
 
@@ -320,21 +564,17 @@ export class GitHubReferencesClientStore {
       return;
     }
 
-    const knownDefaultRepo = this.getKnownDefaultRepository(chatScopeKey, now);
+    const knownDefaultRepo = kind === "issue_or_pr" ? this.getKnownDefaultRepository(chatScopeKey, now) : undefined;
     if (!repository && knownDefaultRepo === null) {
       return;
     }
 
-    const refKey = formatGitHubReferenceKey(repository, number);
-    const fullKey = this.primaryEntryKey(chatScopeKey, explicitScopeKey, repository, number);
-    const canonicalFullKey = !repository && knownDefaultRepo
-      ? entryKey(explicitScopeKey, formatGitHubReferenceKey(knownDefaultRepo, number))
-      : fullKey;
-
-    if (this.inFlight.has(fullKey) || this.inFlight.has(canonicalFullKey)) {
+    const flightKey = this.inFlightKeyFor(chatScopeKey, repository, number, kind);
+    if (this.inFlight.has(flightKey)) {
       return;
     }
 
+    const refKey = formatGitHubReferenceKey(repository, number, kind);
     let batch = this.pendingBatches.get(chatId);
     if (!batch) {
       batch = {
@@ -351,7 +591,10 @@ export class GitHubReferencesClientStore {
       return;
     }
 
-    batch.items.set(refKey, repository ? { repository, number } : { number });
+    const item: GitHubReferenceQueryItem = kind === "run"
+      ? { kind: "run", repository, number }
+      : (repository ? { repository, number } : { number });
+    batch.items.set(refKey, item);
 
     if (batch.items.size >= GITHUB_REFERENCE_MAX_BATCH) {
       if (batch.timer !== null) {
@@ -383,7 +626,7 @@ export class GitHubReferencesClientStore {
 
     for (let index = 0; index < allEntries.length; index += GITHUB_REFERENCE_MAX_BATCH) {
       const slice = allEntries.slice(index, index + GITHUB_REFERENCE_MAX_BATCH);
-      void this.sendBatch(batch.chatId, batch.chatScopeKey, batch.explicitScopeKey, slice);
+      void this.sendBatch(batch.chatId, batch.chatScopeKey, batch.explicitScopeKey, slice, false);
     }
   }
 
@@ -392,22 +635,27 @@ export class GitHubReferencesClientStore {
     chatScopeKey: string,
     explicitScopeKey: string,
     entries: ReadonlyArray<readonly [string, GitHubReferenceQueryItem]>,
+    forceRefresh: boolean,
   ): Promise<void> {
+    const nowBefore = Date.now();
     const trackedKeys: string[] = [];
     const references: GitHubReferenceQueryItem[] = [];
 
     for (const [, item] of entries) {
-      const fullKey = this.primaryEntryKey(
-        chatScopeKey,
-        explicitScopeKey,
-        item.repository ?? null,
-        item.number,
-      );
-      if (this.inFlight.has(fullKey)) {
+      const kind: GitHubReferenceQueryKind = item.kind ?? "issue_or_pr";
+      const repository = item.repository ?? null;
+      if (!forceRefresh) {
+        const cached = this.lookupCacheEntry(chatScopeKey, explicitScopeKey, repository, item.number, kind, nowBefore);
+        if (cached && cached.expiresAt > nowBefore) {
+          continue;
+        }
+      }
+      const flightKey = this.inFlightKeyFor(chatScopeKey, repository, item.number, kind);
+      if (this.inFlight.has(flightKey)) {
         continue;
       }
-      this.inFlight.add(fullKey);
-      trackedKeys.push(fullKey);
+      this.inFlight.add(flightKey);
+      trackedKeys.push(flightKey);
       references.push(item);
     }
 
@@ -421,7 +669,7 @@ export class GitHubReferencesClientStore {
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ references }),
+          body: JSON.stringify(forceRefresh ? { references, forceRefresh: true } : { references }),
           action: "Resolve GitHub references",
           fallbackMessage: "Failed to resolve GitHub references",
         },
@@ -436,6 +684,7 @@ export class GitHubReferencesClientStore {
 
       let hasUnavailableResult = !response.available;
       const keysToNotify = new Set<string>();
+
       for (const [refKey, resolution] of Object.entries(response.results)) {
         if (resolution.status === "unavailable") {
           hasUnavailableResult = true;
@@ -445,45 +694,56 @@ export class GitHubReferencesClientStore {
         if (ttl === null) continue;
 
         const isBare = refKey.startsWith("#");
-        const fullKey = entryKey(isBare ? chatScopeKey : explicitScopeKey, refKey);
-        this.setCacheEntry(fullKey, resolution, ttl, now);
-        keysToNotify.add(fullKey);
+        if (resolution.status === "found") {
+          const itemKind: GitHubReferenceQueryKind = resolution.item.kind === "run" ? "run" : "issue_or_pr";
+          const canonicalExplicitKey = formatGitHubReferenceKey(resolution.item.repository, resolution.item.number, itemKind);
+          this.setBoundedMapEntry(this.foundCache, canonicalExplicitKey, resolution, ttl, now);
+          this.scopedCache.delete(scopedEntryKey(explicitScopeKey, canonicalExplicitKey));
+          keysToNotify.add(globalListenerKey(canonicalExplicitKey));
 
-        if (response.defaultRepository) {
+          if (!isBare && refKey !== canonicalExplicitKey) {
+            this.setBoundedMapEntry(this.foundCache, refKey, resolution, ttl, now);
+            this.scopedCache.delete(scopedEntryKey(explicitScopeKey, refKey));
+            keysToNotify.add(globalListenerKey(refKey));
+          }
+
           if (isBare) {
-            const number = Number(refKey.slice(1));
-            if (Number.isSafeInteger(number) && number > 0) {
-              const explicitKey = entryKey(
-                explicitScopeKey,
-                formatGitHubReferenceKey(response.defaultRepository, number),
-              );
-              this.setCacheEntry(explicitKey, resolution, ttl, now);
-              keysToNotify.add(explicitKey);
-            }
-          } else {
-            const hashIndex = refKey.lastIndexOf("#");
-            const repoPart = hashIndex > 0 ? refKey.slice(0, hashIndex) : "";
-            const number = hashIndex > 0 ? Number(refKey.slice(hashIndex + 1)) : 0;
-            if (
-              repoPart.toLowerCase() === response.defaultRepository.toLowerCase()
-              && Number.isSafeInteger(number)
-              && number > 0
-            ) {
-              const bareKey = entryKey(chatScopeKey, formatGitHubReferenceKey(null, number));
-              this.setCacheEntry(bareKey, resolution, ttl, now);
-              keysToNotify.add(bareKey);
+            this.setBoundedMapEntry(this.scopedCache, scopedEntryKey(chatScopeKey, refKey), resolution, ttl, now);
+            keysToNotify.add(bareListenerKey(chatScopeKey, refKey));
+          }
+
+          if (itemKind === "issue_or_pr") {
+            const bareRefKey = formatGitHubReferenceKey(null, resolution.item.number, "issue_or_pr");
+            const canonicalRepoLower = resolution.item.repository.toLowerCase();
+            for (const [otherChatScopeKey, otherMeta] of this.chatMeta.entries()) {
+              if (otherMeta.defaultRepository?.toLowerCase() === canonicalRepoLower) {
+                this.setBoundedMapEntry(
+                  this.scopedCache,
+                  scopedEntryKey(otherChatScopeKey, bareRefKey),
+                  resolution,
+                  ttl,
+                  now,
+                );
+                keysToNotify.add(bareListenerKey(otherChatScopeKey, bareRefKey));
+              }
             }
           }
-        }
-      }
+        } else {
+          // not_found stays scoped to avoid poisoning other workspaces/hosts.
+          const targetScope = isBare ? chatScopeKey : explicitScopeKey;
+          this.setBoundedMapEntry(this.scopedCache, scopedEntryKey(targetScope, refKey), resolution, ttl, now);
+          keysToNotify.add(isBare ? bareListenerKey(chatScopeKey, refKey) : globalListenerKey(refKey));
 
-      const failedExplicitKeys = new Set<string>();
-      for (const [, item] of entries) {
-        if (item.repository) {
-          const refKey = formatGitHubReferenceKey(item.repository, item.number);
-          const resolution = response.results[refKey];
-          if (!resolution || resolution.status === "unavailable") {
-            failedExplicitKeys.add(refKey);
+          const parsedExplicit = !isBare ? parseExplicitRefKey(refKey) : null;
+          if (
+            parsedExplicit
+            && parsedExplicit.kind === "issue_or_pr"
+            && response.defaultRepository
+            && parsedExplicit.repository.toLowerCase() === response.defaultRepository.toLowerCase()
+          ) {
+            const bareRefKey = formatGitHubReferenceKey(null, parsedExplicit.number, "issue_or_pr");
+            this.setBoundedMapEntry(this.scopedCache, scopedEntryKey(chatScopeKey, bareRefKey), resolution, ttl, now);
+            keysToNotify.add(bareListenerKey(chatScopeKey, bareRefKey));
           }
         }
       }
@@ -491,7 +751,6 @@ export class GitHubReferencesClientStore {
       if (hasUnavailableResult) {
         meta.unavailableUntil = Math.max(meta.unavailableUntil, now + UNAVAILABLE_COOLDOWN_MS);
         this.scheduleCooldownRetry(chatScopeKey, now);
-        this.schedulePeerExplicitRetries(chatScopeKey, explicitScopeKey, failedExplicitKeys, now);
       } else {
         const wasInCooldown = meta.unavailableUntil > now;
         meta.unavailableUntil = 0;
@@ -504,18 +763,12 @@ export class GitHubReferencesClientStore {
       for (const key of keysToNotify) {
         this.notifyKey(key);
       }
+      this.schedulePeriodicRefresh();
     } catch {
       const now = Date.now();
       const meta = this.getOrCreateChatMeta(chatScopeKey);
       meta.unavailableUntil = Math.max(meta.unavailableUntil, now + UNAVAILABLE_COOLDOWN_MS);
       this.scheduleCooldownRetry(chatScopeKey, now);
-      const failedExplicitKeys = new Set<string>();
-      for (const [, item] of entries) {
-        if (item.repository) {
-          failedExplicitKeys.add(formatGitHubReferenceKey(item.repository, item.number));
-        }
-      }
-      this.schedulePeerExplicitRetries(chatScopeKey, explicitScopeKey, failedExplicitKeys, now);
     } finally {
       for (const key of trackedKeys) {
         this.inFlight.delete(key);
@@ -535,32 +788,9 @@ export class GitHubReferencesClientStore {
         demand.explicitScopeKey,
         demand.repository,
         demand.number,
+        demand.kind,
         now,
       );
-    }
-  }
-
-  private schedulePeerExplicitRetries(
-    sourceChatScopeKey: string,
-    explicitScopeKey: string,
-    failedExplicitKeys: ReadonlySet<string>,
-    now: number,
-  ): void {
-    if (failedExplicitKeys.size === 0) return;
-    for (const [peerChatScopeKey, demands] of this.activeDemands.entries()) {
-      if (peerChatScopeKey === sourceChatScopeKey) continue;
-      let matched = false;
-      for (const refKey of failedExplicitKeys) {
-        const demand = demands.get(refKey);
-        if (demand && demand.explicitScopeKey === explicitScopeKey) {
-          matched = true;
-          break;
-        }
-      }
-      if (!matched) continue;
-      const peerMeta = this.getOrCreateChatMeta(peerChatScopeKey);
-      peerMeta.unavailableUntil = Math.max(peerMeta.unavailableUntil, now + UNAVAILABLE_COOLDOWN_MS);
-      this.scheduleCooldownRetry(peerChatScopeKey, now);
     }
   }
 }

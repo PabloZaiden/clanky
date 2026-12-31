@@ -132,6 +132,7 @@
 
 .clanky-message-body .clanky-gh-ref,
 .clanky-message-body .markdown-renderer .clanky-gh-ref {
+  --clanky-gh-tint: var(--wapp-primary);
   display: inline-flex;
   align-items: center;
   gap: 0.3em;
@@ -139,8 +140,8 @@
   vertical-align: -0.14em;
   padding: 0.04em 0.42em;
   border-radius: 6px;
-  border: 1px solid color-mix(in srgb, var(--wapp-border) 85%, transparent);
-  background: color-mix(in srgb, var(--wapp-surface) 88%, transparent);
+  border: 1px solid color-mix(in srgb, var(--clanky-gh-tint) 26%, var(--wapp-border));
+  background: color-mix(in srgb, var(--clanky-gh-tint) 8%, var(--wapp-surface));
   color: var(--wapp-text);
   font-size: 0.88em;
   font-weight: 400;
@@ -151,9 +152,58 @@
 
 .clanky-message-body .clanky-gh-ref:hover,
 .clanky-message-body .markdown-renderer .clanky-gh-ref:hover {
-  background: color-mix(in srgb, var(--wapp-surface) 70%, var(--wapp-primary) 12%);
-  border-color: color-mix(in srgb, var(--wapp-primary) 42%, var(--wapp-border));
+  background: color-mix(in srgb, var(--clanky-gh-tint) 15%, var(--wapp-surface));
+  border-color: color-mix(in srgb, var(--clanky-gh-tint) 44%, var(--wapp-border));
   text-decoration: none;
+}
+
+.clanky-message-body .clanky-gh-ref[data-github-reference-state="open"],
+.clanky-message-body .clanky-gh-ref[data-github-reference-state="success"] {
+  --clanky-gh-tint: #16a34a;
+}
+
+.clanky-message-body .clanky-gh-ref[data-github-reference-state="merged"],
+.clanky-message-body .clanky-gh-ref[data-github-reference-state="completed"],
+.clanky-message-body .clanky-gh-ref[data-github-reference-kind="issue"][data-github-reference-state="closed"] {
+  --clanky-gh-tint: #9333ea;
+}
+
+.clanky-message-body .clanky-gh-ref[data-github-reference-kind="pr"][data-github-reference-state="closed"],
+.clanky-message-body .clanky-gh-ref[data-github-reference-state="failure"] {
+  --clanky-gh-tint: #dc2626;
+}
+
+.clanky-message-body .clanky-gh-ref[data-github-reference-state="queued"],
+.clanky-message-body .clanky-gh-ref[data-github-reference-state="in_progress"] {
+  --clanky-gh-tint: #d97706;
+}
+
+.clanky-message-body .clanky-gh-ref[data-github-reference-state="draft"],
+.clanky-message-body .clanky-gh-ref[data-github-reference-state="not_planned"],
+.clanky-message-body .clanky-gh-ref[data-github-reference-state="cancelled"],
+.clanky-message-body .clanky-gh-ref[data-github-reference-state="skipped"] {
+  --clanky-gh-tint: var(--wapp-muted);
+}
+
+:is(.dark, [data-theme="dark"]) .clanky-message-body .clanky-gh-ref[data-github-reference-state="open"],
+:is(.dark, [data-theme="dark"]) .clanky-message-body .clanky-gh-ref[data-github-reference-state="success"] {
+  --clanky-gh-tint: #4ade80;
+}
+
+:is(.dark, [data-theme="dark"]) .clanky-message-body .clanky-gh-ref[data-github-reference-state="merged"],
+:is(.dark, [data-theme="dark"]) .clanky-message-body .clanky-gh-ref[data-github-reference-state="completed"],
+:is(.dark, [data-theme="dark"]) .clanky-message-body .clanky-gh-ref[data-github-reference-kind="issue"][data-github-reference-state="closed"] {
+  --clanky-gh-tint: #c084fc;
+}
+
+:is(.dark, [data-theme="dark"]) .clanky-message-body .clanky-gh-ref[data-github-reference-kind="pr"][data-github-reference-state="closed"],
+:is(.dark, [data-theme="dark"]) .clanky-message-body .clanky-gh-ref[data-github-reference-state="failure"] {
+  --clanky-gh-tint: #f87171;
+}
+
+:is(.dark, [data-theme="dark"]) .clanky-message-body .clanky-gh-ref[data-github-reference-state="queued"],
+:is(.dark, [data-theme="dark"]) .clanky-message-body .clanky-gh-ref[data-github-reference-state="in_progress"] {
+  --clanky-gh-tint: #fbbf24;
 }
 
 .clanky-gh-ref-id {
@@ -176,21 +226,48 @@
   white-space: nowrap;
 }
 
+.clanky-gh-ref-custom {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 44ch;
+}
+
+@keyframes clanky-gh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.clanky-gh-ref-spin {
+  animation: clanky-gh-spin 1.1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .clanky-gh-ref-spin {
+    animation: none;
+  }
+}
+
 @media (max-width: 640px) {
   .clanky-gh-ref-title {
     max-width: 22ch;
   }
+  .clanky-gh-ref-custom {
+    max-width: 28ch;
+  }
 }
 
 .clanky-message-body[data-message-bubble] .clanky-gh-ref {
-  background: color-mix(in srgb, var(--wapp-action-text) 12%, transparent);
-  border-color: color-mix(in srgb, var(--wapp-action-text) 22%, transparent);
+  background: color-mix(in srgb, var(--wapp-action-text) 14%, transparent);
+  border-color: color-mix(in srgb, var(--wapp-action-text) 26%, transparent);
   color: var(--wapp-action-text);
 }
 
 .clanky-message-body[data-message-bubble] .clanky-gh-ref:hover {
-  background: color-mix(in srgb, var(--wapp-action-text) 20%, transparent);
-  border-color: color-mix(in srgb, var(--wapp-action-text) 35%, transparent);
+  background: color-mix(in srgb, var(--wapp-action-text) 22%, transparent);
+  border-color: color-mix(in srgb, var(--wapp-action-text) 38%, transparent);
 }
 
 .clanky-message-body[data-message-bubble] .clanky-gh-ref-id {

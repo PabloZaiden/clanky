@@ -2,12 +2,14 @@ import {
   GITHUB_REFERENCE_MAX_NUMBER,
   GitHubReferenceQueryItemSchema,
   isValidGitHubRepositorySlug,
+  type GitHubReferenceQueryKind,
 } from "@/contracts/schemas/github-references";
 
 export interface ParsedGitHubReferenceMatch {
   start: number;
   end: number;
   rawText: string;
+  kind: GitHubReferenceQueryKind;
   repository: string | null;
   number: number;
   /** Preserved full URL (including subpath/fragment) when matched from a raw GitHub URL. */
@@ -15,8 +17,9 @@ export interface ParsedGitHubReferenceMatch {
 }
 
 const REFERENCE_PATTERN =
-  /(https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100})\/(?:pull|issues)\/([^\s<>"'`]+))|(?:([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}))?#([1-9]\d{0,6})/g;
+  /(https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100})\/(pull|issues|actions\/runs)\/([^\s<>"'`]+))|(?:([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}))?#([1-9]\d{0,6})/g;
 const URL_NUMBER_SUFFIX_PATTERN = /^([1-9]\d{0,6})(?:$|[/?#])/;
+const URL_RUN_ID_SUFFIX_PATTERN = /^([1-9]\d{0,15})(?:$|[/?#])/;
 
 function trimTrailingUrlPunctuation(value: string): string {
   let result = value;
@@ -56,7 +59,7 @@ function isValidTrailingBoundary(text: string, endIndex: number): boolean {
 }
 
 /**
- * Find `#123`, `owner/repo#123`, and raw GitHub PR/issue URLs in plain prose
+ * Find `#123`, `owner/repo#123`, and raw GitHub PR/issue/workflow-run URLs in plain prose
  * while skipping code identifiers, HTML entities, hex-alpha tokens, and `#0`.
  */
 export function findGitHubReferences(text: string): ParsedGitHubReferenceMatch[] {
@@ -77,17 +80,20 @@ export function findGitHubReferences(text: string): ParsedGitHubReferenceMatch[]
     if (match[1]) {
       const cleanedUrl = trimTrailingUrlPunctuation(match[1]);
       const repository = match[2] ?? "";
-      const rawSuffix = match[3] ?? "";
+      const section = match[3] ?? "";
+      const rawSuffix = match[4] ?? "";
       const trimmedCount = match[1].length - cleanedUrl.length;
       const trimmedSuffix = trimmedCount > 0 ? rawSuffix.slice(0, Math.max(0, rawSuffix.length - trimmedCount)) : rawSuffix;
-      const numberMatch = URL_NUMBER_SUFFIX_PATTERN.exec(trimmedSuffix);
-      if (!numberMatch) {
+      const isRun = section === "actions/runs";
+      const idMatch = (isRun ? URL_RUN_ID_SUFFIX_PATTERN : URL_NUMBER_SUFFIX_PATTERN).exec(trimmedSuffix);
+      if (!idMatch) {
         continue;
       }
-      const parsed = GitHubReferenceQueryItemSchema.safeParse({
-        repository,
-        number: Number(numberMatch[1]),
-      });
+      const parsed = GitHubReferenceQueryItemSchema.safeParse(
+        isRun
+          ? { kind: "run", repository, number: Number(idMatch[1]) }
+          : { repository, number: Number(idMatch[1]) },
+      );
       if (!parsed.success || !parsed.data.repository) {
         continue;
       }
@@ -95,6 +101,7 @@ export function findGitHubReferences(text: string): ParsedGitHubReferenceMatch[]
         start,
         end: start + cleanedUrl.length,
         rawText: cleanedUrl,
+        kind: isRun ? "run" : "issue_or_pr",
         repository: parsed.data.repository,
         number: parsed.data.number,
         overrideUrl: cleanedUrl,
@@ -103,8 +110,8 @@ export function findGitHubReferences(text: string): ParsedGitHubReferenceMatch[]
     }
 
     const rawText = match[0];
-    const repository = match[4] ?? null;
-    const rawNumber = match[5] ?? "";
+    const repository = match[5] ?? null;
+    const rawNumber = match[6] ?? "";
     const end = start + rawText.length;
 
     if (!isValidTrailingBoundary(text, end)) {
@@ -123,6 +130,7 @@ export function findGitHubReferences(text: string): ParsedGitHubReferenceMatch[]
       start,
       end,
       rawText,
+      kind: "issue_or_pr",
       repository,
       number,
     });
@@ -132,5 +140,5 @@ export function findGitHubReferences(text: string): ParsedGitHubReferenceMatch[]
 }
 
 export function endsWithTrailingGitHubReferenceDigits(content: string): boolean {
-  return /(?:#|\/(?:pull|issues)\/)[1-9]\d{0,6}$/.test(content);
+  return /(?:#|\/(?:pull|issues)\/)[1-9]\d{0,6}$|\/actions\/runs\/[1-9]\d{0,15}$/.test(content);
 }

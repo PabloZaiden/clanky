@@ -6,8 +6,8 @@ import { SimpleEventEmitter } from "./event-emitter";
 const log = createLogger("core:chat-pull-requests");
 const MAX_PROBES = 1_000;
 const MAX_QUEUED = 200;
-const MAX_RUNNING = 8;
-const MAX_PER_HOST = 2;
+const MAX_RUNNING = 16;
+const MAX_PER_HOST = 8;
 const PERIODIC_REFRESH_MS = 3 * 60_000;
 const MAX_RETRY_MS = 15 * 60_000;
 const COALESCE_MS = 10_000;
@@ -181,6 +181,52 @@ export class ChatPullRequestCache {
     const key = pullRequestTargetKey(target.ownerId, target.chatId);
     const entry = this.entry(key, target);
     this.commitRead(entry, this.observation(entry, repository), result);
+  }
+
+  syncPullRequestState(
+    ownerId: string,
+    repository: string,
+    number: number,
+    state: ChatPullRequest["state"],
+  ): void {
+    if (this.stopped) return;
+    const expectedPath = `/${repository.toLowerCase()}/pull/${number}`;
+    const matchesPullRequest = (pr: ChatPullRequest | null | undefined): pr is ChatPullRequest => {
+      if (!pr || pr.number !== number) return false;
+      try {
+        const parsed = new URL(pr.url);
+        return parsed.hostname.toLowerCase() === "github.com"
+          && parsed.pathname.toLowerCase() === expectedPath;
+      } catch {
+        return false;
+      }
+    };
+
+    const now = Date.now();
+    for (const entry of this.targets.values()) {
+      if (entry.ownerId !== ownerId) continue;
+      for (const observation of entry.observations.values()) {
+        const currentPr = observation.result?.pullRequest;
+        if (!matchesPullRequest(currentPr) || currentPr.state === state) {
+          continue;
+        }
+        observation.checkedAt = now;
+        this.publishResult(entry, observation, {
+          ...observation.result!,
+          pullRequest: { ...currentPr, state },
+        });
+      }
+    }
+
+    for (const probe of this.probes.values()) {
+      const currentPr = probe.result?.pullRequest;
+      if (matchesPullRequest(currentPr) && currentPr.state !== state) {
+        probe.result = {
+          ...probe.result!,
+          pullRequest: { ...currentPr, state },
+        };
+      }
+    }
   }
 
   runOnHost<T>(hostKey: string, run: () => Promise<T>): Promise<T> {

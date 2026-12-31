@@ -1,11 +1,21 @@
+import { useEffect } from "react";
 import { useLiveQuery, useToast } from "@pablozaiden/webapp/web";
 import type { ChatRepositoryContext } from "@/contracts";
+import { CLANKY_REALTIME_RESOURCES } from "@/shared";
 import { apiRequest } from "../../lib/api-client";
 import { SNAPSHOT_REQUEST_TIMEOUT_MS } from "../../lib/request-lifecycle";
 import { PULL_REQUEST_STATE_COLORS, PullRequestIcon } from "../common/Icons";
 import { writeTextToClipboard } from "../../utils/clipboard";
 
-export function ChatRepositorySection({ chatId, selectedRepository }: { chatId: string; selectedRepository?: string }) {
+export function ChatRepositorySection({
+  chatId,
+  selectedRepository,
+  onRegisterRefresh,
+}: {
+  chatId: string;
+  selectedRepository?: string;
+  onRegisterRefresh?: (refresh: (() => Promise<void>) | null) => void;
+}) {
   const toast = useToast();
   const query = useLiveQuery<ChatRepositoryContext>({
     load: (signal) => apiRequest<ChatRepositoryContext>(
@@ -17,8 +27,21 @@ export function ChatRepositorySection({ chatId, selectedRepository }: { chatId: 
       },
     ),
     deps: [chatId, selectedRepository],
-    realtime: { resources: ["chats"], targets: { chatId } },
+    realtime: {
+      resources: ["chats", CLANKY_REALTIME_RESOURCES.chatPullRequests],
+      targets: { chatId },
+    },
   });
+  const { refresh } = query;
+  useEffect(() => {
+    if (!onRegisterRefresh) return;
+    onRegisterRefresh(async () => {
+      await refresh();
+    });
+    return () => {
+      onRegisterRefresh(null);
+    };
+  }, [onRegisterRefresh, refresh]);
   const repository = query.data;
   async function copyBranch(): Promise<void> {
     if (!repository?.branch) return;

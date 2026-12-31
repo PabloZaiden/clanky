@@ -28,6 +28,45 @@
   overflow-wrap: anywhere;
 }
 
+.clanky-chat-heading-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 18px 0 10px;
+}
+
+.clanky-chat-heading-row .clanky-chat-heading {
+  margin: 0;
+}
+
+.clanky-chat-refresh-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--wapp-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--wapp-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+}
+
+.clanky-chat-refresh-button:hover:not(:disabled) {
+  color: var(--wapp-text);
+  border-color: color-mix(in srgb, var(--wapp-primary) 40%, var(--wapp-border));
+  background: color-mix(in srgb, var(--wapp-primary) 8%, transparent);
+}
+
+.clanky-chat-refresh-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .clanky-chat-sheet .wapp-modal-header:has(.clanky-chat-sheet-tabs) {
   align-items: center;
   padding-top: 0;

@@ -58,6 +58,15 @@ export const ISSUE_STATE_COLORS = {
   not_planned: "text-gray-500 dark:text-gray-400",
 };
 
+export const WORKFLOW_RUN_STATE_COLORS = {
+  queued: "text-amber-600 dark:text-amber-400",
+  in_progress: "text-amber-600 dark:text-amber-400",
+  success: "text-green-600 dark:text-green-400",
+  failure: "text-red-600 dark:text-red-400",
+  cancelled: "text-gray-500 dark:text-gray-400",
+  skipped: "text-gray-500 dark:text-gray-400",
+};
+
 export function PullRequestIcon({
   className = "",
   size = "h-4 w-4",
@@ -97,6 +106,49 @@ export function IssueIcon({
         <path d="m8.5 15.5 7-7" />
       ) : (
         <path d="m8.5 12.2 2.3 2.3 4.8-5" />
+      )}
+    </svg>
+  );
+}
+
+export function WorkflowRunIcon({
+  className = "",
+  size = "h-4 w-4",
+  state,
+}: IconProps & { state: "queued" | "in_progress" | "success" | "failure" | "cancelled" | "skipped" }) {
+  return (
+    <svg className={`${size} ${className}`.trim()} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {state === "in_progress" ? (
+        <>
+          <circle cx="12" cy="12" r="9" opacity="0.28" />
+          <path d="M12 3a9 9 0 0 1 9 9" className="clanky-gh-ref-spin" style={{ transformOrigin: "12px 12px" }} />
+          <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" />
+        </>
+      ) : state === "queued" ? (
+        <>
+          <circle cx="12" cy="12" r="9" strokeDasharray="3 3" />
+          <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" />
+        </>
+      ) : state === "success" ? (
+        <>
+          <circle cx="12" cy="12" r="9" />
+          <path d="m8.5 12.2 2.3 2.3 4.8-5" />
+        </>
+      ) : state === "failure" ? (
+        <>
+          <circle cx="12" cy="12" r="9" />
+          <path d="m9 9 6 6m0-6-6 6" />
+        </>
+      ) : state === "cancelled" ? (
+        <>
+          <circle cx="12" cy="12" r="9" />
+          <path d="m8.5 15.5 7-7" />
+        </>
+      ) : (
+        <>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M8.5 12h7" />
+        </>
       )}
     </svg>
   );

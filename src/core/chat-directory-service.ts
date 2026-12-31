@@ -16,7 +16,7 @@ import { normalizeGitHubRepositoryUrl } from "../lib/github-repository-url";
 import { getAccountStore } from "../persistence/database";
 import { toCurrentUser } from "../persistence/users";
 import { chatPullRequestCache, type ChatPullRequestRead, type ChatPullRequestTarget } from "./chat-pull-request-cache";
-import { githubReferenceResolver } from "./github-references";
+import { extractGitHubRepositorySlug, githubReferenceResolver } from "./github-references";
 import type {
   GitHubReferenceQueryItem,
   ResolveChatGitHubReferencesResponse,
@@ -86,20 +86,27 @@ async function lookupBranchPullRequest(executor: CommandExecutor, directory: str
   return { number: Number(entry["number"]), url: url.toString(), state };
 }
 
-async function pullRequestRepositoryKey(executor: CommandExecutor, directory: string): Promise<string> {
+async function pullRequestRepositoryInfo(
+  executor: CommandExecutor,
+  directory: string,
+): Promise<{ key: string; githubSlug: string | null }> {
   // Only share across checkouts when GitHub CLI has one unambiguous remote.
   const remotes = await executor.execGit(directory, ["remote", "-v"], { scope: "repository", logFailures: false });
   if (remotes.success) {
-    const fetches = remotes.stdout.split(/\r?\n/).flatMap((line) => {
+    const fetches = new Set(remotes.stdout.split(/\r?\n/).flatMap((line) => {
       const match = /^\S+\s+(\S+) \(fetch\)$/.exec(line);
       return match?.[1] ? [match[1]] : [];
-    });
-    if (fetches.length === 1) {
-      const normalized = normalizeGitHubRepositoryUrl(fetches[0]!);
-      if (normalized && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(normalized)) return normalized.toLowerCase();
+    }));
+    if (fetches.size === 1) {
+      const remoteUrl = [...fetches][0]!;
+      const normalized = normalizeGitHubRepositoryUrl(remoteUrl);
+      const githubSlug = extractGitHubRepositorySlug(remoteUrl);
+      if (normalized && githubSlug) {
+        return { key: normalized.toLowerCase(), githubSlug };
+      }
     }
   }
-  return directory;
+  return { key: directory, githubSlug: null };
 }
 
 export class ChatDirectoryService {
@@ -147,6 +154,7 @@ export class ChatDirectoryService {
   async resolveGitHubReferences(
     chatId: string,
     references: readonly GitHubReferenceQueryItem[],
+    options?: { forceRefresh?: boolean },
   ): Promise<ResolveChatGitHubReferencesResponse> {
     return this.withDirectory(chatId, async ({ chat, binding, executor, directory }) => {
       const ownerId = requireExecutionOwnerUserId();
@@ -174,8 +182,10 @@ export class ChatDirectoryService {
           executor,
           disableDefaultRepository,
           persistedRepoUrl,
+          shareAcrossUserHosts: !getWorkspaceAccessAuthority(),
         },
         references,
+        options,
       );
     });
   }
@@ -292,11 +302,27 @@ export class ChatDirectoryService {
     });
     if (!branch) return unavailable("Pull request lookup is unavailable for a detached HEAD.");
     try {
-      const repositoryKey = ownerId ? await pullRequestRepositoryKey(executor, directory) : undefined;
+      const repoInfo = await pullRequestRepositoryInfo(executor, directory);
+      const executionOwnerId = ownerId ?? requireExecutionOwnerUserId();
+      const hostKey = pullRequestBindingKey(binding);
+      const shareAcrossUserHosts = !getWorkspaceAccessAuthority();
       for (let attempt = 0; attempt < 2; attempt++) {
         const head: string = branch;
-        const read = () => lookupBranchPullRequest(executor, directory, head);
-        const probeKey = ownerId ? JSON.stringify([ownerId, pullRequestBindingKey(binding), repositoryKey, head]) : undefined;
+        const read = () => (repoInfo.githubSlug
+          ? githubReferenceResolver.resolveBranchPullRequest(
+            {
+              ownerId: executionOwnerId,
+              hostKey,
+              directory,
+              executor,
+              shareAcrossUserHosts,
+            },
+            repoInfo.githubSlug,
+            head,
+            { forceRefresh: !Number.isFinite(freshAfter) },
+          )
+          : lookupBranchPullRequest(executor, directory, head));
+        const probeKey = ownerId ? JSON.stringify([ownerId, hostKey, repoInfo.key, head]) : undefined;
         const probe = probeKey
           ? await chatPullRequestCache.probe(probeKey, freshAfter, read)
           : { pullRequest: await read(), version: undefined };

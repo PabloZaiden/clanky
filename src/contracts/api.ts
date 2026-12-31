@@ -41,6 +41,7 @@ export type {
   GitHubReferenceKind,
   GitHubReferenceMetadata,
   GitHubReferenceQueryItem,
+  GitHubReferenceQueryKind,
   GitHubReferenceResolution,
   GitHubReferenceState,
   ResolveChatGitHubReferencesRequest,
