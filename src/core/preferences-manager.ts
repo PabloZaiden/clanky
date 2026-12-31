@@ -39,6 +39,7 @@ import {
 import type { SidebarPin } from "@pablozaiden/webapp/contracts";
 import type { PromptTemplate, PromptTemplatePreferences } from "@/shared/prompt-templates";
 import type { LastModelPreference, QuickChatSettings, TranslationSettings } from "@/shared/preferences";
+import { hasWorkspaceAdapter, type HarnessAdapter } from "@/shared/settings";
 import { DomainError } from "../domain/domain-error";
 import { workspaceManager } from "./workspace-manager";
 import { workspaceConnections } from "./workspace-connections";
@@ -48,6 +49,7 @@ import type { WorkerUpdateMode, WorkerUpdatePreferences } from "@/shared/worker-
 
 export interface QuickChatModelRequest {
   workspaceId: string;
+  adapter?: HarnessAdapter | null;
   model: LastModelPreference;
 }
 
@@ -145,12 +147,22 @@ export class PreferencesManager {
       const remote = decodeCollaborationResourceReference(settings.workspaceId);
       if (remote) {
         await workspaceConnections.requireWorkspaceReference(remote);
-      } else if (!await workspaceManager.getWorkspace(settings.workspaceId)) {
-        throw new DomainError(
-          "workspace_not_found",
-          "Quick chat workspace does not exist",
-          { details: { workspaceId: settings.workspaceId } },
-        );
+      } else {
+        const workspace = await workspaceManager.getWorkspace(settings.workspaceId);
+        if (!workspace) {
+          throw new DomainError(
+            "workspace_not_found",
+            "Quick chat workspace does not exist",
+            { details: { workspaceId: settings.workspaceId } },
+          );
+        }
+        if (settings.adapter && !hasWorkspaceAdapter(workspace.serverSettings, settings.adapter)) {
+          throw new DomainError(
+            "workspace_provider_not_enabled",
+            `The selected provider (${settings.adapter}) is not enabled for this workspace.`,
+            { details: { workspaceId: workspace.id, adapter: settings.adapter } },
+          );
+        }
       }
     }
     await setQuickChatSettingsRecord(settings);
@@ -177,8 +189,20 @@ export class PreferencesManager {
     }
     const settings = await this.getQuickChatSettings();
     const configuredModel = settings.model;
+    const isRemote = Boolean(decodeCollaborationResourceReference(request.workspaceId));
+    let adapterMismatch = false;
+    if (!isRemote && settings.workspaceId === request.workspaceId) {
+      const workspace = await workspaceManager.getWorkspace(request.workspaceId);
+      const defaultAdapter = workspace?.serverSettings.agent.adapter ?? null;
+      const expectedAdapter = settings.adapter ?? defaultAdapter;
+      const requestedAdapter = request.adapter ?? defaultAdapter;
+      adapterMismatch = expectedAdapter !== requestedAdapter;
+    } else if (settings.adapter && request.adapter && settings.adapter !== request.adapter) {
+      adapterMismatch = true;
+    }
     if (
       settings.workspaceId !== request.workspaceId
+      || adapterMismatch
       || !configuredModel
       || configuredModel.providerID !== request.model.providerID
       || configuredModel.modelID !== request.model.modelID

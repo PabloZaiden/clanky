@@ -9,7 +9,12 @@ import { backendManager } from "./backend-manager";
 import { DomainError } from "../domain/domain-error";
 import { workspaceManager } from "./workspace-manager";
 import type { ModelInfo } from "@/contracts";
-import { createAgentSettings, getHarnessAdapterForProvider, type ServerSettings } from "@/shared/settings";
+import {
+  createAgentSettings,
+  getHarnessAdapterForProvider,
+  type HarnessAdapter,
+  type ServerSettings,
+} from "@/shared/settings";
 import type { Workspace } from "@/shared/workspace";
 import { getAgentExecutionHostCapability, type ExecutionHostBinding } from "@/shared/execution-host";
 import { requireExecutionOwnerUserId } from "../context/user-context";
@@ -94,11 +99,13 @@ export function invalidateModelsForExecutionHost(
 async function getWorkspaceCatalogCacheKey(
   workspace: Workspace,
   directory: string,
+  adapter: HarnessAdapter,
   modelID?: string,
 ): Promise<string> {
+  const agent = createAgentSettings(adapter);
   await executionHostService.requireBindingCapability(
     workspace.executionHostBinding,
-    getAgentExecutionHostCapability(workspace.serverSettings.agent.adapter),
+    getAgentExecutionHostCapability(agent.adapter),
     undefined,
     1,
   );
@@ -107,7 +114,7 @@ async function getWorkspaceCatalogCacheKey(
     "workspace",
     workspace.id,
     workspace.executionHostBinding,
-    workspace.serverSettings.agent,
+    agent,
     directory,
     modelID ?? null,
   ]);
@@ -144,6 +151,7 @@ export async function getModelsForExecutionHost(
 export async function getModelsForWorkspace(
   workspaceId: string,
   workspaceOverride?: Workspace,
+  adapterOverride?: HarnessAdapter,
 ): Promise<ModelInfo[]> {
   const workspace = workspaceOverride ?? await workspaceManager.getWorkspace(workspaceId);
   if (!workspace) {
@@ -151,8 +159,9 @@ export async function getModelsForWorkspace(
       details: { workspaceId },
     });
   }
+  const adapter = adapterOverride ?? workspace.serverSettings.agent.adapter;
   const directory = workspace.directory;
-  const cacheKey = await getWorkspaceCatalogCacheKey(workspace, directory);
+  const cacheKey = await getWorkspaceCatalogCacheKey(workspace, directory, adapter);
   const cached = getCacheValue(modelListCache, cacheKey);
   if (cached) {
     return cached;
@@ -162,7 +171,7 @@ export async function getModelsForWorkspace(
     {
       workspaceId: workspace.id,
       directory,
-      settings: workspace.serverSettings,
+      adapter,
       expectedBinding: workspace.executionHostBinding,
     },
     async (backend) => await backend.getModels(directory),
@@ -176,9 +185,11 @@ export async function getModelsForWorkspace(
 export async function getModelVariantsForWorkspace(
   workspace: Workspace,
   modelID: string,
+  adapterOverride?: HarnessAdapter,
 ): Promise<string[]> {
+  const adapter = adapterOverride ?? workspace.serverSettings.agent.adapter;
   const directory = workspace.directory;
-  const cacheKey = await getWorkspaceCatalogCacheKey(workspace, directory, modelID);
+  const cacheKey = await getWorkspaceCatalogCacheKey(workspace, directory, adapter, modelID);
   const cached = getCacheValue(modelVariantCache, cacheKey);
   if (cached) {
     return cached;
@@ -188,7 +199,7 @@ export async function getModelVariantsForWorkspace(
     {
       workspaceId: workspace.id,
       directory,
-      settings: workspace.serverSettings,
+      adapter,
       expectedBinding: workspace.executionHostBinding,
     },
     async (backend) => {
@@ -208,9 +219,10 @@ export async function isModelEnabled(
   workspaceId: string,
   providerID: string,
   modelID: string,
+  adapterOverride?: HarnessAdapter,
 ): Promise<ModelValidationResult> {
   try {
-    const models = await getModelsForWorkspace(workspaceId);
+    const models = await getModelsForWorkspace(workspaceId, undefined, adapterOverride);
     const providerModels = models.filter((model) => model.providerID === providerID);
     if (providerModels.length === 0) {
       return {

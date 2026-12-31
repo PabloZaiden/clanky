@@ -48,10 +48,46 @@ export function isAgentSettings(value: unknown): value is AgentSettings {
 
 export interface ServerSettings {
   agent: AgentSettings;
+  agents?: AgentSettings[];
 }
 
 export interface RuntimeServerSettings {
   agent: RuntimeAgentSettings;
+}
+
+export function getWorkspaceAgents(settings: Pick<ServerSettings, "agent" | "agents">): AgentSettings[] {
+  const result: AgentSettings[] = [];
+  const seen = new Set<HarnessAdapter>();
+  const source = settings.agents && settings.agents.length > 0 ? settings.agents : [settings.agent];
+  for (const entry of source) {
+    if (seen.has(entry.adapter)) continue;
+    seen.add(entry.adapter);
+    result.push({ adapter: entry.adapter, provider: entry.provider });
+  }
+  if (!seen.has(settings.agent.adapter)) {
+    result.unshift({ adapter: settings.agent.adapter, provider: settings.agent.provider });
+  }
+  return result;
+}
+
+export function hasWorkspaceAdapter(
+  settings: Pick<ServerSettings, "agent" | "agents">,
+  adapter: HarnessAdapter,
+): boolean {
+  return getWorkspaceAgents(settings).some((entry) => entry.adapter === adapter);
+}
+
+export function createServerSettingsForAdapter(adapter: HarnessAdapter): ServerSettings {
+  return { agent: createAgentSettings(adapter) };
+}
+
+export function normalizeServerSettings(settings: ServerSettings): ServerSettings {
+  const agents = getWorkspaceAgents(settings);
+  const agent: AgentSettings = {
+    adapter: settings.agent.adapter,
+    provider: settings.agent.provider,
+  };
+  return agents.length > 1 ? { agent, agents } : { agent };
 }
 
 export function getDefaultServerSettings(): ServerSettings {
@@ -88,19 +124,47 @@ export function parseServerSettings(jsonString: string | null): ServerSettings {
   if (!isServerSettings(parsed)) {
     throw new Error("Persisted server settings do not match the current shape");
   }
-  return parsed;
+  return normalizeServerSettings(parsed);
 }
 
 function isServerSettings(value: unknown): value is ServerSettings {
-  if (!value || typeof value !== "object") {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
     return false;
   }
-  const agent = (value as Record<string, unknown>)["agent"];
-  return isAgentSettings(agent);
+  const record = value as Record<string, unknown>;
+  const agent = record["agent"];
+  if (!isAgentSettings(agent)) {
+    return false;
+  }
+  const agents = record["agents"];
+  if (agents === undefined) {
+    return true;
+  }
+  if (!Array.isArray(agents) || agents.length === 0) {
+    return false;
+  }
+  const seen = new Set<HarnessAdapter>();
+  for (const entry of agents) {
+    if (!isAgentSettings(entry) || seen.has(entry.adapter)) {
+      return false;
+    }
+    seen.add(entry.adapter);
+  }
+  return seen.has(agent.adapter);
 }
 
 export function areServerSettingsEqual(left: ServerSettings, right: ServerSettings): boolean {
-  return left.agent.adapter === right.agent.adapter && left.agent.provider === right.agent.provider;
+  if (left.agent.adapter !== right.agent.adapter || left.agent.provider !== right.agent.provider) {
+    return false;
+  }
+  const leftAgents = getWorkspaceAgents(left);
+  const rightAgents = getWorkspaceAgents(right);
+  if (leftAgents.length !== rightAgents.length) {
+    return false;
+  }
+  return leftAgents.every((entry, index) => (
+    entry.adapter === rightAgents[index]?.adapter && entry.provider === rightAgents[index]?.provider
+  ));
 }
 
 /**
@@ -112,7 +176,9 @@ export function getServerLabel(
 ): string {
   const hostLabel = executionHost?.name.trim()
     || (executionHost?.ref.kind === "local" ? "local" : "execution host");
-  return `${settings.agent.provider} on ${hostLabel}`;
+  const agents = getWorkspaceAgents(settings);
+  const providerLabel = agents.map((entry) => entry.provider).join(", ");
+  return `${providerLabel} on ${hostLabel}`;
 }
 
 /**

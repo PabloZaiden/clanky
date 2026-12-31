@@ -5,6 +5,7 @@ import {
   getExecutionHostSourceId,
   isSideChat,
   isWorkspaceChat,
+  resolveChatProvider,
   type Chat,
   type ExecutionHostDescriptor,
   type QueuedChatMessage,
@@ -36,7 +37,6 @@ import {
 } from "./chat-details/chat-support-panels";
 import { ChatMcpAuthBanner } from "./chat-details/chat-mcp-auth-banner";
 import { ProviderAuthBanner } from "./provider-auth";
-import { createAgentSettings, isAgentProvider, type AgentProvider } from "@/shared/settings";
 import { executionHostRefsEqual } from "@/shared/execution-host";
 import { ChatTranscript } from "./chat-details/chat-transcript";
 import { getChatPreviewScope } from "./chat-details/chat-preview-links";
@@ -349,9 +349,16 @@ export function ChatDetails({
     voice.speechAvailable,
     liveVoiceBusy,
   ]);
+  const chatWorkspace = useMemo(() => {
+    if (previewWorkspace) return previewWorkspace;
+    if (!chat || !isWorkspaceChat(chat)) return undefined;
+    const wsId = getChatWorkspaceId(chat);
+    return workspaces?.find((entry) => entry.id === wsId);
+  }, [chat, previewWorkspace, workspaces]);
   const composerProps = useChatComposerAdapter({
     chat,
     chatId,
+    workspace: chatWorkspace,
     transcriptMessages: transcript.messages,
     isEmbedded,
     isActive,
@@ -827,21 +834,15 @@ export function ChatDetails({
     }
     const hostRef = chat.config.source?.kind === "execution_host"
       ? chat.config.source.executionHost.host
-      : (chat.config.executionHostBinding?.host ?? previewWorkspace?.executionHostBinding.host ?? null);
-    const resolvedProvider: AgentProvider | null = chat.config.source?.kind === "execution_host" && chat.config.source.adapter
-      ? createAgentSettings(chat.config.source.adapter).provider
-      : previewWorkspace
-        ? previewWorkspace.serverSettings.agent.provider
-        : isAgentProvider(chat.config.model.providerID)
-          ? chat.config.model.providerID
-          : null;
+      : (chat.config.executionHostBinding?.host ?? chatWorkspace?.executionHostBinding.host ?? null);
+    const resolvedProvider = resolveChatProvider(chat, chatWorkspace);
     if (!hostRef || !resolvedProvider) {
       return null;
     }
     const matchedHost = executionHosts.find((entry) => executionHostRefsEqual(entry.ref, hostRef));
     return {
       host: hostRef,
-      hostName: matchedHost?.name ?? previewWorkspace?.name,
+      hostName: matchedHost?.name ?? chatWorkspace?.name,
       providerID: resolvedProvider,
     };
   })();
@@ -1017,6 +1018,7 @@ export function ChatDetails({
                       creatingSideChat={creatingSideChat}
                       deletingSideChatId={deletingSideChatId}
                       modelWorkspaceId={composerProps?.modelWorkspaceId}
+                      modelAdapter={composerProps?.modelAdapter}
                       modelCatalogKey={composerProps?.modelCatalogKey}
                       loadModels={composerProps?.loadModels}
                       onBackToList={() => {

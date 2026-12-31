@@ -169,7 +169,9 @@ export const serverSettingsRoutes = defineRoutes({
         const { settings, executionHost, workspaceWorkerEnrollmentId } = "settings" in body
           ? body
           : {
-            settings: "agent" in body ? { agent: body.agent } : workspace.serverSettings,
+            settings: "agent" in body && body.agent
+              ? { agent: body.agent, ...(body.agents ? { agents: body.agents } : {}) }
+              : workspace.serverSettings,
             executionHost: workspace.executionHostBinding.host,
             workspaceWorkerEnrollmentId: undefined,
           };

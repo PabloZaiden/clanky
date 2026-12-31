@@ -1,4 +1,4 @@
-import type { Chat, SubscriptionLimitsSnapshot, Workspace } from "@/shared";
+import type { Chat, HarnessAdapter, SubscriptionLimitsSnapshot, Workspace } from "@/shared";
 import { executionHostBindingsEqual } from "@/shared/execution-host";
 import {
   isEffectivelyPrivate,
@@ -21,10 +21,13 @@ export function selectWorkspaceSubscriptionUsage(
   chats: readonly Chat[],
   showPrivateItems: boolean,
   standaloneLimits?: SubscriptionLimitsSnapshot | null,
+  adapter?: HarnessAdapter,
 ): WorkspaceSubscriptionUsage | null {
   if (shouldObscurePrivateItem(isEffectivelyPrivate(workspace), showPrivateItems)) {
     return null;
   }
+
+  const targetAdapter = adapter ?? workspace.serverSettings.agent.adapter;
 
   let best: {
     limits: SubscriptionLimitsSnapshot;
@@ -45,7 +48,7 @@ export function selectWorkspaceSubscriptionUsage(
     if (!usage || !limits || limits.items.length === 0) continue;
 
     const binding = chat.state.session?.binding;
-    if (!binding || binding.adapter !== workspace.serverSettings.agent.adapter) continue;
+    if (!binding || binding.adapter !== targetAdapter) continue;
     if (!binding.executionHost || !executionHostBindingsEqual(binding.executionHost, workspace.executionHostBinding)) {
       continue;
     }

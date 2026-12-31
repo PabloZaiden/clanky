@@ -5,9 +5,11 @@ import {
   listProvisioningJobs,
 } from "../../persistence/provisioning-jobs";
 import {
+  getWorkspaceAgents,
   isAgentSettings,
   getHarnessAdapterForProvider,
   isProvisioningJobTerminal,
+  normalizeServerSettings,
   type AgentSettings,
   type ProvisioningJob,
   type ProvisioningJobSnapshot,
@@ -88,12 +90,26 @@ export class ProvisioningManager {
         "Release channels are only supported for automatic worker workspaces.",
       );
     }
-    const runtime: AgentSettings = (mode === "rebuild" || mode === "restart") && options.workspaceId
-      ? (await workspaceManager.requireWorkspace(options.workspaceId)).serverSettings.agent
+    const existingWorkspace = (mode === "rebuild" || mode === "restart") && options.workspaceId
+      ? await workspaceManager.requireWorkspace(options.workspaceId)
+      : null;
+    const runtime: AgentSettings = existingWorkspace
+      ? existingWorkspace.serverSettings.agent
       : { adapter: options.adapter ?? getHarnessAdapterForProvider(options.provider), provider: options.provider };
-    if (!isAgentSettings(runtime) || (mode !== "arise" && !automaticWorker)) {
+    const requestedAgents = existingWorkspace
+      ? getWorkspaceAgents(existingWorkspace.serverSettings)
+      : options.agents;
+    if (
+      !isAgentSettings(runtime)
+      || (requestedAgents && !requestedAgents.every((entry) => isAgentSettings(entry)))
+      || (mode !== "arise" && !automaticWorker)
+    ) {
       throw new ProvisioningFailedError("invalid_runtime", "verify_environment", "The selected runtime requires an automatic worker workspace and matching provider.");
     }
+    const normalizedRuntimeSettings = normalizeServerSettings({
+      agent: runtime,
+      ...(requestedAgents && requestedAgents.length > 0 ? { agents: requestedAgents } : {}),
+    });
     const channel = options.channel ?? "default";
     const releaseChannel = !automaticWorker
       ? undefined
@@ -122,8 +138,9 @@ export class ProvisioningManager {
           environmentTemplate: normalizeOptionalValue(options.environmentTemplate),
           githubUser: normalizeOptionalValue(options.githubUser),
           sshKeyIds: options.sshKeyIds,
-          provider: runtime.provider,
-          adapter: runtime.adapter,
+          provider: normalizedRuntimeSettings.agent.provider,
+          adapter: normalizedRuntimeSettings.agent.adapter,
+          ...(normalizedRuntimeSettings.agents ? { agents: normalizedRuntimeSettings.agents } : {}),
           mode,
           createNewRepository: options.createNewRepository === true,
           targetDirectory: normalizeOptionalValue(options.targetDirectory),

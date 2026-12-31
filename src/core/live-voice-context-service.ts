@@ -327,6 +327,7 @@ function buildPromotionHandoffPrompt(
 export interface LiveVoiceQuickChatTarget {
   workspace: Workspace;
   settings: QuickChatSettings;
+  adapter: import("@/shared/settings").HarnessAdapter;
   model: ModelConfig;
 }
 
@@ -406,9 +407,18 @@ export class LiveVoiceContextService {
         "The configured Quick Chat workspace is read-only. Choose a writable workspace in Settings.",
       );
     }
+    const adapter = settings.adapter ?? workspace.serverSettings.agent.adapter;
+    const enabledAgents = workspace.serverSettings.agents ?? [workspace.serverSettings.agent];
+    if (!enabledAgents.some((agent) => agent.adapter === adapter)) {
+      throw new DomainError(
+        "voice_live_quick_chat_required",
+        "The configured Quick Chat provider is no longer enabled on this workspace. Update Quick Chat in Settings.",
+      );
+    }
     return {
       workspace,
       settings,
+      adapter,
       model: {
         providerID: settings.model.providerID,
         modelID: settings.model.modelID,
@@ -527,6 +537,7 @@ export class LiveVoiceContextService {
 
       const created = await chatManager.createChat({
         workspaceId: target.workspace.id,
+        adapter: target.adapter,
         name: "Live Voice",
         scope: "live_voice",
         directory: tempDir,
@@ -684,6 +695,7 @@ export class LiveVoiceContextService {
 
     const promotedChat = await chatManager.createChat({
       workspaceId: target.workspace.id,
+      adapter: target.adapter,
       name: derivePromotedChatName(messages, voiceHistory),
       modelProviderID: target.model.providerID,
       modelID: target.model.modelID,

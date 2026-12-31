@@ -33,6 +33,7 @@ import {
   isStandaloneChat,
   isWorkspaceChat,
   hasRemoteChatContinuity,
+  resolveChatAdapter,
 } from "@/shared/chat";
 import type { ChatEvent } from "@/shared/events";
 import { createTimestamp } from "@/shared/events";
@@ -3289,9 +3290,13 @@ export class ChatConversationService implements ChatConversationPort {
           }
         }
       };
+      const chatAdapter = resolveChatAdapter(current, workspace) ?? undefined;
       const name = backend.harness.capabilities.remoteContinuity === 1
         ? await backendManager.withWorkspaceBackend({
-          workspaceId, directory, expectedBinding: chat.config.executionHostBinding,
+          workspaceId,
+          directory,
+          expectedBinding: chat.config.executionHostBinding,
+          adapter: chatAdapter,
         }, generate)
         : await generate(backend);
 

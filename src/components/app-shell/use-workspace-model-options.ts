@@ -1,22 +1,43 @@
 import { useMemo } from "react";
-import { getChatWorkspaceId, isWorkspaceChat, type Chat } from "@/shared";
+import {
+  getChatWorkspaceId,
+  isWorkspaceChat,
+  resolveChatAdapter,
+  type Chat,
+  type HarnessAdapter,
+  type Workspace,
+} from "@/shared";
 import type { UseWorkspaceModelsResult } from "../../hooks/dashboard-data/use-workspace-models";
 import { getAvailableModelKey } from "../ModelSelector";
 import { getMostRecentChat, isCreatedAfter } from "./shell-types";
 
 export function useWorkspaceModelOptions(
-  workspaceModels: Pick<UseWorkspaceModelsResult, "models" | "modelsLoading" | "modelsWorkspaceId" | "recentWorkspaceModel">,
+  workspaceModels: Pick<
+    UseWorkspaceModelsResult,
+    "models" | "modelsLoading" | "modelsWorkspaceId" | "modelsAdapter" | "recentWorkspaceModel"
+  >,
   workspaceId: string,
   hasWorkspace: boolean,
   chats: readonly Chat[],
   selectedModel: string,
+  options?: {
+    adapter?: HarnessAdapter;
+    workspace?: Workspace | null;
+  },
 ) {
-  const { models, modelsLoading, modelsWorkspaceId, recentWorkspaceModel } = workspaceModels;
+  const { models, modelsLoading, modelsWorkspaceId, modelsAdapter, recentWorkspaceModel } = workspaceModels;
+  const targetAdapter = options?.adapter;
+  const targetWorkspace = options?.workspace ?? undefined;
+  const scopeMatches = modelsWorkspaceId === workspaceId
+    && (targetAdapter === undefined || modelsAdapter === targetAdapter);
+
   const recentModel = useMemo(() => {
     if (!workspaceId) return undefined;
     const liveRecent = getMostRecentChat(chats, (chat) =>
-      isWorkspaceChat(chat) && getChatWorkspaceId(chat) === workspaceId);
-    const serverRecent = modelsWorkspaceId === workspaceId ? recentWorkspaceModel : null;
+      isWorkspaceChat(chat)
+      && getChatWorkspaceId(chat) === workspaceId
+      && (targetAdapter === undefined || resolveChatAdapter(chat, targetWorkspace) === targetAdapter));
+    const serverRecent = scopeMatches ? recentWorkspaceModel : null;
     if (
       liveRecent
       && (
@@ -31,10 +52,10 @@ export function useWorkspaceModelOptions(
       return liveRecent.config.model;
     }
     return serverRecent?.model;
-  }, [chats, modelsWorkspaceId, recentWorkspaceModel, workspaceId]);
+  }, [chats, recentWorkspaceModel, scopeMatches, targetAdapter, targetWorkspace, workspaceId]);
 
-  const modelOptions = modelsWorkspaceId === workspaceId ? models : [];
-  const modelOptionsLoading = hasWorkspace && (modelsLoading || modelsWorkspaceId !== workspaceId);
+  const modelOptions = scopeMatches ? models : [];
+  const modelOptionsLoading = hasWorkspace && (modelsLoading || !scopeMatches);
   const effectiveSelectedModel = modelOptions.length > 0
     ? selectedModel || (recentModel && getAvailableModelKey(modelOptions, recentModel))
       || getAvailableModelKey(modelOptions)

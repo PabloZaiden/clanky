@@ -14,6 +14,7 @@ import {
   AGENT_PROVIDER_IDS,
   HARNESS_ADAPTER_IDS,
   isAgentSettings,
+  normalizeServerSettings,
   WORKSPACE_DESCRIPTION_MAX_LENGTH,
   WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE,
   WORKSPACE_SCRATCHPAD_MAX_LENGTH,
@@ -36,7 +37,31 @@ export const AgentSettingsSchema = z.object({
 
 export const ServerSettingsSchema = z.object({
   agent: AgentSettingsSchema,
-}).strict();
+  agents: z.array(AgentSettingsSchema).min(1).optional(),
+}).strict().superRefine((value, ctx) => {
+  if (!value.agents) {
+    return;
+  }
+  const seen = new Set<string>();
+  for (let index = 0; index < value.agents.length; index++) {
+    const entry = value.agents[index]!;
+    if (seen.has(entry.adapter)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Enabled providers must be unique",
+        path: ["agents", index, "adapter"],
+      });
+    }
+    seen.add(entry.adapter);
+  }
+  if (!seen.has(value.agent.adapter)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "The default provider must be included in the enabled providers",
+      path: ["agent"],
+    });
+  }
+}).transform((value) => normalizeServerSettings(value));
 
 export const WorkspaceIconCandidateRequestSchema = z.object({
   path: z.string().trim().min(1).max(2048),

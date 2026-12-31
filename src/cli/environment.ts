@@ -47,7 +47,14 @@ export async function runEnvironmentCommand(args: readonly string[]): Promise<nu
       const value = args[++index];
       const adapter = HARNESS_ADAPTER_IDS.find((candidate) => candidate === value);
       if (!adapter) throw new Error(`--runtime-adapter must be ${HARNESS_ADAPTER_IDS.join(", ")}.`);
-      options.runtime = createAgentSettings(adapter);
+      const agent = createAgentSettings(adapter);
+      if (!options.runtime) {
+        options.runtime = agent;
+      }
+      options.runtimes ??= [];
+      if (!options.runtimes.some((entry) => entry.adapter === agent.adapter)) {
+        options.runtimes.push(agent);
+      }
       continue;
     }
     if (argument === "--release-channel") {

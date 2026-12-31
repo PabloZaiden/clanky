@@ -134,46 +134,68 @@ manifest=\${1:-"$root/runtime.json"}
 ${buildNodePathFallback()}
 command -v node >/dev/null || { echo "Native runtime installation requires Node.js." >&2; exit 1; }
 command -v npm >/dev/null || { echo "Native runtime installation requires npm." >&2; exit 1; }
-adapter=$(node -e 'const fs = require("node:fs"); const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); const providers = ${JSON.stringify(providers)}; if (!c || !Object.hasOwn(providers, c.adapter) || providers[c.adapter] !== c.provider) throw new Error("Invalid workspace runtime selection"); process.stdout.write(c.adapter);' "$manifest")
-mkdir -p "$root/runtime/bin"
-case "$adapter" in
-${Object.entries(NATIVE_RUNTIME_PACKAGES).map(([adapter, entry]) =>
-    `  ${adapter}) package=${shellQuote(entry.package)}; executable=${shellQuote(entry.executable)} ;;`).join("\n")}
-  *) echo "Unsupported native adapter." >&2; exit 1 ;;
-esac
-platform=$(node -p 'process.platform + "-" + process.arch')
-prefix="$root/runtime/$adapter-$platform"
-check() {
-  [ -x "$1/node_modules/.bin/$executable" ]
+adapters=$(node -e '
+const fs = require("node:fs");
+const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const providers = ${JSON.stringify(providers)};
+const valid = (e) => e && Object.hasOwn(providers, e.adapter) && providers[e.adapter] === e.provider;
+if (!valid(c)) throw new Error("Invalid workspace runtime selection");
+const list = Array.isArray(c.agents) && c.agents.length > 0 ? c.agents : [c];
+const seen = new Set();
+for (const entry of list) {
+  if (!valid(entry)) throw new Error("Invalid workspace runtime selection");
+  seen.add(entry.adapter);
 }
-valid() { check "$prefix"; }
-if ! valid; then
-  stage=$(mktemp -d "$root/runtime/.install-$adapter-XXXXXX")
-  trap 'rm -rf -- "$stage"' EXIT
-  echo "Installing $package for this workspace."
-  node -e 'const fs = require("node:fs"); fs.writeFileSync(process.argv[1] + "/package.json", JSON.stringify({name:"clanky-workspace-runtime",private:true,allowScripts:{[process.argv[2]]:true}}));' "$stage" "$package"
-  npm install --prefix "$stage" --omit=dev --no-audit --no-fund "$package"
-  check "$stage"
-  echo "$package CLI installed."
-  if [ -d "$prefix" ]; then
-    if valid; then
-      rm -rf -- "$stage"
+seen.add(c.adapter);
+process.stdout.write([...seen].join("\\n"));
+' "$manifest")
+mkdir -p "$root/runtime/bin"
+platform=$(node -p 'process.platform + "-" + process.arch')
+
+install_adapter() {
+  adapter=$1
+  case "$adapter" in
+${Object.entries(NATIVE_RUNTIME_PACKAGES).map(([adapter, entry]) =>
+    `    ${adapter}) package=${shellQuote(entry.package)}; executable=${shellQuote(entry.executable)} ;;`).join("\n")}
+    *) echo "Unsupported native adapter." >&2; exit 1 ;;
+  esac
+  prefix="$root/runtime/$adapter-$platform"
+  check() {
+    [ -x "$1/node_modules/.bin/$executable" ]
+  }
+  valid() { check "$prefix"; }
+  if ! valid; then
+    stage=$(mktemp -d "$root/runtime/.install-$adapter-XXXXXX")
+    trap 'rm -rf -- "$stage"' EXIT
+    echo "Installing $package for this workspace."
+    node -e 'const fs = require("node:fs"); fs.writeFileSync(process.argv[1] + "/package.json", JSON.stringify({name:"clanky-workspace-runtime",private:true,allowScripts:{[process.argv[2]]:true}}));' "$stage" "$package"
+    npm install --prefix "$stage" --omit=dev --no-audit --no-fund "$package"
+    check "$stage"
+    echo "$package CLI installed."
+    if [ -d "$prefix" ]; then
+      if valid; then
+        rm -rf -- "$stage"
+      else
+        echo "The existing managed runtime is damaged; remove $prefix and retry." >&2
+        exit 1
+      fi
     else
-      echo "The existing managed runtime is damaged; remove $prefix and retry." >&2
-      exit 1
+      if ! mv -T -- "$stage" "$prefix"; then
+        if valid; then rm -rf -- "$stage"; else exit 1; fi
+      fi
     fi
-  else
-    if ! mv -T -- "$stage" "$prefix"; then
-      if valid; then rm -rf -- "$stage"; else exit 1; fi
-    fi
+    trap - EXIT
   fi
+  link="$root/runtime/bin/.$adapter-$(node -p 'require("node:crypto").randomUUID()')"
+  trap 'rm -f -- "$link"' EXIT
+  ln -s "../$adapter-$platform/node_modules/.bin/$executable" "$link"
+  mv -f -- "$link" "$root/runtime/bin/$([ "$adapter" = opencode2 ] && echo opencode2 || echo "$executable")"
   trap - EXIT
-fi
-link="$root/runtime/bin/.$adapter-$(node -p 'require("node:crypto").randomUUID()')"
-trap 'rm -f -- "$link"' EXIT
-ln -s "../$adapter-$platform/node_modules/.bin/$executable" "$link"
-mv -f -- "$link" "$root/runtime/bin/$([ "$adapter" = opencode2 ] && echo opencode2 || echo "$executable")"
-trap - EXIT
+}
+
+for adapter in $adapters; do
+  install_adapter "$adapter"
+done
 `;
 }
 

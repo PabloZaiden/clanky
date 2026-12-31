@@ -86,6 +86,7 @@ export const provisioningRoutes = defineRoutes({
           sshKeyIds: validation.data.sshKeyIds,
           provider: validation.data.provider,
           adapter: validation.data.adapter,
+          ...(validation.data.agents ? { agents: validation.data.agents } : {}),
           mode: validation.data.mode,
           createNewRepository: validation.data.createNewRepository,
           targetDirectory: validation.data.targetDirectory ?? undefined,

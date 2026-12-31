@@ -12,10 +12,12 @@ import { HarnessError } from "../../backends/harness-errors";
 import { getWorkspace } from "../../persistence/workspaces";
 import {
   getDefaultServerSettings,
+  getWorkspaceAgents,
   createAgentSettings,
   getHarnessAdapterForProvider,
   areServerSettingsEqual,
   type AgentSettings,
+  type HarnessAdapter,
   type RuntimeServerSettings,
   type ServerSettings,
 } from "@/shared/settings";
@@ -87,8 +89,24 @@ interface OperationConnection {
 }
 
 class BackendManager {
-  /** Map of workspace ID to connection state (for workspace-level operations) */
+  /** Map of `${workspaceId}:${adapter}` to connection state (for workspace-level operations) */
   private connections = new Map<string, WorkspaceConnectionState>();
+
+  private workspaceConnectionKey(workspaceId: string, adapter: HarnessAdapter): string {
+    return `${workspaceId}:${adapter}`;
+  }
+
+  private findWorkspaceState(workspaceId: string, adapter?: HarnessAdapter): WorkspaceConnectionState | undefined {
+    if (adapter) {
+      return this.connections.get(this.workspaceConnectionKey(workspaceId, adapter));
+    }
+    for (const state of this.connections.values()) {
+      if (state.workspaceId === workspaceId) {
+        return state;
+      }
+    }
+    return undefined;
+  }
   /** Map of conversation ID to its own dedicated backend connection */
   private conversationConnections = new Map<string, ConversationConnectionState>();
   /** In-flight teardown results keyed by the conversation backend owner. */
@@ -197,30 +215,38 @@ class BackendManager {
    * This avoids caching default local/stdio settings before the real workspace
    * configuration has been loaded from persistence.
    */
-  private async ensureWorkspaceState(workspaceId: string, workspaceOverride?: Workspace): Promise<WorkspaceConnectionState> {
+  private async ensureWorkspaceState(
+    workspaceId: string,
+    workspaceOverride?: Workspace,
+    adapterOverride?: HarnessAdapter,
+  ): Promise<WorkspaceConnectionState> {
     const userId = requireExecutionOwnerUserId();
     const workspace = workspaceOverride ?? await getWorkspace(workspaceId);
     if (!workspace) {
       throw new Error(`Workspace not found: ${workspaceId}`);
     }
 
+    const targetAdapter = adapterOverride ?? workspace.serverSettings.agent.adapter;
+    const targetAgent = createAgentSettings(targetAdapter);
+    const key = this.workspaceConnectionKey(workspaceId, targetAdapter);
+
     const pending = this.trackPendingExecutionHost(userId, workspace.executionHostBinding, workspaceId);
     try {
       const settings = await this.buildRuntimeSettings(
         workspace.executionHostBinding,
-        workspace.serverSettings.agent,
+        targetAgent,
       );
       const workspaceOptions = await this.getWorkspaceBackendOptions(workspace);
       const current = await getWorkspace(workspaceId);
       this.assertPendingExecutionHost(pending);
       if (
         !current
-        || !areServerSettingsEqual(current.serverSettings, workspace.serverSettings)
         || !executionHostBindingsEqual(current.executionHostBinding, workspace.executionHostBinding)
+        || (!adapterOverride && current.serverSettings.agent.adapter !== targetAdapter)
       ) {
         throw new HarnessError("harness_connection_aborted", "The workspace context changed while preparing its connection.");
       }
-      const existing = this.connections.get(workspaceId);
+      const existing = this.connections.get(key);
       if (
         existing && existing.userId === userId
         && areServerSettingsEqual(existing.settings, settings)
@@ -233,18 +259,19 @@ class BackendManager {
         if (!await this.closeWorkspaceBackend(workspaceId, existing)) {
           throw new Error("The previous workspace backend could not be closed.");
         }
-        if (this.connections.get(workspaceId) === existing) this.connections.delete(workspaceId);
+        if (this.connections.get(key) === existing) this.connections.delete(key);
         this.assertPendingExecutionHost(pending);
-        if (this.connections.has(workspaceId)) {
-          return await this.ensureWorkspaceState(workspaceId);
+        if (this.connections.has(key)) {
+          return await this.ensureWorkspaceState(workspaceId, undefined, adapterOverride);
         }
       }
       const state: WorkspaceConnectionState = {
+        workspaceId,
         userId, backend: this.createBackendForSettings(settings, workspaceOptions),
         settings, connectionError: null, localNodeId: workspaceOptions.localNodeId,
         executionHostBinding: structuredClone(workspaceOptions.executionHostBinding),
       };
-      this.connections.set(workspaceId, state);
+      this.connections.set(key, state);
       return state;
     } finally {
       this.pendingExecutionHosts.delete(pending);
@@ -275,7 +302,7 @@ class BackendManager {
     return JSON.stringify({
       workspaceId,
       directory,
-      executionHostBinding: this.connections.get(workspaceId)?.executionHostBinding ?? null,
+      executionHostBinding: this.findWorkspaceState(workspaceId)?.executionHostBinding ?? null,
     });
   }
 
@@ -335,6 +362,7 @@ class BackendManager {
       workspaceId: string;
       directory: string;
       settings?: ServerSettings;
+      adapter?: HarnessAdapter;
       expectedBinding?: ExecutionHostBinding;
     },
     operation: (backend: Backend) => Promise<T>,
@@ -348,21 +376,22 @@ class BackendManager {
     if (expectedBinding && !executionHostBindingsEqual(expectedBinding, workspace.executionHostBinding)) {
       throw new HarnessError("harness_connection_aborted", "The workspace execution host changed before preparing its operation.");
     }
+    const targetAdapter = options.adapter ?? options.settings?.agent.adapter ?? workspace.serverSettings.agent.adapter;
+    const targetAgent = createAgentSettings(targetAdapter);
+    const key = this.workspaceConnectionKey(workspace.id, targetAdapter);
     const pending = this.trackPendingExecutionHost(userId, workspace.executionHostBinding, workspace.id);
     try {
-      const state = await this.ensureWorkspaceState(workspace.id, workspace);
+      const state = await this.ensureWorkspaceState(workspace.id, workspace, targetAdapter);
       if (!executionHostBindingsEqual(state.executionHostBinding, workspace.executionHostBinding)) {
         throw new HarnessError("harness_connection_aborted", "The workspace execution host changed while preparing its operation.");
       }
-      const settings = options.settings
-        ? await this.buildRuntimeSettings(workspace.executionHostBinding, options.settings.agent)
-        : state.settings;
+      const settings = await this.buildRuntimeSettings(workspace.executionHostBinding, targetAgent);
       this.assertPendingExecutionHost(pending);
       const backend = areServerSettingsEqual(state.settings, settings)
         ? await this.acquireWorkspaceBackend(workspace.id, state, options.directory)
         : null;
       this.assertPendingExecutionHost(pending);
-      if (this.connections.get(workspace.id) !== state) {
+      if (this.connections.get(key) !== state) {
         throw new HarnessError("harness_connection_aborted", "The workspace connection changed while preparing its operation.");
       }
       if (backend) {
@@ -515,14 +544,14 @@ class BackendManager {
     for (const pending of this.pendingExecutionHosts) {
       if (pending.workspaceId === workspaceId) pending.invalidated = true;
     }
-    const state = this.connections.get(workspaceId);
     this.clearCommandExecutorsForWorkspace(workspaceId);
 
-    if (state) {
+    for (const [key, state] of [...this.connections.entries()]) {
+      if (state.workspaceId !== workspaceId) continue;
       if (await this.closeWorkspaceBackend(workspaceId, state)) {
-        if (this.connections.get(workspaceId) === state) this.connections.delete(workspaceId);
+        if (this.connections.get(key) === state) this.connections.delete(key);
       } else {
-        errors.push(new Error(`Failed to close workspace connection ${workspaceId}.`));
+        errors.push(new Error(`Failed to close workspace connection ${key}.`));
       }
     }
     try {
@@ -560,10 +589,10 @@ class BackendManager {
     for (const [key, cached] of this.commandExecutors) {
       if (matches(cached)) this.evictCommandExecutor(key);
     }
-    for (const [workspaceId, state] of this.connections) {
+    for (const [key, state] of this.connections) {
       if (!matches(state)) continue;
-      this.connections.delete(workspaceId);
-      teardown.push(this.closeWorkspaceBackend(workspaceId, state, reason));
+      this.connections.delete(key);
+      teardown.push(this.closeWorkspaceBackend(state.workspaceId, state, reason));
     }
     for (const connection of this.operationConnections.values()) {
       if (!matches(connection)) continue;
@@ -616,11 +645,11 @@ class BackendManager {
     for (const pending of this.pendingExecutionHosts) {
       pending.invalidated = true;
     }
-    for (const [workspaceId, state] of this.connections) {
-      if (await this.closeWorkspaceBackend(workspaceId, state)) {
-        if (this.connections.get(workspaceId) === state) this.connections.delete(workspaceId);
+    for (const [key, state] of this.connections) {
+      if (await this.closeWorkspaceBackend(state.workspaceId, state)) {
+        if (this.connections.get(key) === state) this.connections.delete(key);
       } else {
-        errors.push(new Error(`Failed to close workspace connection ${workspaceId}.`));
+        errors.push(new Error(`Failed to close workspace connection ${key}.`));
       }
     }
     try {
@@ -663,46 +692,52 @@ class BackendManager {
     if (!binding) {
       return { success: false, error: "An execution host is required" };
     }
-    const runtimeSettings = await this.buildRuntimeSettings(binding, settings.agent);
     const localNodeId = await this.getLocalMeshNodeId();
-    const backend = this.createBackendForSettings(
-      runtimeSettings,
-      {
-        workspaceId: crypto.randomUUID(),
-        localNodeId,
-        executionHostBinding: binding,
-      },
-    );
-    const config = buildConnectionConfig(runtimeSettings, directory);
-    const abortController = new AbortController();
-    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const agents = getWorkspaceAgents(settings);
+    for (const agent of agents) {
+      const runtimeSettings = await this.buildRuntimeSettings(binding, agent);
+      const backend = this.createBackendForSettings(
+        runtimeSettings,
+        {
+          workspaceId: crypto.randomUUID(),
+          localNodeId,
+          executionHostBinding: binding,
+        },
+      );
+      const config = buildConnectionConfig(runtimeSettings, directory);
+      const abortController = new AbortController();
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
 
-    try {
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        timeoutId = setTimeout(
-          () => reject(new Error(`Connection timed out after ${this.connectionTimeoutMs}ms`)),
-          this.connectionTimeoutMs,
-        );
-      });
-
-      await Promise.race([
-        backend.connect(config, abortController.signal),
-        timeoutPromise,
-      ]);
-
-      await backend.disconnect();
-      return { success: true };
-    } catch (error) {
-      abortController.abort();
       try {
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutId = setTimeout(
+            () => reject(new Error(`Connection timed out after ${this.connectionTimeoutMs}ms`)),
+            this.connectionTimeoutMs,
+          );
+        });
+
+        await Promise.race([
+          backend.connect(config, abortController.signal),
+          timeoutPromise,
+        ]);
+
         await backend.disconnect();
-      } catch {
-        // Ignore disconnect errors during cleanup
+      } catch (error) {
+        abortController.abort();
+        try {
+          await backend.disconnect();
+        } catch {
+          // Ignore disconnect errors during cleanup
+        }
+        return {
+          success: false,
+          error: agents.length > 1 ? `${agent.provider}: ${String(error)}` : String(error),
+        };
+      } finally {
+        clearTimeout(timeoutId);
       }
-      return { success: false, error: String(error) };
-    } finally {
-      clearTimeout(timeoutId);
     }
+    return { success: true };
   }
 
   private async probeDirectory(executor: CommandExecutor, directory: string) {
@@ -760,8 +795,8 @@ class BackendManager {
 
   async getWorkspaceStatus(workspaceId: string): Promise<import("@/shared/settings").ConnectionStatus> {
     const workspace = await getWorkspace(workspaceId);
-    const state = this.connections.get(workspaceId);
     const { provider, adapter } = (workspace?.serverSettings ?? getDefaultServerSettings()).agent;
+    const state = this.connections.get(this.workspaceConnectionKey(workspaceId, adapter));
     const status: import("@/shared/settings").ConnectionStatus = {
       connected: state?.backend.isConnected() ?? false,
       provider,
@@ -812,7 +847,7 @@ class BackendManager {
   /**
    * @throws Error if workspace not found
    */
-  async getWorkspaceSettings(workspaceId: string): Promise<RuntimeServerSettings> {
+  async getWorkspaceSettings(workspaceId: string, adapter?: HarnessAdapter): Promise<RuntimeServerSettings> {
     this.assertAcceptingConnections();
     const workspace = await getWorkspace(workspaceId);
     if (!workspace) {
@@ -820,15 +855,15 @@ class BackendManager {
     }
     return await this.buildRuntimeSettings(
       workspace.executionHostBinding,
-      workspace.serverSettings.agent,
+      adapter ? createAgentSettings(adapter) : workspace.serverSettings.agent,
     );
   }
 
   /**
    * Get the backend instance for a workspace, hydrating persisted settings first.
    */
-  async getBackendAsync(workspaceId: string): Promise<Backend> {
-    const state = await this.ensureWorkspaceState(workspaceId);
+  async getBackendAsync(workspaceId: string, adapter?: HarnessAdapter): Promise<Backend> {
+    const state = await this.ensureWorkspaceState(workspaceId, undefined, adapter);
     return state.backend;
   }
 
@@ -840,7 +875,7 @@ class BackendManager {
    * The actual directory binding happens later when conversation runtime calls
    * backend.connect() in setupSession() with the worktree directory.
    */
-  getChatBackend(contextId: string, workspaceId: string): Backend {
+  getChatBackend(contextId: string, workspaceId: string, adapter?: HarnessAdapter): Backend {
     this.assertAcceptingConnections();
     if (this.conversationDisconnects.has(contextId)) {
       throw new Error(`[BackendManager] Backend teardown is still in progress for context ${contextId}.`);
@@ -853,10 +888,10 @@ class BackendManager {
       return existing.backend;
     }
 
-    const workspaceState = this.connections.get(workspaceId);
+    const workspaceState = this.findWorkspaceState(workspaceId, adapter);
     if (!workspaceState) {
       throw new Error(
-        `[BackendManager] Workspace ${workspaceId} not initialized. Use getBackendAsync() first.`,
+        `[BackendManager] Workspace ${workspaceId}${adapter ? ` (${adapter})` : ""} not initialized. Use getBackendAsync() first.`,
       );
     }
     if (workspaceState.userId !== requireExecutionOwnerUserId()) {
@@ -968,10 +1003,11 @@ class BackendManager {
   }
 
   async getCommandExecutor(workspaceId: string, dir: string): Promise<CommandExecutor> {
-    const state = this.connections.get(workspaceId);
+    const state = this.findWorkspaceState(workspaceId);
     if (!state) {
       throw new Error(`[BackendManager] Workspace ${workspaceId} not initialized`);
     }
+    const stateKey = this.workspaceConnectionKey(workspaceId, state.settings.agent.adapter);
 
     const cacheKey = this.buildCommandExecutorCacheKey(workspaceId, dir);
     const capabilities = state.executionHostBinding.host.kind === "mesh"
@@ -1003,7 +1039,7 @@ class BackendManager {
       state.executionHostBinding,
       commandContext,
     );
-    if (this.connections.get(workspaceId) !== state) {
+    if (this.connections.get(stateKey) !== state) {
       closeCommandExecutor(executor);
       throw new HarnessError("harness_connection_aborted", "The workspace execution host changed while creating its command executor.");
     }

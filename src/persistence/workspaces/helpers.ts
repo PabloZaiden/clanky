@@ -3,7 +3,7 @@ import {
   normalizeWorkspaceDescription,
   type Workspace,
 } from "@/shared/workspace";
-import { parseServerSettings } from "@/shared/settings";
+import { normalizeServerSettings, parseServerSettings } from "@/shared/settings";
 import { RepositoryBasesSchema } from "@/contracts/schemas/repository-group";
 import { requireResourcePersistenceUserId } from "../ownership";
 import type { SqlExecutor, SqlParameter } from "../sql-connection";
@@ -33,7 +33,7 @@ export async function workspaceToRow(workspace: Workspace, db: SqlExecutor): Pro
     repository_bases_json: workspace.repositoryBases ? JSON.stringify(workspace.repositoryBases) : null,
     allow_worktrees: workspace.allowWorktrees !== false ? 1 : 0,
     execution_target_revision: Math.max(1, Math.floor(workspace.executionTargetRevision)),
-    server_settings: JSON.stringify(workspace.serverSettings),
+    server_settings: JSON.stringify(normalizeServerSettings(workspace.serverSettings)),
     created_at: workspace.createdAt,
     updated_at: workspace.updatedAt,
     is_private: workspace.isPrivate ? 1 : 0,

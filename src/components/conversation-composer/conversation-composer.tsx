@@ -61,6 +61,7 @@ function ConversationComposerInner(
     active,
     modelEnabled = true,
     modelWorkspaceId,
+    modelAdapter,
     modelCatalogKey,
     status,
     questionAnswerInputFocused = false,
@@ -132,7 +133,7 @@ function ConversationComposerInner(
   useEffect(() => {
     setDiscoveredVariants({});
     setEffortTrayOpen(false);
-  }, [modelCatalogKey, modelWorkspaceId]);
+  }, [modelAdapter, modelCatalogKey, modelWorkspaceId]);
 
   const activeModelKey = selectedModel || currentModelKey;
   const activeParsedModel = useMemo(() => parseModelKey(activeModelKey), [activeModelKey]);
@@ -159,7 +160,7 @@ function ConversationComposerInner(
       return;
     }
     const controller = new AbortController();
-    void discoverModelVariants(modelWorkspaceId, activeParsedModel.modelID, controller.signal)
+    void discoverModelVariants(modelWorkspaceId, activeParsedModel.modelID, controller.signal, modelAdapter)
       .then((data) => {
         if (controller.signal.aborted) return;
         handleDiscoveredVariants(
@@ -179,6 +180,7 @@ function ConversationComposerInner(
     activeParsedModel,
     discoveredVariants,
     handleDiscoveredVariants,
+    modelAdapter,
     modelEnabled,
     modelWorkspaceId,
   ]);
@@ -393,8 +395,9 @@ function ConversationComposerInner(
                 />
                 {modelEnabled && (
                   <ComposerModelSelector
-                    key={modelCatalogKey ?? modelWorkspaceId}
+                    key={`${modelCatalogKey ?? modelWorkspaceId ?? ""}:${modelAdapter ?? ""}`}
                     workspaceId={modelWorkspaceId}
+                    adapter={modelAdapter}
                     value={selectedModel}
                     onChange={setSelectedModel}
                     models={models}

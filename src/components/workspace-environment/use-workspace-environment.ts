@@ -291,6 +291,7 @@ export function useWorkspaceEnvironment({
         environmentTemplate: null,
         provider: workspace.serverSettings.agent.provider,
         adapter: workspace.serverSettings.agent.adapter,
+        ...(workspace.serverSettings.agents ? { agents: workspace.serverSettings.agents } : {}),
         mode: "restart",
         targetDirectory: workspace.sourceDirectory ?? null,
         workspaceId: workspace.id,

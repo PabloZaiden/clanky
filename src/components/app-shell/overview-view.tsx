@@ -477,6 +477,7 @@ export function OverviewView({
         && (isQuickChatWorkspace ? quickChatSettings.useWorktree : true));
     const chat = await createChat({
       workspaceId: workspace.id,
+      ...(isQuickChatWorkspace && quickChatSettings.adapter ? { adapter: quickChatSettings.adapter } : {}),
       model,
       useWorktree,
       quick: isQuickChatWorkspace,

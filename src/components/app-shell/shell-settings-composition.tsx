@@ -1,10 +1,13 @@
 import type { WebAppRootProps } from "@/platform/web/root-types";
 import type { WebAppRoute } from "@pablozaiden/webapp/web";
 import {
+  getWorkspaceAgents,
   VOICE_TRANSLATION_LANGUAGES,
   VOICE_TRANSLATION_LANGUAGE_NAMES,
+  type HarnessAdapter,
   type Workspace,
 } from "@/shared";
+import { getHarnessAdapterLabel } from "../harness-runtime-selector";
 import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 import { DEFAULT_QUICK_CHAT_SETTINGS } from "@/shared/preferences";
 import {
@@ -84,6 +87,27 @@ export function buildShellSettingsSections({
   const selectedQuickChatWorkspace = workspaces.find(
     (workspace) => workspace.id === quickChatSettings.settings.workspaceId,
   ) ?? null;
+  const quickChatWorkspaceAgents = selectedQuickChatWorkspace
+    ? getWorkspaceAgents(selectedQuickChatWorkspace.serverSettings)
+    : [];
+  const savedQuickChatAdapterDisabled = Boolean(
+    selectedQuickChatWorkspace
+    && quickChatSettings.settings.adapter
+    && !quickChatWorkspaceAgents.some((agent) => agent.adapter === quickChatSettings.settings.adapter),
+  );
+  const effectiveQuickChatAdapter: HarnessAdapter | "" = selectedQuickChatWorkspace
+    ? (
+        quickChatSettings.settings.adapter && !savedQuickChatAdapterDisabled
+          ? quickChatSettings.settings.adapter
+          : selectedQuickChatWorkspace.serverSettings.agent.adapter
+      )
+    : "";
+  const saveableQuickChatAdapter: HarnessAdapter | null = selectedQuickChatWorkspace
+    ? (effectiveQuickChatAdapter || null)
+    : null;
+  const saveableQuickChatModel = savedQuickChatAdapterDisabled
+    ? null
+    : quickChatSettings.settings.model;
   const translationBusy = !translationSettings.data
     || translationSettings.loading
     || translationSettings.saveStatus === "saving";
@@ -269,6 +293,7 @@ export function buildShellSettingsSections({
                 value={quickChatSettings.settings.workspaceId}
                 onChange={(event) => void quickChatSettings.updateSettings({
                   workspaceId: event.currentTarget.value,
+                  adapter: null,
                   model: null,
                   useWorktree: workspaces.find(
                     (workspace) => workspace.id === event.currentTarget.value,
@@ -295,6 +320,32 @@ export function buildShellSettingsSections({
             </div>
           ),
         },
+        ...(quickChatWorkspaceAgents.length > 1 ? [{
+          id: "quick-chat-provider",
+          title: "Provider",
+          labelFor: "quick-chat-provider",
+          content: (
+            <SettingsSelect
+              id="quick-chat-provider"
+              aria-label="Quick Chat provider"
+              value={effectiveQuickChatAdapter}
+              onChange={(event) => void quickChatSettings.updateSettings({
+                workspaceId: quickChatSettings.settings.workspaceId,
+                adapter: (event.currentTarget.value as HarnessAdapter) || null,
+                model: null,
+                useWorktree: quickChatSettings.settings.useWorktree,
+                homeRoutingGuidance: quickChatSettings.settings.homeRoutingGuidance,
+              })}
+              disabled={quickChatSettings.loading || quickChatSettings.saving || !selectedQuickChatWorkspace}
+            >
+              {quickChatWorkspaceAgents.map((agent) => (
+                <option key={agent.adapter} value={agent.adapter}>
+                  {getHarnessAdapterLabel(agent.adapter)}
+                </option>
+              ))}
+            </SettingsSelect>
+          ),
+        }] : []),
         {
           id: "quick-chat-model",
           title: "Model",
@@ -323,7 +374,8 @@ export function buildShellSettingsSections({
               }
               onChange={(event) => void quickChatSettings.updateSettings({
                 workspaceId: quickChatSettings.settings.workspaceId,
-                model: quickChatSettings.settings.model,
+                adapter: saveableQuickChatAdapter,
+                model: saveableQuickChatModel,
                 useWorktree: event.currentTarget.checked,
                 homeRoutingGuidance: quickChatSettings.settings.homeRoutingGuidance,
               })}
@@ -347,7 +399,11 @@ export function buildShellSettingsSections({
               settings={quickChatSettings.settings}
               disabled={quickChatSettings.loading}
               saving={quickChatSettings.saving}
-              onUpdate={quickChatSettings.updateSettings}
+              onUpdate={(next) => quickChatSettings.updateSettings({
+                ...next,
+                adapter: saveableQuickChatAdapter,
+                model: saveableQuickChatModel,
+              })}
             />
           ),
         },

@@ -16,6 +16,7 @@ export const DEFAULT_CONNECTION_TIMEOUT_MS = 75_000;
  * Used for workspace-level operations (directory validation, model listing, name generation).
  */
 export interface WorkspaceConnectionState {
+  workspaceId: string;
   userId: string;
   backend: Backend;
   settings: RuntimeServerSettings;

@@ -4,6 +4,7 @@ import type {
   ChatTranscript,
   QueuedChatMessage,
   ToolCallData,
+  Workspace,
 } from "@/shared";
 import type { QueuedQuestionAnswerTarget } from "@/shared/harness-questions";
 import type { MessageAttachment } from "@/shared/message-attachments";
@@ -123,6 +124,7 @@ export type ChatSendMessageHandler = (options: {
 export interface ChatComposerAdapterOptions {
   chat: Chat | null;
   chatId: string;
+  workspace?: Workspace;
   transcriptMessages?: readonly Pick<import("@/shared").PersistedMessage, "role" | "submissionIds">[];
   isEmbedded: boolean;
   isActive: boolean;
