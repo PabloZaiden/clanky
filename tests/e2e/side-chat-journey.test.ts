@@ -149,6 +149,54 @@ test("side chats fork natively across all four providers, support atomic Send as
       const sideChats = (await application.json<{ sideChats: ChatRecord[] }>(`/api/chats/${parent.config.id}/side-chats`)).data.sideChats;
       expect(sideChats.map((entry) => entry.config.id)).toContain(sideChat.config.id);
 
+      // Verify Codex forked Side chats expose clanky_send_to_parent via the loopback MCP server
+      // and strictly queue onto idle and done parents without dispatching or reactivating them.
+      if (adapter === "codex") {
+        await application.json(`/api/chats/${sideChat.config.id}/messages`, {
+          method: "POST",
+          body: JSON.stringify({ message: "[side-chat-send-to-parent:Codex MCP finding on idle]" }),
+        });
+        const firstMcpSnapshot = await pollUntil(
+          async () => (await application.json<ChatRecord & { transcript: { messages: Array<{ role: string; content: string }> } }>(
+            `/api/chats/${sideChat.config.id}/snapshot`,
+          )).data,
+          (snap) => snap.state.status === "idle" && snap.transcript.messages.filter((m) => m.role === "assistant").length >= 3,
+          {
+            timeoutMs: LIFECYCLE_TIMEOUT_MS,
+            description: "codex side chat completed MCP clanky_send_to_parent on idle parent",
+            formatLastObserved: (snap) => JSON.stringify({ status: snap.state.status, messages: snap.transcript.messages }),
+          },
+        );
+        expect(firstMcpSnapshot.transcript.messages.map((m) => m.content).join("\n")).toContain("Codex MCP sent to parent");
+        const idleCodexParent = (await application.json<ChatRecord>(`/api/chats/${parent.config.id}`)).data;
+        expect(idleCodexParent.state.status).toBe("idle");
+        expect(idleCodexParent.state.queuedMessages?.some(
+          (entry) => entry.content.includes("Codex MCP finding on idle"),
+        )).toBe(true);
+
+        await application.json(`/api/chats/${parent.config.id}/done`, { method: "POST" });
+        const doneBefore = (await application.json<ChatRecord>(`/api/chats/${parent.config.id}`)).data;
+        expect(doneBefore.state.status).toBe("done");
+
+        await application.json(`/api/chats/${sideChat.config.id}/messages`, {
+          method: "POST",
+          body: JSON.stringify({ message: "[side-chat-send-to-parent:Codex MCP finding on done]" }),
+        });
+        await pollUntil(
+          async () => (await application.json<ChatRecord & { transcript: { messages: Array<{ role: string; content: string }> } }>(
+            `/api/chats/${sideChat.config.id}/snapshot`,
+          )).data,
+          (snap) => snap.state.status === "idle"
+            && snap.transcript.messages.filter((m) => m.role === "assistant" && m.content.includes("Codex MCP")).length >= 2,
+          { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: "codex side chat completed MCP clanky_send_to_parent on done parent" },
+        );
+        const doneCodexParent = (await application.json<ChatRecord>(`/api/chats/${parent.config.id}`)).data;
+        expect(doneCodexParent.state.status).toBe("done");
+        expect(doneCodexParent.state.queuedMessages?.some(
+          (entry) => entry.content.includes("Codex MCP finding on done"),
+        )).toBe(true);
+      }
+
       // Reject nested Side chats (single-level only).
       if (adapter === "copilot") {
         const nestedResponse = await application.request(`/api/chats/${sideChat.config.id}/side-chats`, {
@@ -177,15 +225,41 @@ test("side chats fork natively across all four providers, support atomic Send as
       { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: "copilot parent streaming" },
     );
 
-    // Queue a message on the streaming parent and atomically send it as a side chat.
+    // Queue two messages sharing the same uploaded attachment blob, then move the first to a Side chat.
+    const sharedBytes = new TextEncoder().encode("shared-side-chat-attachment");
+    const uploadBase = `/api/chats/${encodeURIComponent(copilotParent.config.id)}/attachments/upload`;
+    const { uploadId } = (await application.json<{ uploadId: string }>(uploadBase, {
+      method: "POST",
+      body: JSON.stringify({
+        filename: "shared.txt",
+        mimeType: "text/plain",
+        size: sharedBytes.byteLength,
+      }),
+    }, 201)).data;
+    await application.json(`${uploadBase}/chunk?uploadId=${encodeURIComponent(uploadId)}&offset=0`, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: sharedBytes,
+    });
+    const sharedAttachment = (await application.json<{
+      attachment: { id: string; blobId: string; filename: string; mimeType: string; size: number };
+    }>(`${uploadBase}/complete`, {
+      method: "POST",
+      body: JSON.stringify({ uploadId }),
+    })).data.attachment;
+
     await application.json(`/api/chats/${copilotParent.config.id}/messages`, {
       method: "POST",
-      body: JSON.stringify({ message: "Quick side check from queue" }),
+      body: JSON.stringify({ message: "Quick side check from queue", attachments: [sharedAttachment] }),
+    });
+    await application.json(`/api/chats/${copilotParent.config.id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message: "Second queued parent message sharing blob", attachments: [sharedAttachment] }),
     });
     const queuedParent = await pollUntil(
       async () => (await application.json<ChatRecord>(`/api/chats/${copilotParent.config.id}`)).data,
-      (current) => (current.state.queuedMessages?.length ?? 0) > 0,
-      { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: "queued message visible on streaming parent" },
+      (current) => (current.state.queuedMessages?.length ?? 0) >= 2,
+      { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: "queued messages visible on streaming parent" },
     );
     const queuedId = queuedParent.state.queuedMessages?.[0]?.id;
     expect(queuedId).toBeTruthy();
@@ -195,6 +269,7 @@ test("side chats fork natively across all four providers, support atomic Send as
       { method: "POST" },
     )).data;
     expect(moved.parentChat.state.queuedMessages?.some((entry) => entry.id === queuedId)).toBe(false);
+    expect(moved.parentChat.state.queuedMessages?.length).toBe(1);
     expect(moved.sideChat.config.scope).toBe("side_chat");
     expect(moved.sideChat.config.parentChatId).toBe(copilotParent.config.id);
 
@@ -202,6 +277,27 @@ test("side chats fork natively across all four providers, support atomic Send as
       async () => (await application.json<ChatRecord>(`/api/chats/${moved.sideChat.config.id}`)).data,
       (current) => current.state.status === "idle",
       { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: "moved side chat completed turn while parent still streaming" },
+    );
+
+    // Pre-admission initial-message failure must roll back the Side chat without leaving an orphan.
+    const sideChatsBeforeInvalid = (await application.json<{ sideChats: ChatRecord[] }>(
+      `/api/chats/${copilotParent.config.id}/side-chats`,
+    )).data.sideChats;
+    const invalidSideChatResponse = await application.request(`/api/chats/${copilotParent.config.id}/side-chats`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message: "Should roll back",
+        attachments: [{ id: "att-missing", blobId: "missing-blob-id", filename: "bad.txt", mimeType: "text/plain", size: 3 }],
+      }),
+    });
+    expect(invalidSideChatResponse.ok).toBe(false);
+    await invalidSideChatResponse.body?.cancel().catch(() => {});
+    const sideChatsAfterInvalid = (await application.json<{ sideChats: ChatRecord[] }>(
+      `/api/chats/${copilotParent.config.id}/side-chats`,
+    )).data.sideChats;
+    expect(sideChatsAfterInvalid.map((entry) => entry.config.id)).toEqual(
+      sideChatsBeforeInvalid.map((entry) => entry.config.id),
     );
 
     // Explicit clanky_send_to_parent from Side chat queues into streaming parent (does NOT steer).

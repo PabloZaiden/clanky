@@ -93,7 +93,7 @@ export async function executeSideChatSendToParent(
   try {
     const sender = registeredSender ?? (async (parentChatId: string, message: string) => {
       const { chatManager } = await import("./chat-manager");
-      const updated = await chatManager.sendMessage(parentChatId, { message });
+      const updated = await chatManager.enqueueMessageOnly(parentChatId, { message });
       if (!updated) {
         throw new DomainError("chat_not_found", "The parent chat is no longer available.");
       }

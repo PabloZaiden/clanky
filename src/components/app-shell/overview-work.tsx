@@ -1,6 +1,13 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { SidebarItemButton, useLiveQuery, type ActionMenuItem, type WebAppRoute } from "@pablozaiden/webapp/web";
-import type { Automation, Chat, SideChatAttentionItem, Workspace } from "@/shared";
+import {
+  executionHostRefsEqual,
+  type Automation,
+  type Chat,
+  type ExecutionHostDescriptor,
+  type SideChatAttentionItem,
+  type Workspace,
+} from "@/shared";
 import { apiRequest } from "../../lib/api-client";
 import { SNAPSHOT_REQUEST_TIMEOUT_MS } from "../../lib/request-lifecycle";
 import { formatSidebarRelativeTime } from "../../utils";
@@ -11,9 +18,12 @@ import {
   type SidebarExecutionHostNode,
   type SidebarWorkspaceGroupNode,
 } from "./shell-types";
-import { getChatOverviewAttention, getOverviewAttention } from "./overview-activity";
+import { getChatOverviewAttention, getOverviewAttention, type OverviewAttention } from "./overview-activity";
 import { OverviewAutomationRow } from "./overview-automations";
 import { useOverviewWorkItemRenderer } from "./overview-work-item";
+import { getPrivateHidden } from "./shell-sidebar-utils";
+import { PRIVATE_SIDEBAR_BADGE } from "../../lib/private-items";
+import { usePrivateItemReveal } from "../../hooks/usePrivateItemReveal";
 import { ControlRequestRow } from "../control/control-requests";
 import { usePendingControlRequests } from "../control/use-pending-control-requests";
 import { ActivityIcon, ChatIcon, StateText, StatusBadge } from "../common";
@@ -85,13 +95,10 @@ export function OverviewWork({
   }), [activeItems]);
   const attentionSideChats = useMemo(
     () => presented.sideChatAttention.flatMap((entry) => {
-      if (!showPrivateItems && entry.parentIsPrivate) {
-        return [];
-      }
       const attention = getChatOverviewAttention(entry.chat);
       return attention ? [{ entry, attention }] : [];
     }),
-    [presented.sideChatAttention, showPrivateItems],
+    [presented.sideChatAttention],
   );
   const attentionAutomations = useMemo(
     () => presented.automations.filter((automation) => automation.state.status === "error"),
@@ -120,40 +127,23 @@ export function OverviewWork({
             {failedJobs}
             {attentionItems.map(({ item, attention }) => renderWorkItem(item, { attention }))}
             {attentionSideChats.map(({ entry, attention }) => {
-              const timestamp = entry.chat.config.updatedAt;
+              const source = entry.chat.config.source;
+              const workspace = entry.chat.config.workspaceId
+                ? presented.workspaces.find((item) => item.id === entry.chat.config.workspaceId)
+                : undefined;
+              const executionHost = source?.kind === "execution_host"
+                ? presented.executionHostNodes.find((node) => executionHostRefsEqual(node.host.ref, source.executionHost.host))?.host
+                : undefined;
               return (
-                <div key={`side-chat-attention:${entry.chat.config.id}`} data-clanky-attention-side-chat={entry.chat.config.id}>
-                  <SidebarItemButton
-                    onClick={() => onNavigate({
-                      view: "chat",
-                      chatId: entry.parentChatId,
-                      sideChatId: entry.chat.config.id,
-                    })}
-                  >
-                    <span className="!flex min-w-0 flex-1 !flex-row items-center gap-3.5 text-(--wapp-text)">
-                      <ChatIcon size="size-[18px]" className="shrink-0 text-(--wapp-primary)" />
-                      <span className="min-w-0 flex-1 text-left">
-                        <span className="flex items-center gap-2">
-                          <span className="truncate text-base font-medium">
-                            <StateText>{entry.chat.config.name}</StateText>
-                          </span>
-                        </span>
-                        <span className="mt-0.5 block truncate text-sm text-(--wapp-muted)">
-                          Side chat · {entry.parentChatName} ·{" "}
-                          <time dateTime={timestamp} title={new Date(timestamp).toLocaleString()}>
-                            {formatSidebarRelativeTime(timestamp)}
-                          </time>
-                        </span>
-                      </span>
-                      <span className="flex max-w-[35%] shrink-0 items-center justify-end gap-1.5 text-sm text-(--wapp-muted)">
-                        <StatusBadge variant={attention.variant}>
-                          <StateText>{attention.label}</StateText>
-                        </StatusBadge>
-                      </span>
-                      <DestinationIcon name="next" />
-                    </span>
-                  </SidebarItemButton>
-                </div>
+                <OverviewSideChatAttentionRow
+                  key={`side-chat-attention:${entry.chat.config.id}`}
+                  entry={entry}
+                  attention={attention}
+                  workspace={workspace}
+                  executionHost={executionHost}
+                  showPrivateItems={showPrivateItems}
+                  onNavigate={onNavigate}
+                />
               );
             })}
             {attentionAutomations.map((automation) => (
@@ -188,5 +178,83 @@ export function OverviewWork({
         {children}
       </div>
     </>
+  );
+}
+
+function OverviewSideChatAttentionRow({
+  entry,
+  attention,
+  workspace,
+  executionHost,
+  showPrivateItems,
+  onNavigate,
+}: {
+  entry: SideChatAttentionItem;
+  attention: OverviewAttention;
+  workspace?: Workspace;
+  executionHost?: ExecutionHostDescriptor;
+  showPrivateItems: boolean;
+  onNavigate: (route: WebAppRoute) => void;
+}) {
+  const privateHidden = getPrivateHidden(
+    entry.chat.config,
+    [{ isPrivate: entry.parentIsPrivate }, workspace, executionHost],
+    showPrivateItems,
+  );
+  const reveal = usePrivateItemReveal(privateHidden);
+  const timestamp = entry.chat.config.updatedAt;
+  const badgeVariant = privateHidden ? "disabled" : attention.variant;
+  const badgeLabel = privateHidden ? PRIVATE_SIDEBAR_BADGE : attention.label;
+  const button = (
+    <SidebarItemButton
+      disabled={!reveal.canActivate}
+      onClick={() => onNavigate({
+        view: "chat",
+        chatId: entry.parentChatId,
+        sideChatId: entry.chat.config.id,
+      })}
+    >
+      <span className="!flex min-w-0 flex-1 !flex-row items-center gap-3.5 text-(--wapp-text)">
+        <ChatIcon size="size-[18px]" className="shrink-0 text-(--wapp-primary)" />
+        <span className="min-w-0 flex-1 text-left">
+          <span className="flex items-center gap-2">
+            <span className="truncate text-base font-medium">
+              <StateText>{entry.chat.config.name}</StateText>
+            </span>
+          </span>
+          <span className="mt-0.5 block truncate text-sm text-(--wapp-muted)">
+            Side chat · {entry.parentChatName} ·{" "}
+            <time dateTime={timestamp} title={privateHidden ? undefined : new Date(timestamp).toLocaleString()}>
+              {formatSidebarRelativeTime(timestamp)}
+            </time>
+          </span>
+        </span>
+        <span className="flex max-w-[35%] shrink-0 items-center justify-end gap-1.5 text-sm text-(--wapp-muted)">
+          <StatusBadge variant={badgeVariant}>
+            <StateText>{badgeLabel}</StateText>
+          </StatusBadge>
+        </span>
+        <DestinationIcon name="next" />
+      </span>
+    </SidebarItemButton>
+  );
+
+  if (privateHidden) {
+    return (
+      <div
+        data-clanky-attention-side-chat={entry.chat.config.id}
+        className={`clanky-private-item-event-surface ${reveal.className}`}
+        onPointerEnter={reveal.onPointerEnter}
+        onPointerLeave={reveal.onPointerLeave}
+      >
+        {button}
+      </div>
+    );
+  }
+
+  return (
+    <div data-clanky-attention-side-chat={entry.chat.config.id}>
+      {button}
+    </div>
   );
 }

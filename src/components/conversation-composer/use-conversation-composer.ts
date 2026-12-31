@@ -629,6 +629,11 @@ export function useConversationComposer({
   }
 
   function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
+    if (event.altKey && !event.ctrlKey && !event.metaKey && event.key === "Enter" && onSubmitAsSideChat && hasContent && !controlsDisabled) {
+      event.preventDefault();
+      void handleSubmitAsSideChat();
+      return;
+    }
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
       event.preventDefault();
       composerFormRef.current?.requestSubmit();

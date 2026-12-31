@@ -191,7 +191,7 @@ export class ChatManager {
 
   constructor() {
     registerSideChatParentMessageSender(async (parentChatId, message) => {
-      const updated = await this.sendMessage(parentChatId, { message });
+      const updated = await this.enqueueMessageOnly(parentChatId, { message });
       return { parentChatId, parentStatus: updated.state.status };
     });
   }
@@ -458,6 +458,10 @@ export class ChatManager {
 
   async sendMessage(chatId: string, options: ChatMessageOptions): Promise<Chat> {
     return this.services.interaction.sendMessage(chatId, options);
+  }
+
+  async enqueueMessageOnly(chatId: string, options: ChatMessageOptions): Promise<Chat> {
+    return this.services.interaction.enqueueMessageOnly(chatId, options);
   }
 
   async editQueuedMessage(chatId: string, queuedMessageId: string) {

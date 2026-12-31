@@ -347,6 +347,51 @@ export async function runCodexTurn(
     }
     return finishTurn(JSON.stringify({ names, value }));
   }
+  const sendParentMatch = /\[side-chat-send-to-parent:([^\]]+)\]/.exec(prompt);
+  if (sendParentMatch) {
+    const message = sendParentMatch[1]!.trim();
+    const rawMcpServers = isRecord(thread.config?.["mcp_servers"]) ? thread.config!["mcp_servers"] : undefined;
+    const sideChatServer = rawMcpServers && isRecord(rawMcpServers["clanky_side_chat"])
+      ? rawMcpServers["clanky_side_chat"]
+      : undefined;
+    const url = sideChatServer && typeof sideChatServer["url"] === "string" ? sideChatServer["url"] : undefined;
+    const headers = sideChatServer && isRecord(sideChatServer["http_headers"])
+      ? Object.fromEntries(
+        Object.entries(sideChatServer["http_headers"]).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+      )
+      : {};
+    if (!url) {
+      return finishTurn("Side chat MCP tool unavailable");
+    }
+    const callMcp = async (id: number, method: string, params?: Record<string, unknown>) => {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, ...(params ? { params } : {}) }),
+      });
+      if (!response.ok) {
+        throw new Error(`MCP ${method} failed with HTTP ${response.status}`);
+      }
+      return await response.json() as { result?: Record<string, unknown>; error?: { message?: string } };
+    };
+    await callMcp(1, "initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "codex-e2e", version: "1.0.0" } });
+    const listResp = await callMcp(2, "tools/list");
+    const tools = Array.isArray(listResp.result?.["tools"]) ? listResp.result!["tools"] : [];
+    const hasTool = tools.some((t) => isRecord(t) && t["name"] === "clanky_send_to_parent");
+    if (!hasTool) {
+      return finishTurn("Side chat MCP server missing clanky_send_to_parent");
+    }
+    const callResp = await callMcp(3, "tools/call", {
+      name: "clanky_send_to_parent",
+      arguments: { message },
+    });
+    const content = Array.isArray(callResp.result?.["content"]) ? callResp.result!["content"] : [];
+    const text = content
+      .filter((item): item is { type: string; text: string } => isRecord(item) && item["type"] === "text" && typeof item["text"] === "string")
+      .map((item) => item.text)
+      .join("\n");
+    return finishTurn(`Codex MCP sent to parent: ${text}`);
+  }
   if (isListSecretsRequest(prompt)) {
     const hasListSecrets = thread.dynamicTools.some(
       (entry) => isRecord(entry) && entry["name"] === LIST_SECRETS_TOOL,

@@ -35,13 +35,14 @@ import { withTimeout } from "../utils/async-operation";
 import { requireMatchingHarnessBinding } from "../backends/harness-binding";
 import { updateQuestionAnswerStatus } from "@/shared/harness-questions";
 import { isChatProviderLimitBlocked, readProviderLimit } from "@/shared/provider-limit";
-import type {
-  ChatConversationPort,
-  ChatInteractionPort,
-  ChatMessageOptions,
-  ChatSessionPort,
-  ChatStatePort,
-  NormalizedChatMessageInput,
+import {
+  SideChatUncertainAdmissionError,
+  type ChatConversationPort,
+  type ChatInteractionPort,
+  type ChatMessageOptions,
+  type ChatSessionPort,
+  type ChatStatePort,
+  type NormalizedChatMessageInput,
 } from "./chat-service-contracts";
 import type { ReplyToChatQuestionRequest } from "@/contracts/api";
 import { ChatProviderLimitService } from "./chat-provider-limit-service";
@@ -148,12 +149,56 @@ export class ChatInteractionService implements ChatInteractionPort {
     }
   }
 
+  enqueueMessageOnly(chatId: string, options: ChatMessageOptions): Promise<Chat> {
+    return this.serializeInput(chatId, () => this.enqueueMessageOnlyUnlocked(chatId, options));
+  }
+
+  private async enqueueMessageOnlyUnlocked(chatId: string, options: ChatMessageOptions): Promise<Chat> {
+    const chat = await this.state.getChat(chatId);
+    if (!chat) {
+      throw new DomainError("chat_not_found", `Chat not found: ${chatId}`);
+    }
+    if (chat.state.harness?.integrity === "invalid") {
+      throw new HarnessError("harness_request_failed", "Input admission history is corrupt.");
+    }
+    if (chat.config.scope === "side_chat" && !chat.state.session?.id) {
+      throw new DomainError("side_chat_initializing", "This Side chat is still initializing its forked session.");
+    }
+
+    const rawInput = this.normalizeMessageInput(options);
+    if (rawInput.submissionId && hasAcceptedChatSubmission(chat, rawInput.submissionId)) {
+      return chat;
+    }
+    const claimResult = rawInput.attachments.length > 0
+      ? await attachmentUploadService.claimMessageAttachmentsWithOutcome({
+          scopeKind: "chat",
+          scopeId: options.attachmentScopeId ?? chatId,
+          ownerKind: "chat",
+          ownerId: chatId,
+          attachments: rawInput.attachments,
+        })
+      : { attachments: [], newlyClaimedBlobIds: [] };
+    const input: NormalizedChatMessageInput = {
+      ...rawInput,
+      attachments: claimResult.attachments,
+    };
+    try {
+      return await this.enqueueMessage(chat, input);
+    } catch (error) {
+      await this.revertUnretainedNewlyClaimedBlobs(chatId, claimResult.newlyClaimedBlobIds);
+      throw error;
+    }
+  }
+
   private async sendMessageUnlocked(chatId: string, options: ChatMessageOptions): Promise<Chat> {
     const chat = await this.state.getChat(chatId);
     if (!chat) {
       throw new Error(`Chat not found: ${chatId}`);
     }
     if (chat.state.harness?.integrity === "invalid") throw new HarnessError("harness_request_failed", "Input admission history is corrupt.");
+    if (chat.config.scope === "side_chat" && !chat.state.session?.id) {
+      throw new DomainError("side_chat_initializing", "This Side chat is still initializing its forked session.");
+    }
 
     const rawInput = this.normalizeMessageInput(options);
     if (rawInput.submissionId && hasAcceptedChatSubmission(chat, rawInput.submissionId)) {
@@ -427,51 +472,55 @@ export class ChatInteractionService implements ChatInteractionPort {
           queuedMessages: queuedMessages.filter((queuedMessage) => queuedMessage.id !== queuedMessageId),
           lastActivityAt: createTimestamp(),
         };
-      }, {
-        revertAttachmentBlobs: (nextState, current) => {
-          if (!extracted) return undefined;
-          const candidateAttachments = [
-            ...(extracted.attachments ?? []),
-            ...(extracted.transcriptMessage?.attachments ?? []),
-          ];
-          if (candidateAttachments.length === 0) return undefined;
-          const retainedBlobIds = this.collectRetainedChatBlobIds({ ...current, state: nextState });
-          const revertibleBlobIds = [
-            ...new Set(
-              candidateAttachments
-                .filter((attachment): attachment is BlobMessageAttachment => (
-                  isBlobMessageAttachment(attachment) && !retainedBlobIds.has(attachment.blobId)
-                ))
-                .map((attachment) => attachment.blobId),
-            ),
-          ];
-          if (revertibleBlobIds.length === 0) return undefined;
-          return {
-            blobIds: revertibleBlobIds,
-            expiresAt: new Date(Date.now() + STAGED_ATTACHMENT_BLOB_TTL_MS).toISOString(),
-          };
-        },
       });
       if (!extracted) {
         throw new DomainError("queued_message_already_claimed", "This queued message is no longer queued.");
       }
       const target: QueuedChatMessage = extracted;
       this.state.emitChatUpdated(updated);
+      const releaseUnretainedParentAttachments = async (): Promise<void> => {
+        const candidateAttachments = [
+          ...(target.attachments ?? []),
+          ...(target.transcriptMessage?.attachments ?? []),
+        ];
+        if (candidateAttachments.length === 0) return;
+        const latestParent = await this.state.getChat(chatId);
+        const retainedBlobIds = latestParent ? this.collectRetainedChatBlobIds(latestParent) : new Set<string>();
+        const unretained = candidateAttachments.filter(
+          (attachment) => isBlobMessageAttachment(attachment) && !retainedBlobIds.has(attachment.blobId),
+        );
+        if (unretained.length > 0) {
+          await attachmentUploadService.releaseOwnerAttachments("chat", chatId, unretained);
+        }
+      };
       try {
         const result = await createSideChat(target);
+        try {
+          await releaseUnretainedParentAttachments();
+        } catch (releaseError) {
+          log.warn("Failed to release moved queued message attachments from parent", {
+            chatId,
+            queuedMessageId,
+            error: String(releaseError),
+          });
+        }
         const latestParent = await this.state.getChat(chatId) ?? updated;
         return { parentChat: latestParent, result };
       } catch (error) {
-        try {
-          if (target.attachments?.length) {
-            await attachmentUploadService.claimMessageAttachmentsWithOutcome({
-              scopeKind: "chat",
-              scopeId: chatId,
-              ownerKind: "chat",
-              ownerId: chatId,
-              attachments: target.attachments,
+        if (error instanceof SideChatUncertainAdmissionError) {
+          // The Side chat may already have dispatched this input; do not replay it to the parent.
+          try {
+            await releaseUnretainedParentAttachments();
+          } catch (releaseError) {
+            log.warn("Failed to release attachments after uncertain Side chat admission", {
+              chatId,
+              queuedMessageId,
+              error: String(releaseError),
             });
           }
+          throw error;
+        }
+        try {
           const restored = await this.state.mutateState(chatId, (current) => {
             const currentQueue = current.state.queuedMessages ?? [];
             if (currentQueue.some((entry) => entry.id === target.id)) return undefined;

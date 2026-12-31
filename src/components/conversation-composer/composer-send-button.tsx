@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { FloatingPanel, FocusPreservingButton } from "@pablozaiden/webapp/web";
 import { MicrophoneIcon } from "../common";
 
@@ -35,6 +35,7 @@ export function ComposerSendButton({
   const pressRef = useRef<Press | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suppressClickRef = useRef(false);
+  const openedByKeyboardRef = useRef(false);
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState(false);
 
@@ -46,9 +47,16 @@ export function ComposerSendButton({
     if (press && anchorRef.current?.hasPointerCapture(press.pointerId)) {
       anchorRef.current.releasePointerCapture(press.pointerId);
     }
+    openedByKeyboardRef.current = false;
     setOpen(false);
     setSelected(false);
   }, []);
+
+  useEffect(() => {
+    if (open && canSideChat && openedByKeyboardRef.current) {
+      requestAnimationFrame(() => targetRef.current?.focus());
+    }
+  }, [canSideChat, open]);
 
   useEffect(() => {
     if (!hasHoldAction) cancel();
@@ -123,8 +131,20 @@ export function ComposerSendButton({
     }
   }
 
+  function handleAnchorKeyDown(event: KeyboardEvent<HTMLButtonElement>): void {
+    if (!canSideChat) return;
+    if (event.key === "ArrowUp" || event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+      event.preventDefault();
+      openedByKeyboardRef.current = true;
+      setOpen(true);
+    } else if (event.key === "Escape" && open) {
+      event.preventDefault();
+      cancel();
+    }
+  }
+
   const buttonTitle = canSideChat
-    ? `${label}; hold to send as side chat`
+    ? `${label}; hold or press Alt+Enter to send as side chat`
     : canTalk
       ? `${label}; hold and drag up to dictate`
       : label;
@@ -139,7 +159,11 @@ export function ComposerSendButton({
         data-empty={empty || undefined}
         style={hasHoldAction ? { touchAction: "none", WebkitTouchCallout: "none" } : undefined}
         aria-label={label}
+        aria-haspopup={canSideChat ? "menu" : undefined}
+        aria-expanded={canSideChat ? open : undefined}
+        aria-keyshortcuts={canSideChat ? "ArrowUp Shift+F10 ContextMenu" : undefined}
         title={buttonTitle}
+        onKeyDown={handleAnchorKeyDown}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -161,9 +185,13 @@ export function ComposerSendButton({
       <FloatingPanel
         open={open}
         anchorRef={anchorRef}
-        onClose={cancel}
+        onClose={() => {
+          const restoreFocus = openedByKeyboardRef.current;
+          cancel();
+          if (restoreFocus) anchorRef.current?.focus();
+        }}
         ariaLabel={canSideChat ? "Side chat action" : "Talk voice input"}
-        role="group"
+        role={canSideChat ? "menu" : "group"}
         placement="top-end"
         className="clanky-composer-panel rounded-full border p-1"
       >
@@ -171,11 +199,19 @@ export function ComposerSendButton({
           <button
             ref={targetRef}
             type="button"
+            role="menuitem"
             data-clanky-send-side-chat
             aria-label="Send as side chat"
             title="Send as side chat"
             className={`flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-sm font-medium ${selected
               ? "bg-blue-600 text-white" : "clanky-composer-button"}`}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                cancel();
+                anchorRef.current?.focus();
+              }
+            }}
             onClick={() => { cancel(); void onSendAsSideChat?.(); }}
           >
             <span>Send as side chat</span>
