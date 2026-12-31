@@ -33,10 +33,15 @@ import type {
   UseChatsResult,
   UseWorkerUpdateJobsResult,
 } from "../../hooks";
+import { useDraftFlush } from "../../hooks/useDraftFlush";
 import { useHomeDispatches } from "../../hooks/useHomeDispatches";
 import { useForegroundPresentation } from "../../hooks/useForegroundPresentation";
 import { apiRequest } from "../../lib/api-client";
 import { startChatMessageSubmission } from "../../lib/chat-message-submissions";
+import {
+  createHomeComposerDraftPersistence,
+  getStoredHomeComposerDraft,
+} from "../../lib/home-composer-drafts";
 import { Button, ChatIcon, StateText, StatusBadge, WorkspaceIconMark, WorkspaceIdentity } from "../common";
 import { SmoothDataList, SmoothSectionPresence } from "./smooth-list";
 import { getWorkspaceDisplayName } from "../../lib/workspace-label";
@@ -146,6 +151,7 @@ export function OverviewView({
   automations,
   workspaceGroups,
   sidebarWorkspaceGroups,
+  workspacesLoaded,
   workspacesLoading,
   workspacesLoadError,
   onRetryWorkspaces,
@@ -167,6 +173,7 @@ export function OverviewView({
   automations: Automation[];
   workspaceGroups: { workspace: Workspace }[];
   sidebarWorkspaceGroups: SidebarWorkspaceGroupNode[];
+  workspacesLoaded: boolean;
   workspacesLoading: boolean;
   workspacesLoadError: string | null;
   onRetryWorkspaces: () => Promise<void>;
@@ -188,9 +195,24 @@ export function OverviewView({
   const [dismissConfirmOpen, setDismissConfirmOpen] = useState(false);
   const [workspacePickerMode, setWorkspacePickerMode] = useState<WorkspacePickerMode | null>(null);
   const [workspaceFilter, setWorkspaceFilter] = useState("");
-  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
-  const [hasComposerDraft, setHasComposerDraft] = useState(false);
-  const hasComposerDraftRef = useRef(false);
+  const [initialComposerDraft] = useState(() => getStoredHomeComposerDraft());
+  const draftPersistence = useMemo(() => createHomeComposerDraftPersistence(), []);
+  useDraftFlush(draftPersistence.flush);
+  const [composerMessage, setComposerMessage] = useState(
+    () => initialComposerDraft?.message ?? "",
+  );
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(
+    () => initialComposerDraft?.workspaceId ?? null,
+  );
+  const [hasComposerAttachments, setHasComposerAttachments] = useState(false);
+  const composerMessageRef = useRef(composerMessage);
+  composerMessageRef.current = composerMessage;
+  const selectedWorkspaceIdRef = useRef(selectedWorkspaceId);
+  selectedWorkspaceIdRef.current = selectedWorkspaceId;
+  const composerMemoryOnlyRef = useRef(Boolean(initialComposerDraft?.memoryOnly));
+  const hasComposerDraft = composerMessage.trim().length > 0 || hasComposerAttachments;
+  const hasComposerDraftRef = useRef(hasComposerDraft);
+  hasComposerDraftRef.current = hasComposerDraft;
   const mountedRef = useRef(true);
   const [extraWorkspaceIdsByChoice, setExtraWorkspaceIdsByChoice] = useState<Record<string, string[]>>({});
   const homeDispatches = useHomeDispatches();
@@ -214,6 +236,16 @@ export function OverviewView({
     workspaceGroups,
   ]));
 
+  const resetComposerState = useCallback(() => {
+    composerMessageRef.current = "";
+    selectedWorkspaceIdRef.current = null;
+    composerMemoryOnlyRef.current = false;
+    hasComposerDraftRef.current = false;
+    setComposerMessage("");
+    setSelectedWorkspaceId(null);
+    setHasComposerAttachments(false);
+  }, []);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -221,10 +253,46 @@ export function OverviewView({
     };
   }, []);
 
-  const handleComposerDraftChange = useCallback((hasDraft: boolean) => {
-    hasComposerDraftRef.current = hasDraft;
-    setHasComposerDraft(hasDraft);
-  }, []);
+  useEffect(
+    () => draftPersistence.onExternalClear(resetComposerState),
+    [draftPersistence, resetComposerState],
+  );
+
+  const handleComposerMessageChange = useCallback((nextMessage: string) => {
+    composerMessageRef.current = nextMessage;
+    setComposerMessage(nextMessage);
+    if (nextMessage.trim().length === 0 && selectedWorkspaceIdRef.current === null) {
+      composerMemoryOnlyRef.current = false;
+    }
+    draftPersistence.schedule({
+      message: nextMessage,
+      workspaceId: selectedWorkspaceIdRef.current,
+      memoryOnly: composerMemoryOnlyRef.current,
+    });
+  }, [draftPersistence]);
+
+  const updateSelectedWorkspaceId = useCallback((nextWorkspaceId: string | null) => {
+    const nextMemoryOnly = Boolean(
+      nextWorkspaceId && decodeCollaborationResourceReference(nextWorkspaceId),
+    );
+    composerMemoryOnlyRef.current = nextMemoryOnly;
+    selectedWorkspaceIdRef.current = nextWorkspaceId;
+    setSelectedWorkspaceId(nextWorkspaceId);
+    draftPersistence.saveNow({
+      message: composerMessageRef.current,
+      workspaceId: nextWorkspaceId,
+      memoryOnly: nextMemoryOnly,
+    });
+  }, [draftPersistence]);
+
+  const clearComposerDraft = useCallback((expectedRevision?: number) => {
+    if (!draftPersistence.clear(expectedRevision)) {
+      return;
+    }
+    if (mountedRef.current) {
+      resetComposerState();
+    }
+  }, [draftPersistence, resetComposerState]);
 
   const workspaceSessionCounts = useMemo(
     () => new Map(presented.sidebarWorkspaceGroups.flatMap((group) => group.workspaces.map((node) => [
@@ -288,6 +356,40 @@ export function OverviewView({
     return null;
   }, [quickChatConfigured, selectedComposerWorkspace, selectedWorkspaceId]);
 
+  useEffect(() => {
+    if (
+      selectedWorkspaceId === null
+      || !workspacesLoaded
+      || selectedComposerWorkspace !== null
+    ) {
+      return;
+    }
+    const stillWritable = workspaceGroups.some(
+      ({ workspace }) => workspace.id === selectedWorkspaceId && !isWorkspaceReadOnly(workspace),
+    );
+    if (stillWritable) {
+      return;
+    }
+    const preserveMemoryOnly = (
+      composerMemoryOnlyRef.current
+      || Boolean(decodeCollaborationResourceReference(selectedWorkspaceId))
+    ) && composerMessageRef.current.trim().length > 0;
+    composerMemoryOnlyRef.current = preserveMemoryOnly;
+    selectedWorkspaceIdRef.current = null;
+    setSelectedWorkspaceId(null);
+    draftPersistence.saveNow({
+      message: composerMessageRef.current,
+      workspaceId: null,
+      memoryOnly: preserveMemoryOnly,
+    });
+  }, [
+    draftPersistence,
+    selectedComposerWorkspace,
+    selectedWorkspaceId,
+    workspaceGroups,
+    workspacesLoaded,
+  ]);
+
   const filteredWritableWorkspaces = useMemo(() => {
     const query = workspaceFilter.trim().toLowerCase();
     if (!query) return writableWorkspaces;
@@ -347,13 +449,15 @@ export function OverviewView({
     attachments: ComposerAttachment[];
     onUploadProgress: (progress: import("../../lib/image-attachments").AttachmentUploadProgress) => void;
   }) => {
+    const submissionRevision = draftPersistence.captureRevision();
     const created = await homeDispatches.createDispatch({
       prompt,
       attachments,
       onUploadProgress,
     });
     seenRoutingIdsRef.current.add(created.id);
-  }, [homeDispatches]);
+    clearComposerDraft(submissionRevision);
+  }, [clearComposerDraft, draftPersistence, homeDispatches]);
 
   const handleSubmitWorkspace = useCallback(async ({
     workspace,
@@ -364,6 +468,7 @@ export function OverviewView({
     prompt: string;
     attachments: ComposerAttachment[];
   }) => {
+    const submissionRevision = draftPersistence.captureRevision();
     const isQuickChatWorkspace = workspace.id === quickChatSettings.workspaceId && Boolean(quickChatSettings.model);
     const model = await resolveDirectWorkspaceModel(workspace, quickChatSettings);
     const useWorktree = workspace.workspaceType === "multi-git"
@@ -384,8 +489,9 @@ export function OverviewView({
       isActive: false,
       onBackgroundFailure: (error) => toast.error(error),
     });
+    clearComposerDraft(submissionRevision);
     onNavigate({ view: "chat", chatId: chat.config.id });
-  }, [createChat, onNavigate, quickChatSettings, toast]);
+  }, [clearComposerDraft, createChat, draftPersistence, onNavigate, quickChatSettings, toast]);
 
   const handleResolveWorkspaceChoice = useCallback(async (
     dispatchId: string,
@@ -578,12 +684,14 @@ export function OverviewView({
         <div className="space-y-2.5">
           {showHomeComposer ? (
             <HomeComposer
+              message={composerMessage}
+              onMessageChange={handleComposerMessageChange}
               target={composerTarget}
               quickChatConfigured={quickChatConfigured}
               hasWritableWorkspaces={writableWorkspaces.length > 0}
               showPrivateItems={showPrivateItems}
               onOpenWorkspacePicker={() => openWorkspacePicker({ kind: "composer-workspace" })}
-              onDraftChange={handleComposerDraftChange}
+              onAttachmentsChange={setHasComposerAttachments}
               onSubmitAuto={handleSubmitAuto}
               onSubmitWorkspace={handleSubmitWorkspace}
             />
@@ -727,7 +835,7 @@ export function OverviewView({
                     ? <StatusBadge variant="info">Selected</StatusBadge>
                     : <DestinationIcon name="next" />}
                   onClick={() => {
-                    setSelectedWorkspaceId(null);
+                    updateSelectedWorkspaceId(null);
                     setWorkspacePickerMode(null);
                   }}
                 />
@@ -754,7 +862,7 @@ export function OverviewView({
                         return;
                       }
                       if (mode.kind === "composer-workspace") {
-                        setSelectedWorkspaceId(workspace.id);
+                        updateSelectedWorkspaceId(workspace.id);
                         return;
                       }
                       if (mode.multiple) {
