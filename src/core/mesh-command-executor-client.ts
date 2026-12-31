@@ -88,6 +88,7 @@ type MeshDispatchHooks = Pick<CommandOptions, "beforeDispatch"> & { onDispatch?:
 function isTransientMeshConnectionError(error: unknown): boolean {
   return error instanceof DomainError && (
     error.code === "mesh_execution_unreachable"
+    || error.code === "mesh_relay_unavailable"
     || (error.code === "mesh_execution_request_failed"
       && [502, 503, 504].includes(Number(error.details["status"])))
   );

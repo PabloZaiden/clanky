@@ -21,6 +21,7 @@ export type WorkerServiceStatus = z.infer<typeof WorkerServiceStatusSchema>;
 function isWorkerRestartConnectionLoss(error: unknown): boolean {
   return error instanceof DomainError && (
     error.code === "mesh_execution_unreachable"
+    || error.code === "mesh_relay_unavailable"
     || error.code === "mesh_execution_session_invalid"
     || error.code === "mesh_execution_session_expired"
     || error.code === "mesh_execution_async_command_not_found"
