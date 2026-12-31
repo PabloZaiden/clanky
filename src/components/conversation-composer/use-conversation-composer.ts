@@ -216,7 +216,6 @@ export function useConversationComposer({
     };
   });
   const [message, setMessageState] = useState(initialState.message);
-  const [selectedTemplate, setSelectedTemplate] = useState("");
   const [selectedModel, setSelectedModel] = useState("");
   const [attachments, setAttachmentsState] = useState<ComposerAttachment[]>(
     initialState.attachments,
@@ -276,7 +275,6 @@ export function useConversationComposer({
     messageRef.current = "";
     attachmentsRef.current = [];
     setMessageState("");
-    setSelectedTemplate("");
     if (!active) {
       setSelectedModel("");
     }
@@ -344,7 +342,6 @@ export function useConversationComposer({
     });
     draftPersistence.flush();
     setAttachmentsState(draft.attachments);
-    setSelectedTemplate("");
     setAttachmentError(null);
     setSubmissionError(null);
     requestAnimationFrame(() => {
@@ -637,7 +634,6 @@ export function useConversationComposer({
       messageRef.current = "";
       attachmentsRef.current = [];
       setMessageState("");
-      setSelectedTemplate("");
       if (!active) {
         setSelectedModel("");
       }
@@ -780,7 +776,6 @@ export function useConversationComposer({
     messageRef.current = "";
     attachmentsRef.current = [];
     setMessageState("");
-    setSelectedTemplate("");
     if (!active) {
       setSelectedModel("");
     }
@@ -893,8 +888,6 @@ export function useConversationComposer({
     setSelectedModel,
     message,
     setMessage,
-    selectedTemplate,
-    setSelectedTemplate,
     attachments,
     setAttachments,
     attachmentError,
