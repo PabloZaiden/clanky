@@ -4,6 +4,7 @@
 
 import { z } from "zod";
 import { MAX_NATIVE_ACTIVITIES } from "@/shared/harness-control";
+import { AGENT_PROVIDER_IDS, HARNESS_ADAPTER_IDS } from "@/shared/settings";
 
 const Count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const TokenCountsSchema = z.object({
@@ -66,8 +67,17 @@ export const TokenUsageSummarySchema = TokenCountsSchema.extend({
   subscriptionLimits: SubscriptionLimitsSnapshotSchema.optional(),
 });
 
+export const WorkspaceProviderSubscriptionLimitsSchema = z.object({
+  adapter: z.enum(HARNESS_ADAPTER_IDS),
+  provider: z.enum(AGENT_PROVIDER_IDS),
+  supported: z.boolean(),
+  limits: SubscriptionLimitsSnapshotSchema.nullable(),
+});
+export type WorkspaceProviderSubscriptionLimits = z.infer<typeof WorkspaceProviderSubscriptionLimitsSchema>;
+
 export const WorkspaceSubscriptionLimitsResponseSchema = z.object({
   supported: z.boolean(),
   limits: SubscriptionLimitsSnapshotSchema.nullable(),
+  providers: z.array(WorkspaceProviderSubscriptionLimitsSchema).optional(),
 });
 export type WorkspaceSubscriptionLimitsResponse = z.infer<typeof WorkspaceSubscriptionLimitsResponseSchema>;

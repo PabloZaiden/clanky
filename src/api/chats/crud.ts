@@ -6,7 +6,7 @@ import { loadAutomationRunSummary } from "../../persistence/automations";
 import { isDomainError } from "../../domain/domain-error";
 import { isModelEnabled } from "../../core/model-discovery";
 import { preferencesManager } from "../../core/preferences-manager";
-import { getChatWorkspaceId, isStandaloneChat, isWorkspaceChat } from "@/shared/chat";
+import { getChatWorkspaceId, isStandaloneChat, isWorkspaceChat, resolveChatAdapter } from "@/shared/chat";
 import {
   CreateChatRequestSchema,
   ImportCliSessionRequestSchema,
@@ -27,6 +27,7 @@ const log = createLogger("api:chats");
 
 async function validateQuickChatRequestModel(body: {
   workspaceId: string;
+  adapter?: import("@/shared/settings").HarnessAdapter;
   model: { providerID: string; modelID: string; variant?: string };
 }): Promise<Response | null> {
   try {
@@ -121,6 +122,7 @@ export const chatsCrudRoutes = defineRoutes({
         }
         const quickChatValidation = await validateQuickChatRequestModel({
           workspaceId: body.workspaceId,
+          adapter: body.adapter,
           model: body.model,
         });
         if (quickChatValidation) {
@@ -141,6 +143,7 @@ export const chatsCrudRoutes = defineRoutes({
           automationContext: link,
           name: body.name,
           workspaceId: workspace.id,
+          adapter: body.adapter,
           parentChatId: body.parentChatId,
           modelProviderID: body.model?.providerID,
           modelID: body.model?.modelID,
@@ -318,10 +321,17 @@ export const chatsCrudRoutes = defineRoutes({
       }
 
       if (validation.data.model && isWorkspaceChat(existing)) {
+        const workspaceId = getChatWorkspaceId(existing);
+        const workspace = await requireWorkspace(workspaceId);
+        if (workspace instanceof Response) {
+          return workspace;
+        }
+        const chatAdapter = resolveChatAdapter(existing, workspace) ?? workspace.serverSettings.agent.adapter;
         const modelValidation = await isModelEnabled(
-          getChatWorkspaceId(existing),
+          workspaceId,
           validation.data.model.providerID,
           validation.data.model.modelID,
+          chatAdapter,
         );
         if (!modelValidation.enabled) {
           return errorResponse(

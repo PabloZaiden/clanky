@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ModelInfo } from "@/contracts";
-import type { ModelConfig } from "@/shared";
+import type { HarnessAdapter, ModelConfig } from "@/shared";
 import { createLogger } from "@pablozaiden/webapp/web";
 import { apiRequest } from "../lib/api-client";
 import { EffortSlider } from "./effort-control";
@@ -192,8 +192,16 @@ export function getModelOptions(model: ModelInfo) {
   }));
 }
 
-export function discoverModelVariants(workspaceId: string, modelID: string, signal: AbortSignal) {
+export function discoverModelVariants(
+  workspaceId: string,
+  modelID: string,
+  signal: AbortSignal,
+  adapter?: HarnessAdapter,
+) {
   const params = new URLSearchParams({ workspaceId, modelID });
+  if (adapter) {
+    params.set("adapter", adapter);
+  }
   return apiRequest<{ variants?: string[] }>(`/api/models/variants?${params.toString()}`, {
     signal,
     action: "Discover model variants",
@@ -237,11 +245,15 @@ export interface ModelSelectorProps {
   /** Workspace context for lazy per-model variant discovery. */
   variantDiscovery?: {
     workspaceId: string;
+    adapter?: HarnessAdapter;
   };
 }
 
 export function ModelSelector(props: ModelSelectorProps) {
-  return <WorkspaceModelSelector key={props.variantDiscovery?.workspaceId} {...props} />;
+  const key = props.variantDiscovery
+    ? `${props.variantDiscovery.workspaceId}:${props.variantDiscovery.adapter ?? ""}`
+    : undefined;
+  return <WorkspaceModelSelector key={key} {...props} />;
 }
 
 function WorkspaceModelSelector({
@@ -265,6 +277,7 @@ function WorkspaceModelSelector({
     ? makeBaseModelKey(parsedValue.providerID, parsedValue.modelID)
     : null;
   const variantWorkspaceId = variantDiscovery?.workspaceId;
+  const variantAdapter = variantDiscovery?.adapter;
 
   useEffect(() => {
     if (!variantWorkspaceId || !parsedValue || !selectedVariantKey) {
@@ -288,7 +301,12 @@ function WorkspaceModelSelector({
     const controller = new AbortController();
     void (async () => {
       try {
-        const data = await discoverModelVariants(variantWorkspaceId, parsedValue.modelID, controller.signal).catch((error) => {
+        const data = await discoverModelVariants(
+          variantWorkspaceId,
+          parsedValue.modelID,
+          controller.signal,
+          variantAdapter,
+        ).catch((error) => {
           if (!(error instanceof DOMException && error.name === "AbortError")) {
             log.warn("Failed to lazily discover model variants", { error: String(error) });
           }
@@ -332,6 +350,7 @@ function WorkspaceModelSelector({
     onChange,
     parsedValue,
     selectedVariantKey,
+    variantAdapter,
     variantOverrides,
     variantWorkspaceId,
   ]);

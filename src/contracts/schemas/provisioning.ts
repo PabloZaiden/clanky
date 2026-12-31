@@ -40,6 +40,7 @@ export const CreateProvisioningJobRequestSchema = z.object({
   sshKeyIds: z.array(z.string().uuid()).optional(),
   provider: AgentProviderSchema,
   adapter: z.enum(HARNESS_ADAPTER_IDS).default("copilot"),
+  agents: z.array(AgentSettingsSchema).min(1).optional(),
   mode: ProvisioningJobModeSchema,
   createNewRepository: z.boolean().default(false),
   /** For rebuild/restart: directory on the host where the repo lives */
@@ -56,6 +57,17 @@ export const CreateProvisioningJobRequestSchema = z.object({
 }).refine((data) => AgentSettingsSchema.safeParse({ adapter: data.adapter, provider: data.provider }).success, {
   message: "The provider does not match the native adapter",
   path: ["provider"],
+}).refine((data) => {
+  if (!data.agents) return true;
+  const seen = new Set<string>();
+  for (const entry of data.agents) {
+    if (seen.has(entry.adapter)) return false;
+    seen.add(entry.adapter);
+  }
+  return seen.has(data.adapter);
+}, {
+  message: "Enabled providers must be unique and include the default provider",
+  path: ["agents"],
 }).refine((data) => data.mode !== "provision" || !data.workspaceWorkerEnrollmentId, {
   message: "Native adapters require an automatic worker workspace",
   path: ["adapter"],

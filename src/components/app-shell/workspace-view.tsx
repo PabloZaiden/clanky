@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  getWorkspaceAgents,
   supportsStandaloneSubscriptionLimits,
+  type AgentProvider,
   type Automation,
   type Chat,
   type ExecutionHostDescriptor,
+  type HarnessAdapter,
   type PublicWorkspace,
   type SubscriptionLimitsSnapshot,
   type Workspace,
@@ -12,7 +15,8 @@ import type { WorkspaceSubscriptionLimitsResponse } from "@/contracts/schemas/ha
 import type { useChats } from "../../hooks";
 import type { UseProvisioningJobResult } from "../../hooks/useProvisioningJob";
 import type { UseTerminalSessionsResult } from "../../hooks/useTerminalSessions";
-import { ActivityIcon, Badge, Button, EditIcon, SlidersIcon } from "../common";
+import { ActivityIcon, Badge, Button, EditIcon, ProviderIcon, SlidersIcon } from "../common";
+import { getHarnessAdapterLabel } from "../harness-runtime-selector";
 import {
   EmptyState,
   ErrorState,
@@ -142,8 +146,8 @@ function useWorkspaceScratchpadPreview(
 
 interface WorkspaceStandaloneSubscriptionLimitsState {
   key: string;
-  limits: SubscriptionLimitsSnapshot | null;
-  checkedEmpty: boolean;
+  limitsByAdapter: Partial<Record<HarnessAdapter, SubscriptionLimitsSnapshot | null>>;
+  checkedEmptyByAdapter: Partial<Record<HarnessAdapter, boolean>>;
 }
 
 function useWorkspaceStandaloneSubscriptionLimits(
@@ -151,26 +155,34 @@ function useWorkspaceStandaloneSubscriptionLimits(
   enabled: boolean,
   onError: (message: string) => void,
 ): {
-  limits: SubscriptionLimitsSnapshot | null;
-  checkedEmpty: boolean;
-  refreshing: boolean;
-  refresh: () => Promise<void>;
+  limitsByAdapter: Partial<Record<HarnessAdapter, SubscriptionLimitsSnapshot | null>>;
+  checkedEmptyByAdapter: Partial<Record<HarnessAdapter, boolean>>;
+  isRefreshing: (adapter: HarnessAdapter) => boolean;
+  refresh: (adapter: HarnessAdapter) => Promise<void>;
 } {
-  const scopeKey = `${workspace.id}:${workspace.executionHostBinding.targetKey}:${workspace.serverSettings.agent.adapter}:${workspace.directory}`;
+  const enabledAdaptersKey = getWorkspaceAgents(workspace.serverSettings)
+    .map((agent) => agent.adapter)
+    .join(",");
+  const scopeKey = `${workspace.id}:${workspace.executionHostBinding.targetKey}:${enabledAdaptersKey}:${workspace.directory}`;
   const activeScopeKeyRef = useRef(scopeKey);
   activeScopeKeyRef.current = scopeKey;
   const requestSeqRef = useRef(0);
+  const adapterRequestSeqRef = useRef<Partial<Record<HarnessAdapter, number>>>({});
 
   const [state, setState] = useState<WorkspaceStandaloneSubscriptionLimitsState>(() => ({
     key: scopeKey,
-    limits: null,
-    checkedEmpty: false,
+    limitsByAdapter: {},
+    checkedEmptyByAdapter: {},
   }));
-  const [refreshingRequest, setRefreshingRequest] = useState<{ key: string; seq: number } | null>(null);
+  const [refreshingByAdapter, setRefreshingByAdapter] = useState<
+    Partial<Record<HarnessAdapter, { key: string; seq: number }>>
+  >({});
 
   useEffect(() => {
     const requestSeq = ++requestSeqRef.current;
-    setState({ key: scopeKey, limits: null, checkedEmpty: false });
+    adapterRequestSeqRef.current = {};
+    setState({ key: scopeKey, limitsByAdapter: {}, checkedEmptyByAdapter: {} });
+    setRefreshingByAdapter({});
     if (!enabled) return;
 
     const controller = new AbortController();
@@ -189,10 +201,18 @@ function useWorkspaceStandaloneSubscriptionLimits(
           && activeScopeKeyRef.current === scopeKey
           && requestSeqRef.current === requestSeq
         ) {
+          const limitsByAdapter: Partial<Record<HarnessAdapter, SubscriptionLimitsSnapshot | null>> = {};
+          if (response.providers && response.providers.length > 0) {
+            for (const entry of response.providers) {
+              limitsByAdapter[entry.adapter] = entry.limits;
+            }
+          } else {
+            limitsByAdapter[workspace.serverSettings.agent.adapter] = response.limits;
+          }
           setState({
             key: scopeKey,
-            limits: response.limits,
-            checkedEmpty: false,
+            limitsByAdapter,
+            checkedEmptyByAdapter: {},
           });
         }
       } catch {
@@ -204,52 +224,77 @@ function useWorkspaceStandaloneSubscriptionLimits(
     return () => controller.abort();
   }, [enabled, scopeKey, workspace.id]);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (adapter: HarnessAdapter) => {
     if (!enabled) return;
     const requestKey = scopeKey;
     const requestSeq = ++requestSeqRef.current;
-    setRefreshingRequest({ key: requestKey, seq: requestSeq });
+    adapterRequestSeqRef.current[adapter] = requestSeq;
+    setRefreshingByAdapter((current) => ({ ...current, [adapter]: { key: requestKey, seq: requestSeq } }));
     try {
       const response = await apiRequest<WorkspaceSubscriptionLimitsResponse>(
-        `/api/workspaces/${encodeURIComponent(workspace.id)}/subscription-limits/refresh`,
+        `/api/workspaces/${encodeURIComponent(workspace.id)}/subscription-limits/refresh?adapter=${encodeURIComponent(adapter)}`,
         {
           method: "POST",
           action: "Refresh subscription limits",
           fallbackMessage: "Failed to refresh subscription limits",
         },
       );
-      if (activeScopeKeyRef.current === requestKey && requestSeqRef.current === requestSeq) {
-        setState({
-          key: requestKey,
-          limits: response.limits,
-          checkedEmpty: response.limits === null,
+      if (
+        activeScopeKeyRef.current === requestKey
+        && adapterRequestSeqRef.current[adapter] === requestSeq
+      ) {
+        setState((current) => {
+          const base = current.key === requestKey
+            ? current
+            : { key: requestKey, limitsByAdapter: {}, checkedEmptyByAdapter: {} };
+          return {
+            key: requestKey,
+            limitsByAdapter: { ...base.limitsByAdapter, [adapter]: response.limits },
+            checkedEmptyByAdapter: { ...base.checkedEmptyByAdapter, [adapter]: response.limits === null },
+          };
         });
       }
     } catch (error) {
-      if (activeScopeKeyRef.current === requestKey && requestSeqRef.current === requestSeq) {
+      if (
+        activeScopeKeyRef.current === requestKey
+        && adapterRequestSeqRef.current[adapter] === requestSeq
+      ) {
         onError(String(error));
       }
     } finally {
-      setRefreshingRequest((current) => (current?.seq === requestSeq ? null : current));
+      setRefreshingByAdapter((current) => {
+        if (current[adapter]?.seq !== requestSeq) return current;
+        const next = { ...current };
+        delete next[adapter];
+        return next;
+      });
     }
   }, [enabled, onError, scopeKey, workspace.id]);
 
   const active = state.key === scopeKey ? state : null;
+  const isRefreshing = useCallback(
+    (adapter: HarnessAdapter) => refreshingByAdapter[adapter]?.key === scopeKey,
+    [refreshingByAdapter, scopeKey],
+  );
   return {
-    limits: enabled ? (active?.limits ?? null) : null,
-    checkedEmpty: enabled ? (active?.checkedEmpty ?? false) : false,
-    refreshing: refreshingRequest?.key === scopeKey,
+    limitsByAdapter: enabled ? (active?.limitsByAdapter ?? {}) : {},
+    checkedEmptyByAdapter: enabled ? (active?.checkedEmptyByAdapter ?? {}) : {},
+    isRefreshing,
     refresh,
   };
 }
 
 function WorkspaceSubscriptionPanel({
+  provider,
+  providerLabel,
   usage,
   canRefresh,
   refreshing,
   checkedEmpty,
   onRefresh,
 }: {
+  provider?: AgentProvider;
+  providerLabel?: string;
   usage: WorkspaceSubscriptionUsage | null;
   canRefresh: boolean;
   refreshing: boolean;
@@ -265,7 +310,10 @@ function WorkspaceSubscriptionPanel({
   return (
     <div data-testid="workspace-subscription-usage-card">
       <div className="flex min-h-[57px] flex-wrap items-center justify-between gap-x-3 px-2.5">
-        <span className="font-medium">Subscription</span>
+        <span className="inline-flex items-center gap-2 font-medium">
+          {provider ? <ProviderIcon provider={provider} size="h-4 w-4" /> : null}
+          <span>{providerLabel ? `Subscription · ${providerLabel}` : "Subscription"}</span>
+        </span>
         <div className="flex flex-wrap items-center gap-2 text-sm text-(--wapp-muted)">
             {!usage ? <span>{checkedEmpty ? "No subscription limits reported" : "Not checked yet"}</span> : null}
             {usage?.limits.plan ? (
@@ -345,23 +393,43 @@ export function WorkspaceView({
     () => buildWorkspaceWorkItems(workspace, presented.relatedChats, presented.relatedTerminalSessions),
     [presented.relatedChats, presented.relatedTerminalSessions, workspace],
   );
-  const standaloneSubscriptionSupported = !scratchpadPrivateHidden
-    && supportsStandaloneSubscriptionLimits(workspace.serverSettings.agent.adapter);
+  const enabledWorkspaceAgents = useMemo(
+    () => getWorkspaceAgents(workspace.serverSettings),
+    [workspace.serverSettings],
+  );
+  const anyStandaloneSubscriptionSupported = !scratchpadPrivateHidden
+    && enabledWorkspaceAgents.some((agent) => supportsStandaloneSubscriptionLimits(agent.adapter));
   const standaloneSubscriptionLimits = useWorkspaceStandaloneSubscriptionLimits(
     workspace,
-    standaloneSubscriptionSupported,
+    anyStandaloneSubscriptionSupported,
     onError,
   );
-  const canRefreshSubscriptionLimits = standaloneSubscriptionSupported && !isWorkspaceReadOnly(workspace);
-  const subscriptionUsage = useMemo(
-    () => selectWorkspaceSubscriptionUsage(
-      workspace,
-      relatedChats,
-      showPrivateItems,
-      standaloneSubscriptionLimits.limits,
-    ),
-    [workspace, relatedChats, showPrivateItems, standaloneSubscriptionLimits.limits],
-  );
+  const workspaceReadOnly = isWorkspaceReadOnly(workspace);
+  const subscriptionPanels = useMemo(() => (
+    enabledWorkspaceAgents
+      .map((agent) => {
+        const usage = selectWorkspaceSubscriptionUsage(
+          workspace,
+          relatedChats,
+          showPrivateItems,
+          standaloneSubscriptionLimits.limitsByAdapter[agent.adapter] ?? null,
+          agent.adapter,
+        );
+        const canRefresh = !scratchpadPrivateHidden
+          && supportsStandaloneSubscriptionLimits(agent.adapter)
+          && !workspaceReadOnly;
+        return { agent, usage, canRefresh };
+      })
+      .filter((entry) => entry.usage !== null || entry.canRefresh)
+  ), [
+    enabledWorkspaceAgents,
+    relatedChats,
+    scratchpadPrivateHidden,
+    showPrivateItems,
+    standaloneSubscriptionLimits.limitsByAdapter,
+    workspace,
+    workspaceReadOnly,
+  ]);
   const branch = useLiveQuery({
     enabled: workspace.workspaceType === "git" && !scratchpadPrivateHidden,
     deps: [workspace.id, workspace.directory, workspace.executionHostBinding.targetKey],
@@ -499,17 +567,20 @@ export function WorkspaceView({
         </DestinationSection>
       </div>
 
-      {subscriptionUsage || canRefreshSubscriptionLimits || !workspace.access || workspace.access === "admin" ? (
+      {subscriptionPanels.length > 0 || !workspace.access || workspace.access === "admin" ? (
         <DestinationSection title="Workspace" icon={<SlidersIcon />}>
-          {subscriptionUsage || canRefreshSubscriptionLimits ? (
+          {subscriptionPanels.map(({ agent, usage, canRefresh }) => (
             <WorkspaceSubscriptionPanel
-              usage={subscriptionUsage}
-              canRefresh={canRefreshSubscriptionLimits}
-              refreshing={standaloneSubscriptionLimits.refreshing}
-              checkedEmpty={standaloneSubscriptionLimits.checkedEmpty}
-              onRefresh={standaloneSubscriptionLimits.refresh}
+              key={agent.adapter}
+              provider={enabledWorkspaceAgents.length > 1 ? agent.provider : undefined}
+              providerLabel={enabledWorkspaceAgents.length > 1 ? getHarnessAdapterLabel(agent.adapter) : undefined}
+              usage={usage}
+              canRefresh={canRefresh}
+              refreshing={standaloneSubscriptionLimits.isRefreshing(agent.adapter)}
+              checkedEmpty={standaloneSubscriptionLimits.checkedEmptyByAdapter[agent.adapter] ?? false}
+              onRefresh={() => standaloneSubscriptionLimits.refresh(agent.adapter)}
             />
-          ) : null}
+          ))}
           {!workspace.access || workspace.access === "admin" ? (
             <SshKeyAccess path={`/api/workspaces/${encodeURIComponent(workspace.id)}/ssh-key-access`} contextLabel="workspace" />
           ) : null}

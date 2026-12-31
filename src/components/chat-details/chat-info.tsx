@@ -1,11 +1,12 @@
 import { useCallback, useRef, useState } from "react";
 import { SelectField } from "@pablozaiden/webapp/web";
-import type { Chat, Workspace } from "@/shared";
+import { resolveChatAdapter, type Chat, type Workspace } from "@/shared";
 import { useWorkspaceReadOnly } from "../../context/workspace-access-context";
 import { useAvailableModels } from "../../hooks/useAvailableModels";
 import { getChatStatusLabel, StateText, WorkspaceIdentity } from "../common";
 import { RefreshIcon } from "../common/Icons";
 import { formatEffortLabel } from "../effort-control";
+import { getHarnessAdapterLabel } from "../harness-runtime-selector";
 import { githubReferencesStore } from "../log-viewer/github-references-store";
 import { getBaseModelDisplayName, getModelEffortOptions, makeModelKey } from "../ModelSelector";
 import { TokenUsage } from "../token-usage";
@@ -62,7 +63,11 @@ export function ChatInfo({ chat, workspace, hostName }: {
   hostName?: string;
 }) {
   const readOnly = useWorkspaceReadOnly();
-  const { models } = useAvailableModels({ workspaceId: readOnly ? undefined : workspace?.id });
+  const chatAdapter = resolveChatAdapter(chat, workspace) ?? undefined;
+  const { models } = useAvailableModels({
+    workspaceId: readOnly ? undefined : workspace?.id,
+    adapter: chatAdapter,
+  });
   const { providerID, modelID, variant } = chat.config.model;
   const matchedModel = models.find(
     (entry) => entry.providerID === providerID && entry.modelID === modelID,
@@ -96,6 +101,7 @@ export function ChatInfo({ chat, workspace, hostName }: {
       </div>
       <h3 className="mb-2.5 mt-1 text-[17px] font-semibold [overflow-wrap:anywhere]">{chat.config.name}</h3>
       <div className="space-y-2">
+        {chatAdapter && <ChatInfoValue label="Provider" value={getHarnessAdapterLabel(chatAdapter)} />}
         <ChatInfoValue label="Model" value={getBaseModelDisplayName(models, makeModelKey(providerID, modelID, variant))} />
         {showEffort && <ChatInfoValue label="Effort" value={formatEffortLabel(variant)} />}
       </div>

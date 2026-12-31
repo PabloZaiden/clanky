@@ -22,6 +22,7 @@ import {
 } from "@/shared/chat";
 import type { Workspace } from "@/shared/workspace";
 import type { QuickChatSettings } from "@/shared/preferences";
+import { hasWorkspaceAdapter, type HarnessAdapter } from "@/shared/settings";
 import type { ModelConfig } from "@/shared/model";
 import type { ExecutionHostBinding } from "@/shared/execution-host";
 import { DomainError, isDomainError } from "../domain/domain-error";
@@ -1185,12 +1186,18 @@ export class HomeDispatchService {
 
       run.controller.signal.throwIfAborted();
 
+      const ephemeralAdapter = quickChatSettings.adapter
+        && hasWorkspaceAdapter(quickChatWorkspace.serverSettings, quickChatSettings.adapter)
+        ? quickChatSettings.adapter
+        : quickChatWorkspace.serverSettings.agent.adapter;
       const ephemeralModel = await this.resolveWorkspaceDefaultModel(
         quickChatWorkspace,
         quickChatSettings,
+        ephemeralAdapter,
       );
       const ephemeralChat = await chatManager.createChat({
         workspaceId: quickChatWorkspace.id,
+        adapter: ephemeralAdapter,
         name: `Home Dispatch ${initialDispatch.id.slice(0, 8)}`,
         scope: "home_dispatch",
         directory: tempDir,
@@ -1665,7 +1672,12 @@ export class HomeDispatchService {
       includeAttachments = true,
     } = options;
     const isQuickChatWorkspace = workspace.id === quickChatSettings.workspaceId;
-    const model = await this.resolveWorkspaceDefaultModel(workspace, quickChatSettings);
+    const targetAdapter: HarnessAdapter = isQuickChatWorkspace
+      && quickChatSettings.adapter
+      && hasWorkspaceAdapter(workspace.serverSettings, quickChatSettings.adapter)
+      ? quickChatSettings.adapter
+      : workspace.serverSettings.agent.adapter;
+    const model = await this.resolveWorkspaceDefaultModel(workspace, quickChatSettings, targetAdapter);
     const effectiveUseWorktree: boolean | undefined = workspace.workspaceType === "multi-git"
       ? undefined
       : workspace.workspaceType === "directory"
@@ -1679,6 +1691,7 @@ export class HomeDispatchService {
               : undefined;
     const chat = await chatManager.createChat({
       workspaceId: workspace.id,
+      adapter: targetAdapter,
       ...(name ? { name } : {}),
       modelProviderID: model.providerID,
       modelID: model.modelID,
@@ -1715,8 +1728,14 @@ export class HomeDispatchService {
   private async resolveWorkspaceDefaultModel(
     workspace: Workspace,
     quickChatSettings: QuickChatSettings,
+    targetAdapter: HarnessAdapter,
   ): Promise<ModelConfig> {
-    if (workspace.id === quickChatSettings.workspaceId && quickChatSettings.model) {
+    const quickChatAdapter = quickChatSettings.adapter ?? workspace.serverSettings.agent.adapter;
+    if (
+      workspace.id === quickChatSettings.workspaceId
+      && quickChatSettings.model
+      && quickChatAdapter === targetAdapter
+    ) {
       return {
         providerID: quickChatSettings.model.providerID,
         modelID: quickChatSettings.model.modelID,
@@ -1725,8 +1744,11 @@ export class HomeDispatchService {
     }
 
     const [recent, models] = await Promise.all([
-      chatManager.getMostRecentWorkspaceChatModel(workspace.id).catch(() => null),
-      getModelsForWorkspace(workspace.id, workspace),
+      chatManager.getMostRecentWorkspaceChatModel(workspace.id, {
+        adapter: targetAdapter,
+        includeLegacyDefault: targetAdapter === workspace.serverSettings.agent.adapter,
+      }).catch(() => null),
+      getModelsForWorkspace(workspace.id, workspace, targetAdapter),
     ]);
 
     const defaultVariant = (variants?: readonly string[]): string => {

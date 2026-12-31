@@ -27,7 +27,12 @@ import {
 import { shellQuote, type AutomaticWorkerChannel } from "./worker-assets";
 import type { ProvisioningAttempt, ProvisioningResourceHandle } from "./attempt";
 import { isMeshOutboundRoute } from "@/shared/mesh";
-import { getHarnessAdapterForProvider, type HarnessAdapter } from "@/shared/settings";
+import {
+  getHarnessAdapterForProvider,
+  getWorkspaceAgents,
+  normalizeServerSettings,
+  type HarnessAdapter,
+} from "@/shared/settings";
 import { isProvisioningJobTerminal } from "@/shared/provisioning";
 import { loadProvisioningJob } from "../../persistence/provisioning-jobs";
 import {
@@ -47,6 +52,7 @@ function buildEnvironmentArgs(
     clearStartupCommand?: boolean;
     releaseChannel?: AutomaticWorkerChannel;
     runtimeAdapter?: HarnessAdapter;
+    runtimeAdapters?: readonly HarnessAdapter[];
   },
 ): string[] {
   const args: string[] = [command];
@@ -62,8 +68,13 @@ function buildEnvironmentArgs(
   if (options.releaseChannel) {
     args.push("--release-channel", options.releaseChannel);
   }
-  if (options.runtimeAdapter) {
-    args.push("--runtime-adapter", options.runtimeAdapter);
+  const adapters = options.runtimeAdapters?.length
+    ? options.runtimeAdapters
+    : options.runtimeAdapter
+      ? [options.runtimeAdapter]
+      : [];
+  for (const adapter of adapters) {
+    args.push("--runtime-adapter", adapter);
   }
   if (options.clearStartupCommand) {
     args.push("--no-startup-command");
@@ -89,12 +100,13 @@ export class ProvisioningWorkflows {
 
     try {
       const binding = record.job.config.executionHostBinding;
-      const serverSettings: ServerSettings = {
+      const serverSettings: ServerSettings = normalizeServerSettings({
         agent: {
           adapter: record.job.config.adapter ?? getHarnessAdapterForProvider(record.job.config.provider),
           provider: record.job.config.provider,
         },
-      };
+        ...(record.job.config.agents ? { agents: record.job.config.agents } : {}),
+      });
       const executor = await this.remoteExecutor.acquire(record, "/");
 
       await setStep(record, this.maxLogEntries, "verify_environment", "Checking for environment");
@@ -133,12 +145,15 @@ export class ProvisioningWorkflows {
       await attempt.update({ targetDirectory });
 
       const automaticWorker = !record.job.config.workspaceWorkerEnrollmentId;
+      const runtimeAdapters = automaticWorker
+        ? getWorkspaceAgents(serverSettings).map((agent) => agent.adapter)
+        : undefined;
       const environmentOptions = {
         devcontainerSubpath: record.job.config.devcontainerSubpath,
         environmentTemplate: record.job.config.environmentTemplate,
         githubUser: record.job.config.githubUser,
         releaseChannel: record.job.config.releaseChannel,
-        runtimeAdapter: automaticWorker ? serverSettings.agent.adapter : undefined,
+        runtimeAdapters,
       };
 
       await setStep(record, this.maxLogEntries, "environment_up", "Starting environment");
@@ -383,8 +398,10 @@ export class ProvisioningWorkflows {
           `Workspace ${workspaceId} not found`,
         );
       }
+      const workspaceAgents = getWorkspaceAgents(workspace.serverSettings);
       record.job.config.adapter = workspace.serverSettings.agent.adapter;
       record.job.config.provider = workspace.serverSettings.agent.provider;
+      record.job.config.agents = workspaceAgents.length > 1 ? workspaceAgents : undefined;
       await updateProvisioningJob(record.owner.id, record.job);
 
       const devcontainerSubpath =
@@ -463,7 +480,7 @@ export class ProvisioningWorkflows {
           devcontainerSubpath,
           githubUser: record.job.config.githubUser,
           releaseChannel: record.job.config.releaseChannel,
-          runtimeAdapter: workspace.serverSettings.agent.adapter,
+          runtimeAdapters: workspaceAgents.map((agent) => agent.adapter),
           startupCommand: `sh ${shellQuote(workerLauncherPaths.containerLauncher)} update ${shellQuote(record.job.config.id)}`,
         }),
         cwd: targetDirectory,

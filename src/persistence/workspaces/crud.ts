@@ -2,6 +2,7 @@ import { normalizeWorkspaceDescription, type Workspace } from "@/shared/workspac
 import { getSqlConnection } from "../database";
 import type { SqlExecutor, SqlParameter } from "../sql-connection";
 import { createLogger } from "@pablozaiden/webapp/server";
+import { normalizeServerSettings } from "@/shared/settings";
 import {
   rowToWorkspace,
   workspaceToRow,
@@ -108,7 +109,7 @@ async function updateWorkspaceFields(
   }
 
   if (updates.serverSettings !== undefined) {
-    set("server_settings", JSON.stringify(updates.serverSettings));
+    set("server_settings", JSON.stringify(normalizeServerSettings(updates.serverSettings)));
   }
 
   if (updates.executionTargetRevision !== undefined) {

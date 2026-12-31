@@ -23,6 +23,7 @@ import type { TokenUsageSummary } from "./harness-usage";
 import type { CollaborationCreator } from "./collaboration";
 import type { HarnessAdapter } from "./harness-events";
 import type { ChatAgentProfile } from "./agent-profile";
+import { createAgentSettings, type AgentProvider, type ServerSettings } from "./settings";
 
 export type { ModelConfig };
 
@@ -81,6 +82,7 @@ export type ChatSource =
   | {
       kind: "workspace";
       workspaceId: string;
+      adapter?: HarnessAdapter | null;
     }
   | {
       kind: "execution_host";
@@ -435,6 +437,36 @@ export function getChatWorkspaceId(chat: Pick<Chat, "config"> | ChatConfig): str
     throw new Error(`Workspace-backed chat is missing workspaceId: ${config.id}`);
   }
   return workspaceId;
+}
+
+/**
+ * Resolves a chat's explicit harness adapter without ever inferring from
+ * `chat.config.model.providerID`.
+ */
+export function resolveChatAdapter(
+  chat: Pick<Chat, "config"> & { state?: Pick<ChatMetadataState, "session"> },
+  workspace?: { serverSettings: Pick<ServerSettings, "agent"> } | null,
+): HarnessAdapter | null {
+  const sourceAdapter = chat.config.source?.adapter ?? null;
+  if (sourceAdapter) {
+    return sourceAdapter;
+  }
+  const bindingAdapter = chat.state?.session?.binding?.adapter ?? null;
+  if (bindingAdapter) {
+    return bindingAdapter;
+  }
+  if (isWorkspaceChat(chat)) {
+    return workspace?.serverSettings.agent.adapter ?? null;
+  }
+  return null;
+}
+
+export function resolveChatProvider(
+  chat: Pick<Chat, "config"> & { state?: Pick<ChatMetadataState, "session"> },
+  workspace?: { serverSettings: Pick<ServerSettings, "agent"> } | null,
+): AgentProvider | null {
+  const adapter = resolveChatAdapter(chat, workspace);
+  return adapter ? createAgentSettings(adapter).provider : null;
 }
 
 export class ChatBusyError extends Error {

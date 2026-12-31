@@ -9,7 +9,6 @@ import {
 import {
   createAgentSettings,
   HARNESS_ADAPTER_IDS,
-  isAgentProvider,
   type HarnessAdapter,
 } from "@/shared/settings";
 import { createLogger } from "@pablozaiden/webapp/server";
@@ -484,11 +483,19 @@ interface RecentChatModelRow {
   model_variant: string | null;
 }
 
-function recentChatModelSql(source: "workspace" | "execution_host"): string {
+function recentChatModelSql(
+  source: "workspace" | "execution_host",
+  options?: { adapter?: HarnessAdapter; includeLegacyDefault?: boolean },
+): string {
+  const adapterClause = source === "workspace" && options?.adapter
+    ? (options.includeLegacyDefault
+      ? "\n      AND (chats.harness_adapter = $3 OR chats.harness_adapter IS NULL)"
+      : "\n      AND chats.harness_adapter = $3")
+    : "";
   const sourceClause = source === "workspace" ? `
       WHERE chats.workspace_id = $1
         AND chats.user_id = $2
-        AND chats.source_kind = 'workspace'` : `
+        AND chats.source_kind = 'workspace'${adapterClause}` : `
       JOIN execution_hosts host
         ON host.id = chats.execution_host_id
        AND host.user_id = chats.user_id
@@ -532,10 +539,14 @@ function mapRecentChatModel(row: RecentChatModelRow): RecentWorkspaceChatModel {
  */
 export async function getMostRecentWorkspaceChatModel(
   workspaceId: string,
+  options?: { adapter?: HarnessAdapter; includeLegacyDefault?: boolean },
 ): Promise<RecentWorkspaceChatModel | null> {
   const db = getSqlConnection();
   const userId = await requireResourcePersistenceUserId("chat", undefined, workspaceId, db);
-  const row = await db.get<RecentChatModelRow>(recentChatModelSql("workspace"), [workspaceId, userId]);
+  const params: SqlParameter[] = options?.adapter
+    ? [workspaceId, userId, options.adapter]
+    : [workspaceId, userId];
+  const row = await db.get<RecentChatModelRow>(recentChatModelSql("workspace", options), params);
   return row ? mapRecentChatModel(row) : null;
 }
 
@@ -550,11 +561,10 @@ export async function getMostRecentExecutionHostChatModel(
   const userId = await requireResourcePersistenceUserId("chat", undefined, null, db);
   const row = await db.get<RecentChatModelRow>(recentChatModelSql("execution_host"), [userId, targetKey]);
 
-  if (!row) return null;
-  const provider = row.harness_adapter && HARNESS_ADAPTER_IDS.includes(row.harness_adapter as HarnessAdapter)
-    ? createAgentSettings(row.harness_adapter as HarnessAdapter).provider
-    : row.model_provider_id;
-  if (!isAgentProvider(provider)) return null;
+  if (!row || !row.harness_adapter || !HARNESS_ADAPTER_IDS.includes(row.harness_adapter as HarnessAdapter)) {
+    return null;
+  }
+  const provider = createAgentSettings(row.harness_adapter as HarnessAdapter).provider;
   const { chatId, model, createdAt } = mapRecentChatModel(row);
   return { chatId, provider, model, createdAt };
 }

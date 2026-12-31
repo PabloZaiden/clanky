@@ -29,6 +29,7 @@ export const CreateChatRequestSchema = z.object({
   agentConfig: ChatAgentConfigInputSchema.optional(),
   name: z.string().trim().max(100, "name cannot exceed 100 characters").optional(),
   workspaceId: z.string().min(1, "workspaceId is required"),
+  adapter: z.enum(HARNESS_ADAPTER_IDS).optional(),
   parentChatId: z.string().trim().min(1, "parentChatId must be non-empty when provided").max(500).optional(),
   directory: z.string().trim().min(1, "directory is required").optional(),
   model: ModelConfigSchema.optional(),

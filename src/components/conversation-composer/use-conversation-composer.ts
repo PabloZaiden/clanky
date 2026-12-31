@@ -166,6 +166,7 @@ export function useConversationComposer({
   draftId,
   currentModel,
   modelWorkspaceId,
+  modelAdapter,
   modelCatalogKey,
   loadModels,
   modelEnabled = true,
@@ -243,6 +244,7 @@ export function useConversationComposer({
   const isKeyboardVisible = isVisualViewportReduced(visualViewport, layoutHeight);
   const { models, modelsLoading } = useAvailableModels({
     workspaceId: modelEnabled ? (modelCatalogKey ?? modelWorkspaceId) : undefined,
+    adapter: modelAdapter,
     request: loadModels,
   });
 

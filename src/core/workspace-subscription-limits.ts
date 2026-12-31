@@ -2,12 +2,20 @@
  * Standalone provider subscription-limit lookup and per-workspace controller cache.
  */
 
-import type { WorkspaceSubscriptionLimitsResponse } from "@/contracts/schemas/harness-usage";
+import type {
+  WorkspaceProviderSubscriptionLimits,
+  WorkspaceSubscriptionLimitsResponse,
+} from "@/contracts/schemas/harness-usage";
 import { getAgentExecutionHostCapability } from "@/shared/execution-host";
 import {
   supportsStandaloneSubscriptionLimits,
   type SubscriptionLimitsSnapshot,
 } from "@/shared/harness-usage";
+import {
+  getWorkspaceAgents,
+  hasWorkspaceAdapter,
+  type HarnessAdapter,
+} from "@/shared/settings";
 import type { Workspace } from "@/shared/workspace";
 import { requireExecutionOwnerUserId } from "../context/user-context";
 import { DomainError } from "../domain/domain-error";
@@ -20,12 +28,12 @@ export class WorkspaceSubscriptionLimitsService {
   private readonly cache = new Map<string, SubscriptionLimitsSnapshot>();
   private readonly inFlight = new Map<string, Promise<SubscriptionLimitsSnapshot | null>>();
 
-  private cacheKey(workspace: Workspace): string {
+  private cacheKey(workspace: Workspace, adapter: HarnessAdapter): string {
     return JSON.stringify([
       requireExecutionOwnerUserId(),
       workspace.id,
       workspace.executionHostBinding.targetKey,
-      workspace.serverSettings.agent.adapter,
+      adapter,
       workspace.directory,
     ]);
   }
@@ -43,20 +51,50 @@ export class WorkspaceSubscriptionLimitsService {
     this.cache.set(key, limits);
   }
 
-  getCached(workspace: Workspace): WorkspaceSubscriptionLimitsResponse {
-    const supported = supportsStandaloneSubscriptionLimits(workspace.serverSettings.agent.adapter);
-    if (!supported) {
-      return { supported: false, limits: null };
+  private buildProvidersSnapshot(workspace: Workspace): WorkspaceProviderSubscriptionLimits[] {
+    return getWorkspaceAgents(workspace.serverSettings).map((agent) => {
+      const supported = supportsStandaloneSubscriptionLimits(agent.adapter);
+      return {
+        adapter: agent.adapter,
+        provider: agent.provider,
+        supported,
+        limits: supported ? (this.cache.get(this.cacheKey(workspace, agent.adapter)) ?? null) : null,
+      };
+    });
+  }
+
+  getCached(workspace: Workspace, adapter?: HarnessAdapter): WorkspaceSubscriptionLimitsResponse {
+    const providers = this.buildProvidersSnapshot(workspace);
+    const providersField = providers.length > 1 ? { providers } : {};
+    if (adapter) {
+      const matched = providers.find((entry) => entry.adapter === adapter);
+      if (matched) {
+        return {
+          supported: matched.supported,
+          limits: matched.limits,
+          ...providersField,
+        };
+      }
+      const supported = supportsStandaloneSubscriptionLimits(adapter);
+      return {
+        supported,
+        limits: supported ? (this.cache.get(this.cacheKey(workspace, adapter)) ?? null) : null,
+        ...providersField,
+      };
     }
-    const key = this.cacheKey(workspace);
+    const primary = providers.find((entry) => entry.adapter === workspace.serverSettings.agent.adapter && entry.supported)
+      ?? providers.find((entry) => entry.supported);
     return {
-      supported: true,
-      limits: this.cache.get(key) ?? null,
+      supported: Boolean(primary),
+      limits: primary?.limits ?? null,
+      ...providersField,
     };
   }
 
-  async refresh(workspace: Workspace): Promise<WorkspaceSubscriptionLimitsResponse> {
-    const adapter = workspace.serverSettings.agent.adapter;
+  private async refreshAdapter(
+    workspace: Workspace,
+    adapter: HarnessAdapter,
+  ): Promise<SubscriptionLimitsSnapshot | null> {
     if (!supportsStandaloneSubscriptionLimits(adapter)) {
       throw new DomainError(
         "harness_unsupported_feature",
@@ -70,7 +108,7 @@ export class WorkspaceSubscriptionLimitsService {
       1,
     );
 
-    const key = this.cacheKey(workspace);
+    const key = this.cacheKey(workspace, adapter);
     let pending = this.inFlight.get(key);
     if (!pending) {
       pending = (async () => {
@@ -78,7 +116,7 @@ export class WorkspaceSubscriptionLimitsService {
           {
             workspaceId: workspace.id,
             directory: workspace.directory,
-            settings: workspace.serverSettings,
+            adapter,
             expectedBinding: workspace.executionHostBinding,
           },
           async (backend) => {
@@ -102,8 +140,58 @@ export class WorkspaceSubscriptionLimitsService {
       this.inFlight.set(key, pending);
     }
 
-    const limits = await pending;
-    return { supported: true, limits };
+    return await pending;
+  }
+
+  async refresh(
+    workspace: Workspace,
+    adapter?: HarnessAdapter,
+  ): Promise<WorkspaceSubscriptionLimitsResponse> {
+    if (adapter) {
+      if (!hasWorkspaceAdapter(workspace.serverSettings, adapter)) {
+        throw new DomainError(
+          "workspace_provider_not_enabled",
+          `The selected provider (${adapter}) is not enabled for this workspace.`,
+          { details: { workspaceId: workspace.id, adapter } },
+        );
+      }
+      const limits = await this.refreshAdapter(workspace, adapter);
+      const providers = this.buildProvidersSnapshot(workspace);
+      return {
+        supported: true,
+        limits,
+        ...(providers.length > 1 ? { providers } : {}),
+      };
+    }
+
+    const supportedAgents = getWorkspaceAgents(workspace.serverSettings).filter((agent) =>
+      supportsStandaloneSubscriptionLimits(agent.adapter),
+    );
+    if (supportedAgents.length === 0) {
+      throw new DomainError(
+        "harness_unsupported_feature",
+        "This workspace has no provider that supports checking subscription limits without an active session.",
+      );
+    }
+    if (supportedAgents.length === 1) {
+      const limits = await this.refreshAdapter(workspace, supportedAgents[0]!.adapter);
+      const providers = this.buildProvidersSnapshot(workspace);
+      return {
+        supported: true,
+        limits,
+        ...(providers.length > 1 ? { providers } : {}),
+      };
+    }
+
+    const results = await Promise.allSettled(
+      supportedAgents.map((agent) => this.refreshAdapter(workspace, agent.adapter)),
+    );
+    const firstRejection = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+    const anySucceeded = results.some((result) => result.status === "fulfilled");
+    if (!anySucceeded && firstRejection) {
+      throw firstRejection.reason;
+    }
+    return this.getCached(workspace);
   }
 }
 

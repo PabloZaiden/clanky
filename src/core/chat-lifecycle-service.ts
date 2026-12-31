@@ -15,7 +15,9 @@ import {
   getChatWorkspaceId,
   isWorkspaceChat,
   hasRemoteChatContinuity,
+  resolveChatAdapter,
 } from "@/shared/chat";
+import { createAgentSettings, hasWorkspaceAdapter } from "@/shared/settings";
 import { createTimestamp } from "@/shared/events";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { logHarnessFailure } from "../backends/harness-diagnostics";
@@ -209,9 +211,18 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         "The workspace execution host changed while creating the chat.",
       );
     }
+    const chatAdapter = options.adapter ?? workspace.serverSettings.agent.adapter;
+    if (!hasWorkspaceAdapter(workspace.serverSettings, chatAdapter)) {
+      throw new DomainError(
+        "workspace_provider_not_enabled",
+        `The selected provider (${chatAdapter}) is not enabled for this workspace.`,
+        { details: { workspaceId: workspace.id, adapter: chatAdapter } },
+      );
+    }
+    const chatAgent = createAgentSettings(chatAdapter);
     await executionHostService.requireBindingCapability(
       workspace.executionHostBinding,
-      getAgentExecutionHostCapability(workspace.serverSettings.agent.adapter),
+      getAgentExecutionHostCapability(chatAgent.adapter),
       undefined,
       1,
     );
@@ -289,7 +300,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         directory: workspace.directory,
         operationId: `chat-group:${id}`,
         sshKeyTarget: { kind: "workspace", id: workspace.id },
-        provider: workspace.serverSettings.agent.provider,
+        provider: chatAgent.provider,
         localUserId: requireExecutionOwnerUser().id,
       });
       try {
@@ -329,6 +340,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         source: {
           kind: "workspace",
           workspaceId: options.workspaceId,
+          adapter: chatAdapter,
         },
         executionHostBinding: workspace.executionHostBinding,
         scope,
@@ -399,7 +411,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
           directory: agentBaseDirectory,
           operationId: `chat-agent-init:${id}`,
           sshKeyTarget: { kind: "workspace", id: workspace.id },
-          provider: workspace.serverSettings.agent.provider,
+          provider: chatAgent.provider,
           localUserId: requireExecutionOwnerUser().id,
         });
         try {
@@ -553,8 +565,10 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       );
     }
 
+    const sourceAdapter = resolveChatAdapter(sourceChat, workspace) ?? workspace.serverSettings.agent.adapter;
     return await this.createChat({
       workspaceId,
+      adapter: sourceAdapter,
       expectedExecutionHostBinding: sourceBinding,
       directory,
       sharedGroup: sourceChat.state.worktree?.group ? sourceChat.state.worktree : undefined,

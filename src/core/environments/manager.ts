@@ -6,10 +6,15 @@ import { z } from "zod";
 import { environmentTemplateConfiguration } from "./templates";
 import { ENVIRONMENT_CONTAINER_STATE_ROOT, ENVIRONMENT_RUNTIME_ROOT, environmentRuntimeFeature, environmentRuntimeInstall, environmentRuntimeLaunch, environmentRuntimeProfileDefaults, environmentRuntimeStart, environmentRuntimeTrust } from "./runtime-feature";
 import { getWorkerPathsForSupervisor, shellQuote, type AutomaticWorkerChannel } from "../provisioning/worker-assets";
-import { getExistingLauncherChannel, withWorkerLauncherChannel } from "../provisioning/worker-runtime-assets";
+import {
+  buildWorkerRuntimeManifest,
+  getExistingLauncherChannel,
+  parseWorkerRuntimeManifest,
+  withWorkerLauncherChannel,
+} from "../provisioning/worker-runtime-assets";
 import { parseWorkerChannel } from "../worker-channel";
 import { scopedSshAgentEnvironment, workspaceSshAgentSocketPath } from "../ssh-agent-environment";
-import { isAgentSettings, type AgentSettings } from "@/shared/settings";
+import type { AgentSettings } from "@/shared/settings";
 import { checkoutAccessSchema, environmentCheckoutAccessCheck, prepareRootlessCheckoutAccess } from "./checkout-access";
 
 const environmentSchema = z.object({
@@ -43,6 +48,7 @@ export interface EnvironmentOptions {
   clearStartupCommand?: boolean;
   releaseChannel?: AutomaticWorkerChannel;
   runtime?: AgentSettings;
+  runtimes?: AgentSettings[];
 }
 
 export class EnvironmentManager {
@@ -375,7 +381,8 @@ export class EnvironmentManager {
     const stagedRuntime = await this.exists(runtimePath);
     const stagedChannel = await this.exists(channelPath);
     const stagedLauncher = await this.exists(launcherPath);
-    if (this.options.runtime || stagedRuntime || stagedChannel || stagedLauncher) {
+    const hasExplicitRuntime = Boolean(this.options.runtime || this.options.runtimes?.length);
+    if (hasExplicitRuntime || stagedRuntime || stagedChannel || stagedLauncher) {
       const current = z.object({ channel: z.string().nullable(), launcher: z.string().nullable(), runtime: z.string().nullable() }).parse(
         JSON.parse(await this.execIn(record, ["node", "-e", `
 const fs = require("node:fs");
@@ -383,9 +390,16 @@ const read = name => fs.existsSync("/var/lib/clanky/" + name) ? fs.readFileSync(
 process.stdout.write(JSON.stringify({channel:read("update-channel"),launcher:read("launcher.sh"),runtime:read("runtime.json")}));
 `])),
       );
-      if (this.options.runtime || current.runtime !== null || stagedRuntime) {
-        const runtime: unknown = this.options.runtime ?? JSON.parse(current.runtime ?? await readFile(runtimePath, "utf8"));
-        if (!isAgentSettings(runtime)) throw new Error("The selected workspace runtime configuration is invalid.");
+      if (hasExplicitRuntime || current.runtime !== null || stagedRuntime) {
+        const runtime = hasExplicitRuntime
+          ? buildWorkerRuntimeManifest({
+              agent: this.options.runtime ?? this.options.runtimes![0]!,
+              ...(this.options.runtimes && this.options.runtimes.length > 0
+                ? { agents: this.options.runtimes }
+                : {}),
+            })
+          : parseWorkerRuntimeManifest(JSON.parse(current.runtime ?? await readFile(runtimePath, "utf8")));
+        if (!runtime) throw new Error("The selected workspace runtime configuration is invalid.");
         await writeFile(runtimePath, JSON.stringify(runtime), { mode: 0o600 });
       }
       if (stagedChannel || stagedLauncher) {

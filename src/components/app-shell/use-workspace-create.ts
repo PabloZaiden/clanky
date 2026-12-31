@@ -16,6 +16,8 @@ import {
   createAgentSettings,
   getCreateWorkspaceDefaultServerSettings,
   getHarnessAdapterForProvider,
+  getWorkspaceAgents,
+  normalizeServerSettings,
 } from "@/shared/settings";
 import type { HarnessAdapter, ServerSettings } from "@/shared/settings";
 import type {
@@ -94,6 +96,8 @@ export interface UseWorkspaceCreateResult {
   setAutomaticAdvancedOpen: (open: boolean) => void;
   automaticAdapter: HarnessAdapter;
   setAutomaticAdapter: (adapter: HarnessAdapter) => void;
+  automaticAdapters: HarnessAdapter[];
+  setAutomaticAdapters: (adapters: HarnessAdapter[]) => void;
   automaticChannel: WorkerUpdateMode;
   setAutomaticChannel: (channel: WorkerUpdateMode) => void;
   handleCreateWorkspace: (event: FormEvent<HTMLFormElement>) => void;
@@ -198,6 +202,7 @@ export function useWorkspaceCreate({
   const [automaticSshKeyIds, setAutomaticSshKeyIds] = useState<string[]>([]);
   const [automaticAdvancedOpen, setAutomaticAdvancedOpen] = useState(false);
   const [automaticAdapter, setAutomaticAdapter] = useState<HarnessAdapter>("copilot");
+  const [automaticAdapters, setAutomaticAdapters] = useState<HarnessAdapter[]>(["copilot"]);
   const [automaticChannel, setAutomaticChannel] = useState<WorkerUpdateMode>("default");
   const lastProvisioningRefreshIdRef = useRef<string | null>(null);
   const wasOnComposeWorkspaceRef = useRef(false);
@@ -274,7 +279,16 @@ export function useWorkspaceCreate({
         setAutomaticGithubUser(config.githubUser ?? "");
         setAutomaticSshKeyIds(config.sshKeyIds ?? []);
         setAutomaticAdvancedOpen(Boolean(config.environmentTemplate ?? config.devcontainerSubpath ?? config.githubUser));
-        setAutomaticAdapter(config.adapter ?? getHarnessAdapterForProvider(config.provider));
+        const retryAdapter = config.adapter ?? getHarnessAdapterForProvider(config.provider);
+        setAutomaticAdapter(retryAdapter);
+        setAutomaticAdapters(
+          config.agents && config.agents.length > 0
+            ? getWorkspaceAgents(normalizeServerSettings({
+                agent: createAgentSettings(retryAdapter),
+                agents: config.agents,
+              })).map((entry) => entry.adapter)
+            : [retryAdapter],
+        );
         setAutomaticChannel(config.releaseChannel ?? config.channel ?? "default");
         prefilledRetryJobIdRef.current = retryJobId;
         provisioning.clearActiveJob();
@@ -346,6 +360,7 @@ export function useWorkspaceCreate({
     setAutomaticSshKeyIds([]);
     setAutomaticAdvancedOpen(false);
     setAutomaticAdapter("copilot");
+    setAutomaticAdapters(["copilot"]);
     setAutomaticChannel("default");
   }, [
     provisioning.clearActiveJob,
@@ -524,6 +539,10 @@ export function useWorkspaceCreate({
           toast.error("Select a paired relay before creating the worker.");
           return;
         }
+        const automaticRuntimeSettings = normalizeServerSettings({
+          agent: createAgentSettings(automaticAdapter),
+          agents: automaticAdapters.map((entry) => createAgentSettings(entry)),
+        });
         const snapshot = await provisioning.startJob({
           name,
           ...(description ? { description } : {}),
@@ -546,7 +565,8 @@ export function useWorkspaceCreate({
           environmentTemplate: automaticEnvironmentTemplate.trim() || null,
           githubUser: automaticGithubUser.trim() || null,
           sshKeyIds: automaticSshKeyIds,
-          ...createAgentSettings(automaticAdapter),
+          ...automaticRuntimeSettings.agent,
+          ...(automaticRuntimeSettings.agents ? { agents: automaticRuntimeSettings.agents } : {}),
           createNewRepository: automaticCreateNewRepository,
           mode: "provision",
           ...(!workspaceWorkerEnrollmentSelected
@@ -658,6 +678,8 @@ export function useWorkspaceCreate({
     setAutomaticAdvancedOpen,
     automaticAdapter,
     setAutomaticAdapter,
+    automaticAdapters,
+    setAutomaticAdapters,
     automaticChannel,
     setAutomaticChannel,
     handleCreateWorkspace,

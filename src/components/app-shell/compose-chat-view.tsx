@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import type { Chat, ExecutionHostDescriptor, Workspace } from "@/shared";
+import {
+  getWorkspaceAgents,
+  type Chat,
+  type ExecutionHostDescriptor,
+  type HarnessAdapter,
+  type Workspace,
+} from "@/shared";
+import { createAgentSettings } from "@/shared/settings";
 import type { ChatAgentConfigInput, DiscoveredAgentConfig } from "@/shared/agent-profile";
+import { getHarnessAdapterLabel } from "../harness-runtime-selector";
 import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 import { listWorkspaceAgents } from "../../lib/workspace-agents-api";
 import {
@@ -68,6 +76,7 @@ export function ComposeChatView({
     branchesWorkspaceId,
     currentBranch,
     defaultBranch,
+    fetchModels,
     handleWorkspaceChange,
     resetCreateModalState,
     setLastModel,
@@ -75,6 +84,10 @@ export function ComposeChatView({
   const [name, setName] = useState("");
   const [startWithPlan, setStartWithPlan] = useState(false);
   const [workspaceSelectionId, setWorkspaceSelectionId] = useState(composeWorkspace?.id ?? "");
+  const [selectedAdapterState, setSelectedAdapterState] = useState<{
+    workspaceId: string;
+    adapter: HarnessAdapter;
+  } | null>(null);
   const [selectedModel, setSelectedModel] = useState("");
   const [useWorktree, setUseWorktree] = useState(true);
   const [useChatNameAsBranch, setUseChatNameAsBranch] = useState(false);
@@ -100,8 +113,33 @@ export function ComposeChatView({
     () => workspaces.find((workspace) => workspace.id === selectedWorkspaceId) ?? null,
     [selectedWorkspaceId, workspaces],
   );
+  const enabledWorkspaceAgents = useMemo(
+    () => selectedWorkspace ? getWorkspaceAgents(selectedWorkspace.serverSettings) : [],
+    [selectedWorkspace],
+  );
+  const effectiveAdapter: HarnessAdapter | undefined = useMemo(() => {
+    if (!selectedWorkspace) return undefined;
+    const candidate = selectedAdapterState?.workspaceId === selectedWorkspace.id
+      ? selectedAdapterState.adapter
+      : undefined;
+    if (candidate && enabledWorkspaceAgents.some((agent) => agent.adapter === candidate)) {
+      return candidate;
+    }
+    return selectedWorkspace.serverSettings.agent.adapter;
+  }, [enabledWorkspaceAgents, selectedAdapterState, selectedWorkspace]);
+  const effectiveProvider = effectiveAdapter
+    ? createAgentSettings(effectiveAdapter).provider
+    : selectedWorkspace?.serverSettings.agent.provider;
   const { modelOptions, modelOptionsLoading, effectiveSelectedModel } = useWorkspaceModelOptions(
-    dashboardData, selectedWorkspaceId, Boolean(selectedWorkspace), chats, selectedModel,
+    dashboardData,
+    selectedWorkspaceId,
+    Boolean(selectedWorkspace),
+    chats,
+    selectedModel,
+    {
+      adapter: effectiveAdapter,
+      workspace: selectedWorkspace,
+    },
   );
   const multiGit = selectedWorkspace?.workspaceType === "multi-git";
   const repositoryBases = groupBases && groupBases.workspaceId === selectedWorkspace?.id ? groupBases.value : [];
@@ -188,8 +226,23 @@ export function ComposeChatView({
       selectedWorkspace.id,
       selectedWorkspace.workspaceType,
       showError,
+      selectedWorkspace.serverSettings.agent.adapter,
     );
-  }, [handleWorkspaceChange, resetCreateModalState, selectedWorkspace?.directory, selectedWorkspace?.id, showError]);
+  }, [
+    handleWorkspaceChange,
+    resetCreateModalState,
+    selectedWorkspace?.directory,
+    selectedWorkspace?.id,
+    selectedWorkspace?.serverSettings.agent.adapter,
+    showError,
+  ]);
+
+  const handleProviderChange = useCallback((nextAdapter: HarnessAdapter): void => {
+    if (!selectedWorkspace) return;
+    setSelectedAdapterState({ workspaceId: selectedWorkspace.id, adapter: nextAdapter });
+    setSelectedModel("");
+    void fetchModels(selectedWorkspace.id, showError, nextAdapter);
+  }, [fetchModels, selectedWorkspace, showError]);
 
   const worktreesAllowed = selectedWorkspace?.workspaceType === "git"
     && selectedWorkspace.allowWorktrees !== false;
@@ -316,6 +369,7 @@ export function ComposeChatView({
         automationContext: automationLink?.context,
         ...(agentConfig ? { agentConfig } : {}),
         workspaceId: workspace.id,
+        ...(effectiveAdapter ? { adapter: effectiveAdapter } : {}),
         model: parsedModel,
         useWorktree: multiGit || (worktreesAllowed && useWorktree),
         ...(multiGit && repositoryBases.length ? { repositoryBases } : {}),
@@ -420,17 +474,30 @@ export function ComposeChatView({
           <ErrorState title="Unable to load workspaces" description={workspaceError} />
         )}
 
-        {selectedWorkspace ? (
+        {selectedWorkspace && enabledWorkspaceAgents.length > 1 && effectiveAdapter ? (
+          <SelectField
+            id="chat-provider"
+            label="Provider"
+            fieldWidth="full"
+            value={effectiveAdapter}
+            onChange={(event) => handleProviderChange(event.target.value as HarnessAdapter)}
+            disabled={isSubmitting}
+          >
+            {enabledWorkspaceAgents.map((agent) => (
+              <option key={agent.adapter} value={agent.adapter}>
+                {getHarnessAdapterLabel(agent.adapter)}
+              </option>
+            ))}
+          </SelectField>
+        ) : null}
+
+        {selectedWorkspace && effectiveProvider ? (
           <ProviderAuthBanner
             host={selectedWorkspace.executionHostBinding.host}
             hostName={selectedHost?.name}
-            providerID={selectedWorkspace.serverSettings.agent.provider}
+            providerID={effectiveProvider}
             onAuthenticated={() => {
-              handleWorkspaceChange(
-                selectedWorkspace.id,
-                selectedWorkspace.workspaceType,
-                showError,
-              );
+              void fetchModels(selectedWorkspace.id, showError, effectiveAdapter);
             }}
           />
         ) : null}
@@ -440,7 +507,7 @@ export function ComposeChatView({
             Model
           </label>
           <ModelSelector
-            key={selectedWorkspaceId}
+            key={`${selectedWorkspaceId}:${effectiveAdapter ?? ""}`}
             id="chat-model"
             value={effectiveSelectedModel}
             onChange={setSelectedModel}
@@ -449,6 +516,7 @@ export function ComposeChatView({
             showDisconnected
             variantDiscovery={selectedWorkspace ? {
               workspaceId: selectedWorkspace.id,
+              adapter: effectiveAdapter,
             } : undefined}
             className="wapp-input wapp-input-full"
             emptyText="Select a workspace to load models"

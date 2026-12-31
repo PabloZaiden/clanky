@@ -13,14 +13,19 @@ import {
   listWorkspaces as listWorkspaceRecords,
   updateWorkspace as updateWorkspaceRecord,
 } from "../persistence/workspaces";
-import { areServerSettingsEqual, getDefaultServerSettings, type ServerSettings } from "@/shared/settings";
+import {
+  areServerSettingsEqual,
+  getDefaultServerSettings,
+  getWorkspaceAgents,
+  normalizeServerSettings,
+  type ServerSettings,
+} from "@/shared/settings";
 import {
   executionHostBindingsEqual,
   executionHostRefsEqual,
   getAgentExecutionHostCapability,
   getUnavailableGitCommandCapability,
   isPrivateMeshExecutionHostRef,
-  type AgentSettings,
   type ExecutionHostBinding,
   type ExecutionHostDescriptor,
   type ExecutionHostRef,
@@ -134,7 +139,7 @@ function normalizeCreateInput(input: CreateWorkspaceInput): NormalizedCreateWork
     description: normalizeWorkspaceDescription(input.description),
     directory: input.directory.trim(),
     workspaceType: input.workspaceType ?? DEFAULT_WORKSPACE_TYPE,
-    serverSettings: input.serverSettings ?? getDefaultServerSettings(),
+    serverSettings: normalizeServerSettings(input.serverSettings ?? getDefaultServerSettings()),
     executionHost: input.executionHost,
     workspaceWorkerEnrollmentId: input.workspaceWorkerEnrollmentId,
     workspaceWorkerEnrollmentClaimedBy: input.workspaceWorkerEnrollmentClaimedBy,
@@ -207,19 +212,21 @@ async function requireWorkspaceExecutionCapabilities(
   userId: string,
   workspaceType: WorkspaceType,
   allowWorktrees: boolean,
-  agent: AgentSettings,
+  serverSettings: ServerSettings,
 ): Promise<void> {
   const persisted = await executionHostService.requireBindingCapability(
     binding,
     "fileOperations",
     userId,
   );
-  await executionHostService.requireBindingCapability(
-    binding,
-    getAgentExecutionHostCapability(agent.adapter),
-    userId,
-    1,
-  );
+  for (const agent of getWorkspaceAgents(serverSettings)) {
+    await executionHostService.requireBindingCapability(
+      binding,
+      getAgentExecutionHostCapability(agent.adapter),
+      userId,
+      1,
+    );
+  }
   const unavailableGitCapability = workspaceType === "git"
     ? getUnavailableGitCommandCapability(
         persisted.runtime.capabilities,
@@ -240,7 +247,7 @@ async function resolveWorkspaceExecutionBinding(
   userId: string,
   workspaceType: WorkspaceType,
   allowWorktrees: boolean,
-  agent: AgentSettings,
+  serverSettings: ServerSettings,
 ): Promise<ExecutionHostBinding> {
   const descriptor = await executionHostService.requireCapability(
     ref,
@@ -258,7 +265,7 @@ async function resolveWorkspaceExecutionBinding(
     userId,
     workspaceType,
     allowWorktrees,
-    agent,
+    serverSettings,
   );
   return binding;
 }
@@ -347,7 +354,7 @@ export class WorkspaceManager {
         configurationRevision: host.revision, revision: host.revision,
         accessRequirement: { kind: "none" }, acceptRemoteExecution: true,
         platform: host.runtime.platform, capabilities: host.runtime.capabilities,
-        harnessAdapters: [workspace.serverSettings.agent.adapter],
+        harnessAdapters: getWorkspaceAgents(workspace.serverSettings).map((agent) => agent.adapter),
       }];
     }
     let additionalHost: ExecutionHostRef | undefined;
@@ -410,7 +417,7 @@ export class WorkspaceManager {
           userId,
           normalized.workspaceType,
           normalized.allowWorktrees,
-          normalized.serverSettings.agent,
+          normalized.serverSettings,
         )
       : undefined;
     if (enrollmentBinding) {
@@ -419,12 +426,14 @@ export class WorkspaceManager {
         userId,
         normalized.workspaceType,
         normalized.allowWorktrees,
-        normalized.serverSettings.agent,
+        normalized.serverSettings,
       );
     }
     const validationExecutionHost = registeredBinding?.host
       ?? enrollmentBinding?.host;
-    assertHarnessHostPolicy(normalized.serverSettings.agent, validationExecutionHost!.kind);
+    for (const agent of getWorkspaceAgents(normalized.serverSettings)) {
+      assertHarnessHostPolicy(agent, validationExecutionHost!.kind);
+    }
     const validation = normalized.skipValidation
       ? { success: true, directoryExists: true, isGitRepo: true }
       : await this.validateRemoteDirectory(
@@ -469,7 +478,7 @@ export class WorkspaceManager {
           userId,
           normalized.workspaceType,
           normalized.allowWorktrees,
-          normalized.serverSettings.agent,
+          normalized.serverSettings,
         );
       }
       if (normalized.provisioningHost && !provisioningHostBinding) {
@@ -566,8 +575,11 @@ export class WorkspaceManager {
       : normalizeWorkspaceDescription(updates.description);
     const descriptionChanged = updates.description !== undefined && nextDescription !== current.description;
     const directoryChanged = updates.directory !== undefined && updates.directory !== current.directory;
-    const serverSettingsChanged = updates.serverSettings !== undefined
-      && !areServerSettingsEqual(current.serverSettings, updates.serverSettings);
+    const nextServerSettings = updates.serverSettings !== undefined
+      ? normalizeServerSettings(updates.serverSettings)
+      : undefined;
+    const serverSettingsChanged = nextServerSettings !== undefined
+      && !areServerSettingsEqual(current.serverSettings, nextServerSettings);
     const nextExecutionHostBinding = updates.executionHost === undefined
       ? current.executionHostBinding
       : await resolveWorkspaceExecutionHostBinding(current, updates.executionHost, userId);
@@ -592,8 +604,11 @@ export class WorkspaceManager {
     }
     let workspace: Workspace | null;
     let runtimeAssets: Awaited<ReturnType<typeof prepareWorkerRuntimeAssets>> | undefined;
+    const effectiveServerSettings = nextServerSettings ?? current.serverSettings;
     try {
-      assertHarnessHostPolicy((updates.serverSettings ?? current.serverSettings).agent, nextExecutionHostBinding.host.kind);
+      for (const agent of getWorkspaceAgents(effectiveServerSettings)) {
+        assertHarnessHostPolicy(agent, nextExecutionHostBinding.host.kind);
+      }
       if (
         executionTargetChanged
         || (
@@ -607,7 +622,7 @@ export class WorkspaceManager {
           userId,
           current.workspaceType,
           nextAllowWorktrees,
-          (updates.serverSettings ?? current.serverSettings).agent,
+          effectiveServerSettings,
         );
       }
       const privateChanged = updates.isPrivate !== undefined
@@ -672,8 +687,8 @@ export class WorkspaceManager {
           }
         }
       }
-      if (serverSettingsChanged) {
-        normalizedUpdates.serverSettings = updates.serverSettings;
+      if (serverSettingsChanged && nextServerSettings) {
+        normalizedUpdates.serverSettings = nextServerSettings;
       }
       if (executionTargetChanged) {
         normalizedUpdates.executionTargetRevision = current.executionTargetRevision + 1;
@@ -704,7 +719,7 @@ export class WorkspaceManager {
         const paths = getWorkerPathsForSupervisor("/var/lib/clanky/supervisor.sh");
         const directory = await executor.exec("mkdir", ["-p", paths.hostRoot]);
         if (!directory.success) throw new DomainError("workspace_runtime_assets_failed", "Cannot prepare the workspace runtime directory.");
-        runtimeAssets = await prepareWorkerRuntimeAssets(executor, { paths, runtime: updates.serverSettings!.agent, install: true });
+        runtimeAssets = await prepareWorkerRuntimeAssets(executor, { paths, runtime: nextServerSettings!, install: true });
       }
       workspace = await updateWorkspaceRecord(id, normalizedUpdates);
       if (!workspace) {

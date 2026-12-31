@@ -4,7 +4,7 @@ import {
   formatStatusLabel,
   type SidebarNode,
 } from "@pablozaiden/webapp/web";
-import type { Chat, Workspace } from "@/shared";
+import { resolveChatProvider, type AgentProvider, type Chat, type Workspace } from "@/shared";
 import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
 import { useDocumentVisibility } from "../../hooks/useDocumentVisibility";
 import { formatSidebarRelativeTime } from "../../utils";
@@ -72,13 +72,13 @@ function ActiveWorkMetadata({
   itemType,
   chatId,
   lastInteractionAt,
-  workspace,
+  provider,
   prBadge,
 }: {
   itemType: ActiveWorkSidebarItemType;
   chatId?: string;
   lastInteractionAt: string;
-  workspace?: Workspace;
+  provider?: AgentProvider;
   prBadge?: ReactNode;
 }) {
   const nowMs = useActiveWorkClock();
@@ -91,9 +91,9 @@ function ActiveWorkMetadata({
       <span data-clanky-chat-selection={chatId} className="ml-auto inline-flex shrink-0 items-center gap-1">
         {prBadge}
         <small>{itemType}</small>
-        {workspace ? (
+        {provider ? (
           <ProviderIcon
-            provider={workspace.serverSettings.agent.provider}
+            provider={provider}
             size="h-3 w-4"
             className="opacity-80"
           />
@@ -252,6 +252,10 @@ export function ActiveWorkSidebarItem({
     </span>
   ) : badge;
 
+  const metadataProvider = visibleChat
+    ? (resolveChatProvider(visibleChat, workspace) ?? undefined)
+    : workspace?.serverSettings.agent.provider;
+
   return (
     <>
       <span ref={contentRef}>
@@ -265,7 +269,7 @@ export function ActiveWorkSidebarItem({
             itemType={itemType}
             chatId={visibleChat?.config.id}
             lastInteractionAt={lastInteractionAt}
-            workspace={workspace}
+            provider={metadataProvider}
             prBadge={requests?.length ? <SidebarPullRequestBadge requests={requests} /> : undefined}
           />
         </span>

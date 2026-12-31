@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { ModelInfo } from "@/contracts";
-import { DEFAULT_CHAT_INTERRUPT_REASON, formatAttachmentSize, isSideChat } from "@/shared";
+import { DEFAULT_CHAT_INTERRUPT_REASON, formatAttachmentSize, isSideChat, resolveChatAdapter } from "@/shared";
 import type { Chat } from "@/shared";
 import { CHAT_STARTUP_STAGE_LABELS } from "@/shared/chat";
-import { createAgentSettings, isAgentProvider } from "@/shared/settings";
+import { createAgentSettings } from "@/shared/settings";
 import { useToast } from "@pablozaiden/webapp/web";
 import type {
   ConversationComposerProps,
@@ -42,6 +42,7 @@ function formatUploadStatusLabel(progress: AttachmentUploadProgress): string {
 export function useChatComposerAdapter({
   chat,
   chatId,
+  workspace,
   transcriptMessages,
   isEmbedded,
   isActive,
@@ -168,15 +169,14 @@ export function useChatComposerAdapter({
   }, [chatId, onChatSnapshot]);
 
   const allowModelSelection = !isEmbedded || Boolean(chat && isSideChat(chat));
+  const chatAdapter = (chat ? resolveChatAdapter(chat, workspace) : undefined) ?? undefined;
   const hostSource = chat?.config.source?.kind === "execution_host"
     ? chat.config.source
     : undefined;
   const hostApiPath = hostSource ? executionHostApiPath(hostSource.executionHost.host) : undefined;
   const hostDirectory = hostSource?.directory;
-  const hostProviderID = hostSource
-    ? (hostSource.adapter
-        ? createAgentSettings(hostSource.adapter).provider
-        : (chat && isAgentProvider(chat.config.model.providerID) ? chat.config.model.providerID : undefined))
+  const hostProviderID = hostSource && chatAdapter
+    ? createAgentSettings(chatAdapter).provider
     : undefined;
   const hostModelCatalogKey = allowModelSelection && hostSource && hostProviderID && hostDirectory
     ? `execution-host:${hostSource.executionHost.targetKey}:${hostProviderID}:${hostDirectory}`
@@ -219,6 +219,9 @@ export function useChatComposerAdapter({
     modelWorkspaceId: !allowModelSelection || chat.config.source?.kind === "execution_host"
       ? undefined
       : chat.config.workspaceId,
+    modelAdapter: !allowModelSelection || chat.config.source?.kind === "execution_host"
+      ? undefined
+      : chatAdapter,
     modelCatalogKey: hostModelCatalogKey,
     loadModels: loadHostModels,
     modelEnabled: allowModelSelection,

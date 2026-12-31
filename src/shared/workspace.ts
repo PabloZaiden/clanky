@@ -106,6 +106,7 @@ export const DEFAULT_WORKSPACE_TYPE: WorkspaceType = "git";
 
 export interface PublicServerSettings {
   agent: ServerSettings["agent"];
+  agents?: ServerSettings["agents"];
 }
 
 export interface PublicWorkspace extends Omit<Workspace, "serverSettings"> {

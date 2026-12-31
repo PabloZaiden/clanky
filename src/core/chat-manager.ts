@@ -372,8 +372,11 @@ export class ChatManager {
     await this.services.lifecycle.deleteWorkspaceSubagentChats(workspaceId);
   }
 
-  async getMostRecentWorkspaceChatModel(workspaceId: string) {
-    return this.services.state.getMostRecentWorkspaceChatModel(workspaceId);
+  async getMostRecentWorkspaceChatModel(
+    workspaceId: string,
+    options?: { adapter?: import("@/shared/harness-events").HarnessAdapter; includeLegacyDefault?: boolean },
+  ) {
+    return this.services.state.getMostRecentWorkspaceChatModel(workspaceId, options);
   }
 
   async getMostRecentExecutionHostChatModel(targetKey: string) {

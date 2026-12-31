@@ -231,8 +231,9 @@ export class ChatStateService implements ChatStatePort {
 
   async getMostRecentWorkspaceChatModel(
     workspaceId: string,
+    options?: { adapter?: import("@/shared/harness-events").HarnessAdapter; includeLegacyDefault?: boolean },
   ): Promise<RecentWorkspaceChatModel | null> {
-    return getMostRecentWorkspaceChatModel(workspaceId);
+    return getMostRecentWorkspaceChatModel(workspaceId, options);
   }
 
   async getMostRecentExecutionHostChatModel(

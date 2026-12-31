@@ -200,6 +200,7 @@ export function useShellDialogComposition({
     try {
       const chat = await createChat({
         workspaceId: quickChatWorkspace.id,
+        ...(settings.adapter ? { adapter: settings.adapter } : {}),
         model: settings.model,
         useWorktree: quickChatWorkspace.workspaceType === "multi-git" || (quickChatWorkspace.workspaceType === "git"
           && quickChatWorkspace.allowWorktrees !== false

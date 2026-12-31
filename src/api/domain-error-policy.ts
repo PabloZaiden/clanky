@@ -297,6 +297,7 @@ const API_DOMAIN_ERROR_CODES = {
   provisioning_cancelled: true,
   invalid_repository_url: true,
   quick_chat_model_mismatch: true,
+  workspace_provider_not_enabled: true,
   mesh_terminal_connection_unavailable: true,
   mesh_terminal_link_unavailable: true,
   mesh_terminal_target_unavailable: true,
@@ -562,6 +563,10 @@ const COMMON_MAPPINGS = {
   quick_chat_model_mismatch: {
     status: 400,
     message: "The selected quick-chat model is not available.",
+  },
+  workspace_provider_not_enabled: {
+    status: 400,
+    message: "The selected provider is not enabled for this workspace.",
   },
 } satisfies Partial<Record<ApiDomainErrorCode, DomainErrorHttpPolicyEntry>>;
 

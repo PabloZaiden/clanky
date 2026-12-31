@@ -156,12 +156,15 @@ export async function directCreateChat(context: ControlToolContext, input: Direc
     : undefined;
   if (workspaceTarget) {
     const workspaceId = String((await context.resolve("workspace", workspaceTarget))["id"]);
+    const modelQuery: Record<string, string> = input.adapter
+      ? { workspaceId, adapter: input.adapter }
+      : { workspaceId };
     const [workspace, rawModels, rawRecent, rawAgents] = await Promise.all([
       context.readExact("GET /api/workspaces/:id", { id: workspaceId }),
-      context.readExact("GET /api/models", {}, { query: { workspaceId } }),
+      context.readExact("GET /api/models", {}, { query: modelQuery }),
       input.model
         ? Promise.resolve(null)
-        : context.readExact("GET /api/models/recent", {}, { query: { workspaceId } }),
+        : context.readExact("GET /api/models/recent", {}, { query: modelQuery }),
       !input.model && input.agentConfig?.path
         ? context.readExact("GET /api/workspaces/:id/agents", { id: workspaceId }).catch(() => null)
         : Promise.resolve(null),
@@ -213,7 +216,7 @@ export async function directCreateChat(context: ControlToolContext, input: Direc
       }
     }
     body = CreateChatRequestSchema.parse({
-      workspaceId, model, useWorktree, startWithPlan: input.startWithPlan, ...(input.name ? { name: input.name } : {}),
+      workspaceId, ...(input.adapter ? { adapter: input.adapter } : {}), model, useWorktree, startWithPlan: input.startWithPlan, ...(input.name ? { name: input.name } : {}),
       ...(parentChatId ? { parentChatId } : {}),
       ...(baseBranch ? { baseBranch } : {}), ...(input.directory ? { directory: input.directory } : {}),
       ...(hasRepositoryBases ? { repositoryBases } : {}),

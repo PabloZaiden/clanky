@@ -13,7 +13,8 @@ import { HarnessRuntimeSelector } from "../harness-runtime-selector";
 interface RuntimeFieldsProps {
   children?: ReactNode;
   layout: "fields" | "settings";
-  adapter: HarnessAdapter;
+  defaultAdapter: HarnessAdapter;
+  selectedAdapters: readonly HarnessAdapter[];
   supportedAdapters: readonly HarnessAdapter[];
   adapterAvailabilityError?: ExecutionHostDescriptor["harnessAdapterError"];
   executionHost: ExecutionHostRef | null;
@@ -22,22 +23,26 @@ interface RuntimeFieldsProps {
   unavailableInitialTarget?: ExecutionHostDescriptor;
   initialExecutionHost: ExecutionHostRef | null;
   initialDedicatedWorker: boolean;
-  updateAdapter: (adapter: HarnessAdapter) => void;
+  updateAdapters: (next: { defaultAdapter: HarnessAdapter; selectedAdapters: HarnessAdapter[] }) => void;
   updateExecutionHost: (host: string) => void;
 }
 
 export function RuntimeFields({
-  children, layout, adapter, supportedAdapters, adapterAvailabilityError, executionHost,
+  children, layout, defaultAdapter, selectedAdapters, supportedAdapters, adapterAvailabilityError, executionHost,
   loading, selectableTargets, unavailableInitialTarget, initialExecutionHost,
   initialDedicatedWorker,
-  updateAdapter, updateExecutionHost,
+  updateAdapters, updateExecutionHost,
 }: RuntimeFieldsProps) {
   const unavailable = unavailableInitialTarget && executionHost
     && executionHostRefsEqual(unavailableInitialTarget.ref, executionHost);
+  const hasUnsupportedAdapter = selectedAdapters.some((entry) => !supportedAdapters.includes(entry));
   const adapterError = !loading && (adapterAvailabilityError
     ? "Harness availability could not be verified."
-    : !supportedAdapters.includes(adapter)
-      ? "This adapter is unavailable on the selected execution host." : null);
+    : hasUnsupportedAdapter
+      ? selectedAdapters.length > 1
+        ? "One or more selected providers are unavailable on the selected execution host."
+        : "This provider is unavailable on the selected execution host."
+      : null);
   const hostError = unavailable ? "Select a host that supports workspace operations." : undefined;
   const hostProps = {
     id: "execution-host",
@@ -65,8 +70,13 @@ export function RuntimeFields({
         feedback={hostError ? <span role="alert">{hostError}</span> : null}
         content={<Select {...hostProps} fieldWidth="normal">{hostOptions}</Select>} />}
       {children}
-      <HarnessRuntimeSelector layout={layout} adapter={adapter} supportedAdapters={supportedAdapters}
-        onAdapterChange={updateAdapter} />
+      <HarnessRuntimeSelector
+        layout={layout}
+        defaultAdapter={defaultAdapter}
+        selectedAdapters={selectedAdapters}
+        supportedAdapters={supportedAdapters}
+        onChange={updateAdapters}
+      />
       {adapterError ? <p className="text-sm text-amber-600 dark:text-amber-400" role="alert">{adapterError}</p> : null}
     </FormGroup>
   );

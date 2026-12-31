@@ -22,11 +22,16 @@ export function shouldIncludeSensitiveData(req: Request): boolean {
 }
 
 export function sanitizeServerSettings(settings: ServerSettings): PublicServerSettings {
+  const sanitizedAgents = settings.agents?.map((entry) => ({
+    adapter: entry.adapter,
+    provider: entry.provider,
+  }));
   return {
     agent: {
       adapter: settings.agent.adapter,
       provider: settings.agent.provider,
     },
+    ...(sanitizedAgents && sanitizedAgents.length > 1 ? { agents: sanitizedAgents } : {}),
   };
 }
 
