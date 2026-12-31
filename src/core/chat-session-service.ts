@@ -1632,6 +1632,7 @@ export class ChatSessionService implements ChatSessionPort {
   }
 
   private async continuityConfig(chat: Chat, releaseOnly = false) {
+    if (!releaseOnly && chat.config.scope === "home_dispatch") return undefined;
     if (!releaseOnly && chat.config.scope === "automation") {
       const run = await loadAutomationRunSummaryByChatId(chat.config.id);
       if (!run) throw new DomainError("automation_run_not_found", "The automation execution owner is unavailable.");

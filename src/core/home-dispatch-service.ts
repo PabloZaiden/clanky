@@ -29,6 +29,7 @@ import {
   deleteHomeDispatch,
   insertHomeDispatch,
   listActiveHomeDispatches,
+  listHomeDispatchChatIdsForUser,
   listHomeDispatchesPendingCleanup,
   loadHomeDispatch,
   updateHomeDispatch,
@@ -738,6 +739,24 @@ export class HomeDispatchService {
     if (stored.record.status === "routing") {
       await this.cancelDispatch(dispatchId);
     }
+    if (
+      !this.activeRuns.has(dispatchId)
+      && (stored.ephemeralChatId || stored.tempDir)
+      && (!stored.ephemeralChatId || !hasActiveControlConfirmationsForChat(stored.ephemeralChatId))
+    ) {
+      const fallbackQuickChatWorkspace = stored.tempDir && !stored.ephemeralHostBinding
+        ? await this.loadFallbackQuickChatWorkspace()
+        : null;
+      await this.cleanupEphemeralResources({
+        userId,
+        dispatchId,
+        ephemeralChatId: stored.ephemeralChatId,
+        tempDir: stored.tempDir,
+        hostBinding: stored.ephemeralHostBinding ?? fallbackQuickChatWorkspace?.executionHostBinding ?? null,
+        workspaceDirectory: fallbackQuickChatWorkspace?.directory ?? "/",
+        disposeBinding: null,
+      });
+    }
     await this.releaseDispatchAttachments(dispatchId, stored.record.attachments);
     const deleted = await deleteHomeDispatch(userId, dispatchId);
     if (deleted) {
@@ -748,41 +767,23 @@ export class HomeDispatchService {
 
   /**
    * Startup recovery: mark any orphaned `routing` dispatches for the current user as `failed`
-   * and clean up lingering ephemeral chats and temp directories from ANY row with pending cleanup.
+   * and purge all lingering disposable `home_dispatch` chats (tracked or orphaned) and temp directories.
    */
   async reconcileStartupState(): Promise<number> {
     const userId = requireCurrentUserId();
     const pendingCleanup = (await listHomeDispatchesPendingCleanup()).filter((item) => item.userId === userId);
-    if (pendingCleanup.length === 0) return 0;
-
-    let fallbackQuickChatWorkspace: Workspace | null = null;
-    try {
-      const settings = await preferencesManager.getQuickChatSettings();
-      if (settings.workspaceId) {
-        fallbackQuickChatWorkspace = await getWorkspace(settings.workspaceId);
-      }
-    } catch {
-      // Best-effort lookup only when a legacy row has no persisted ephemeralHostBinding
-    }
+    const fallbackQuickChatWorkspace = pendingCleanup.some((item) => item.tempDir && !item.ephemeralHostBinding)
+      ? await this.loadFallbackQuickChatWorkspace()
+      : null;
 
     let reconciled = 0;
+    const purgedChatIds = new Set<string>();
     for (const stored of pendingCleanup) {
       let chatCleaned = !stored.ephemeralChatId;
       if (stored.ephemeralChatId) {
-        try {
-          await chatManager.deleteChat(stored.ephemeralChatId);
-          chatCleaned = true;
-        } catch (error) {
-          const existing = await chatManager.getChatSummary(stored.ephemeralChatId).catch(() => null);
-          if (!existing) {
-            chatCleaned = true;
-          } else {
-            log.warn("Failed to purge orphaned Home dispatch ephemeral chat", {
-              dispatchId: stored.record.id,
-              chatId: stored.ephemeralChatId,
-              error: String(error),
-            });
-          }
+        chatCleaned = await this.purgeEphemeralChat(stored.ephemeralChatId, stored.record.id);
+        if (chatCleaned) {
+          purgedChatIds.add(stored.ephemeralChatId);
         }
       }
 
@@ -812,7 +813,45 @@ export class HomeDispatchService {
         reconciled += 1;
       }
     }
+
+    const orphanedChatIds = await listHomeDispatchChatIdsForUser(userId);
+    for (const chatId of orphanedChatIds) {
+      if (purgedChatIds.has(chatId)) continue;
+      if (await this.purgeEphemeralChat(chatId)) {
+        reconciled += 1;
+      }
+    }
     return reconciled;
+  }
+
+  private async loadFallbackQuickChatWorkspace(): Promise<Workspace | null> {
+    try {
+      const settings = await preferencesManager.getQuickChatSettings();
+      if (settings.workspaceId) {
+        return await getWorkspace(settings.workspaceId);
+      }
+    } catch {
+      // Best-effort lookup only when a legacy row has no persisted ephemeralHostBinding
+    }
+    return null;
+  }
+
+  private async purgeEphemeralChat(chatId: string, dispatchId?: string): Promise<boolean> {
+    try {
+      await chatManager.deleteChat(chatId);
+      return true;
+    } catch (error) {
+      const existing = await chatManager.getChatSummary(chatId).catch(() => null);
+      if (!existing) {
+        return true;
+      }
+      log.warn("Failed to purge Home dispatch ephemeral chat", {
+        ...(dispatchId ? { dispatchId } : {}),
+        chatId,
+        error: String(error),
+      });
+      return false;
+    }
   }
 
   private async requireQuickChatWorkspace(): Promise<{
@@ -1124,24 +1163,8 @@ export class HomeDispatchService {
     disposeBinding: (() => void) | null;
   }): Promise<void> {
     options.disposeBinding?.();
-    let chatCleaned = !options.ephemeralChatId;
-    if (options.ephemeralChatId) {
-      try {
-        await chatManager.deleteChat(options.ephemeralChatId);
-        chatCleaned = true;
-      } catch (cleanupError) {
-        const existing = await chatManager.getChatSummary(options.ephemeralChatId).catch(() => null);
-        if (!existing) {
-          chatCleaned = true;
-        } else {
-          log.warn("Failed to purge Home dispatch ephemeral chat", {
-            dispatchId: options.dispatchId,
-            chatId: options.ephemeralChatId,
-            error: String(cleanupError),
-          });
-        }
-      }
-    }
+    const chatCleaned = !options.ephemeralChatId
+      || await this.purgeEphemeralChat(options.ephemeralChatId, options.dispatchId);
     let tempCleaned = !options.tempDir;
     if (options.tempDir && options.hostBinding) {
       tempCleaned = await cleanupEphemeralTempDirectory(

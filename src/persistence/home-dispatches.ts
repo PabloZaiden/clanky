@@ -332,6 +332,24 @@ export async function listHomeDispatchesPendingCleanup(
   return rows.map(mapRow);
 }
 
+export async function listHomeDispatchChatIdsForUser(
+  userId: string,
+  executor?: SqlExecutor,
+): Promise<string[]> {
+  const db = executor ?? getSqlExecutor();
+  const rows = await db.all<{ id: string }>(
+    `
+      SELECT id FROM chats
+      WHERE user_id = $1
+        AND scope = 'home_dispatch'
+        AND deleted_at IS NULL
+      ORDER BY created_at ASC
+    `,
+    [userId],
+  );
+  return rows.map((row) => row.id);
+}
+
 export interface UpdateHomeDispatchInput {
   status?: HomeDispatchStatus;
   ephemeralChatId?: string | null;

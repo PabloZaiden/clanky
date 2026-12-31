@@ -40,7 +40,11 @@ export function isEphemeralChatScope(scope: ChatScope): boolean {
   return scope === "home_dispatch" || scope === "live_voice";
 }
 
-export function hasRemoteChatContinuity(chat: { state: Pick<ChatState, "harness" | "session"> }): boolean {
+export function hasRemoteChatContinuity(chat: {
+  config?: Pick<ChatConfig, "scope">;
+  state: Pick<ChatState, "harness" | "session">;
+}): boolean {
+  if (chat.config?.scope === "home_dispatch") return false;
   return chat.state.harness?.capabilities?.remoteContinuity === 1
     && chat.state.session?.binding?.executionHost?.host.kind === "mesh";
 }

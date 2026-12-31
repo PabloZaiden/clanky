@@ -884,6 +884,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       if (group) await this.worktree.waitForPreparation(chatId);
 
       const complete = await this.cleanupChatRuntime(chat, {
+        continueOnError: chat.config.scope === "home_dispatch",
         closeStream: () => this.conversation.closeActiveStream(chatId),
       });
       if (!complete && group) {
