@@ -507,6 +507,28 @@ final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWit
 
 @available(iOS 27.1, *)
 struct NativeToolbarContent: View {
+    private static let pageActionsActionID: Substring = "page-actions"
+    private static let fallbackVisibilityPriority = ToolbarItemVisibilityPriority(lowerThan: .low)
+    private static let visibilityPriorities: [Substring: ToolbarItemVisibilityPriority] = {
+        let lowestToHighest: [Substring] = [
+            "quick-chat",
+            "automatic-notifications",
+            pageActionsActionID,
+            "live-voice",
+            "sidebar:settings",
+            "sidebar:toggle",
+            "sidebar:home",
+        ]
+        var priorities: [Substring: ToolbarItemVisibilityPriority] = [:]
+        var current: ToolbarItemVisibilityPriority?
+        for actionID in lowestToHighest {
+            let priority = current.map(ToolbarItemVisibilityPriority.init(higherThan:)) ?? .low
+            priorities[actionID] = priority
+            current = priority
+        }
+        return priorities
+    }()
+
     @ObservedObject var browser: BrowserModel
     @ObservedObject var toolbar: NativeToolbar
 
@@ -543,7 +565,7 @@ struct NativeToolbarContent: View {
                                 NativeToolbarPageActionsMenu(toolbar: toolbar)
                             }
                             .sharedBackgroundVisibility(.hidden)
-                            .visibilityPriority(.low)
+                            .visibilityPriority(Self.visibilityPriority(for: Self.pageActionsActionID))
                         }
                     }
                 }
@@ -554,14 +576,15 @@ struct NativeToolbarContent: View {
         .preferredColorScheme(colorScheme)
     }
 
+    private static func visibilityPriority(for actionID: Substring) -> ToolbarItemVisibilityPriority {
+        visibilityPriorities[actionID] ?? fallbackVisibilityPriority
+    }
+
     private func entries(for snapshot: NativeToolbarSnapshot)
         -> [(id: String, item: NativeToolbarItem, priority: ToolbarItemVisibilityPriority)] {
-        var priority = ToolbarItemVisibilityPriority.low
-        let entries = snapshot.globalItems.reversed().map { item in
-            priority = .init(higherThan: priority)
-            return (item.id, item, priority)
+        snapshot.globalItems.map { item in
+            (item.id, item, Self.visibilityPriority(for: item.actionID))
         }
-        return entries.reversed()
     }
 }
 
