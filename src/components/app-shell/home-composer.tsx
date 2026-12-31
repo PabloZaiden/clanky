@@ -198,7 +198,7 @@ export function HomeComposer({
   }, [submitCurrent]);
 
   const handleKeyDown = useCallback((event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.nativeEvent.isComposing) {
       event.preventDefault();
       void submitCurrent();
     }
