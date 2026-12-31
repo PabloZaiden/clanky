@@ -2,7 +2,7 @@
  * Provisioning job types for automatic workspace creation.
  */
 
-import { isAgentSettings, type AgentProvider, type HarnessAdapter, type ServerSettings } from "./settings";
+import { isAgentSettings, type AgentProvider, type AgentSettings, type HarnessAdapter, type ServerSettings } from "./settings";
 import type { PublicServerSettings, PublicWorkspace, Workspace } from "./workspace";
 import type { ExecutionHostBinding } from "./execution-host";
 import type { CommandExecutionState } from "./job-execution";
@@ -109,6 +109,7 @@ export interface ProvisioningJobConfig {
   sshKeyIds?: string[];
   provider: AgentProvider;
   adapter?: HarnessAdapter;
+  agents?: AgentSettings[];
   mode?: ProvisioningJobMode;
   createNewRepository?: boolean;
   /** For rebuild/restart mode: directory where the repo lives on the host */

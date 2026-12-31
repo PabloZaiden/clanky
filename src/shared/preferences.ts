@@ -9,6 +9,7 @@
  */
 
 import type { ModelConfig } from "./model";
+import type { HarnessAdapter } from "./harness-events";
 import type { VoiceTranslationLanguage } from "./voice";
 
 export interface TranslationSettings {
@@ -43,6 +44,7 @@ export const HOME_ROUTING_GUIDANCE_MAX_LENGTH = 16_000;
 
 export interface QuickChatSettings {
   workspaceId: string;
+  adapter?: HarnessAdapter | null;
   model: ModelConfig | null;
   useWorktree: boolean;
   homeRoutingGuidance?: string;
@@ -50,6 +52,7 @@ export interface QuickChatSettings {
 
 export const DEFAULT_QUICK_CHAT_SETTINGS: QuickChatSettings = {
   workspaceId: "",
+  adapter: null,
   model: null,
   useWorktree: false,
   homeRoutingGuidance: "",

@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import type { ModelInfo } from "@/contracts";
+import type { HarnessAdapter } from "@/shared/settings";
 import { log } from "@pablozaiden/webapp/web";
 import { apiRequest } from "../lib/api-client";
 
 export interface UseAvailableModelsOptions {
   workspaceId: string | undefined;
+  adapter?: HarnessAdapter;
   request?: (signal: AbortSignal) => Promise<ModelInfo[]>;
   onError?: (workspaceId: string, error: string) => void;
 }
@@ -17,6 +19,7 @@ export interface UseAvailableModelsResult {
 
 export function useAvailableModels({
   workspaceId,
+  adapter,
   request,
   onError,
 }: UseAvailableModelsOptions): UseAvailableModelsResult {
@@ -38,8 +41,12 @@ export function useAvailableModels({
     async function fetchModels() {
       setModelsLoading(true);
       try {
+        const params = new URLSearchParams({ workspaceId: resolvedWorkspaceId });
+        if (adapter) {
+          params.set("adapter", adapter);
+        }
         const data = await (request?.(controller.signal) ?? apiRequest<ModelInfo[]>(
-          `/api/models?workspaceId=${encodeURIComponent(resolvedWorkspaceId)}`,
+          `/api/models?${params.toString()}`,
           {
             signal: controller.signal,
             action: "Load available models",
@@ -71,7 +78,7 @@ export function useAvailableModels({
     return () => {
       controller.abort();
     };
-  }, [workspaceId, request, onError]);
+  }, [workspaceId, adapter, request, onError]);
 
   return { models, modelsLoading, modelsError };
 }

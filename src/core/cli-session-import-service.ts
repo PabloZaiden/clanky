@@ -402,6 +402,7 @@ export class CliSessionImportService {
               chatId,
               name: chatName,
               workspaceId: workspace.id,
+              adapter: request.adapter,
               directory: request.directory,
               modelProviderID: request.model.providerID,
               modelID: request.model.modelID,

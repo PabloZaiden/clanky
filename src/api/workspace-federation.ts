@@ -28,6 +28,7 @@ async function validateQuickChat(input: CollaborationForwardContext): Promise<Re
       workspaceId: encodeCollaborationResourceReference({
         connectionId: input.connectionId, resourceKind: "workspace", resourceId: parsed.data.workspaceId,
       }),
+      adapter: parsed.data.adapter,
       model: parsed.data.model,
     });
   } catch (error) {

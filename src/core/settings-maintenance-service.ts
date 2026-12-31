@@ -50,6 +50,7 @@ export class SettingsMaintenanceService {
           devcontainerSubpath: workspace.devcontainerSubpath ?? undefined,
           provider: workspace.serverSettings.agent.provider,
           adapter: workspace.serverSettings.agent.adapter,
+          ...(workspace.serverSettings.agents ? { agents: workspace.serverSettings.agents } : {}),
           mode: "restart",
           targetDirectory: workspace.sourceDirectory.trim(),
           workspaceId: workspace.id,

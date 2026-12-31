@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { createLogger, type ToastService } from "@pablozaiden/webapp/web";
-import type { ModelConfig, RecentWorkspaceChatModel } from "@/shared";
+import type { HarnessAdapter, ModelConfig, RecentWorkspaceChatModel } from "@/shared";
 import type { ModelInfo } from "@/contracts";
 import { apiRequest } from "../../lib/api-client";
 import { ModelConfigSchema } from "@/contracts/schemas/model";
@@ -14,9 +14,11 @@ export interface UseWorkspaceModelsResult {
   lastModel: ModelConfig | null;
   setLastModel: (model: ModelConfig | null) => void;
   modelsWorkspaceId: string | null;
+  modelsAdapter: HarnessAdapter | null;
   fetchModels: (
     workspaceId: string | null,
     onError?: ToastService["error"],
+    adapter?: HarnessAdapter,
   ) => Promise<void>;
   resetModels: () => void;
 }
@@ -47,6 +49,7 @@ export function useWorkspaceModels(): UseWorkspaceModelsResult {
   const [recentWorkspaceModel, setRecentWorkspaceModel] = useState<RecentWorkspaceChatModel | null>(null);
   const [lastModel, setLastModel] = useState<ModelConfig | null>(null);
   const [modelsWorkspaceId, setModelsWorkspaceId] = useState<string | null>(null);
+  const [modelsAdapter, setModelsAdapter] = useState<HarnessAdapter | null>(null);
 
   const modelsAbortControllerRef = useRef<AbortController | null>(null);
 
@@ -91,9 +94,11 @@ export function useWorkspaceModels(): UseWorkspaceModelsResult {
   const fetchModels = useCallback(async (
     workspaceId: string | null,
     onError?: ToastService["error"],
+    adapter?: HarnessAdapter,
   ) => {
     modelsAbortControllerRef.current?.abort();
     setModelsWorkspaceId(workspaceId);
+    setModelsAdapter(adapter ?? null);
     setModels([]);
     setRecentWorkspaceModel(null);
 
@@ -107,10 +112,14 @@ export function useWorkspaceModels(): UseWorkspaceModelsResult {
 
     setModelsLoading(true);
     try {
-      const encodedWorkspaceId = encodeURIComponent(workspaceId);
+      const params = new URLSearchParams({ workspaceId });
+      if (adapter) {
+        params.set("adapter", adapter);
+      }
+      const query = params.toString();
       const [data, recentResult] = await Promise.all([
         apiRequest<ModelInfo[]>(
-          `/api/models?workspaceId=${encodedWorkspaceId}`,
+          `/api/models?${query}`,
           {
             signal: controller.signal,
             action: "Load workspace models",
@@ -118,7 +127,7 @@ export function useWorkspaceModels(): UseWorkspaceModelsResult {
           },
         ),
         apiRequest<{ recent: RecentWorkspaceChatModel | null }>(
-          `/api/models/recent?workspaceId=${encodedWorkspaceId}`,
+          `/api/models/recent?${query}`,
           {
             signal: controller.signal,
             action: "Load recent workspace model",
@@ -164,6 +173,7 @@ export function useWorkspaceModels(): UseWorkspaceModelsResult {
     setModels([]);
     setRecentWorkspaceModel(null);
     setModelsWorkspaceId(null);
+    setModelsAdapter(null);
     setModelsLoading(false);
   }, []);
 
@@ -174,6 +184,7 @@ export function useWorkspaceModels(): UseWorkspaceModelsResult {
     lastModel,
     setLastModel,
     modelsWorkspaceId,
+    modelsAdapter,
     fetchModels,
     resetModels,
   };

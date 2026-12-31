@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { HARNESS_ADAPTER_IDS } from "@/shared";
 import { RepositoryNameSchema } from "@/contracts/schemas/repository-group";
 
 export const SensitiveQuerySchema = z.object({
@@ -10,11 +11,15 @@ export const WorkspaceFilterQuerySchema = z.object({
 }).strict();
 
 export const WorkspaceQuerySchema = WorkspaceFilterQuerySchema.required();
+export const WorkspaceModelsQuerySchema = WorkspaceQuerySchema.extend({
+  adapter: z.enum(HARNESS_ADAPTER_IDS).optional(),
+}).strict();
 export const RepositoryQuerySchema = z.object({ repository: RepositoryNameSchema.optional() }).strict();
 export const WorkspaceGitQuerySchema = WorkspaceQuerySchema.extend(RepositoryQuerySchema.shape);
 
 export const ModelVariantsQuerySchema = WorkspaceQuerySchema.extend({
   modelID: z.string().min(1).max(512),
+  adapter: z.enum(HARNESS_ADAPTER_IDS).optional(),
 }).strict();
 
 export const GitRemoteStatusQuerySchema = WorkspaceGitQuerySchema.extend({

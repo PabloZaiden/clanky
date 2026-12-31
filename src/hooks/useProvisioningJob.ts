@@ -4,6 +4,7 @@ import { isApiErrorCode } from "../lib/api-error";
 import { isProvisioningJobTerminal } from "@/shared";
 import type {
   AgentProvider,
+  AgentSettings,
   HarnessAdapter,
   ProvisioningLogEntry,
   PublicProvisioningJob,
@@ -32,6 +33,7 @@ export interface StartProvisioningJobRequest {
   sshKeyIds?: string[];
   provider: AgentProvider;
   adapter?: HarnessAdapter;
+  agents?: AgentSettings[];
   createNewRepository?: boolean;
   mode: "provision" | "rebuild" | "restart" | "arise";
   targetDirectory: string | null;

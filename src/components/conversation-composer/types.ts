@@ -1,6 +1,7 @@
 import type { ModelInfo } from "@/contracts";
 import type {
   ComposerAttachment,
+  HarnessAdapter,
   ModelConfig,
 } from "@/shared";
 import type {
@@ -50,6 +51,7 @@ export interface ConversationComposerProps {
   draftId: string;
   currentModel: ModelConfig;
   modelWorkspaceId?: string;
+  modelAdapter?: HarnessAdapter;
   modelCatalogKey?: string;
   loadModels?: (signal: AbortSignal) => Promise<ModelInfo[]>;
   modelEnabled?: boolean;

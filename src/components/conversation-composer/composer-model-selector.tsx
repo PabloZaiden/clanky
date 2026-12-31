@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { log, Modal } from "@pablozaiden/webapp/web";
 import type { ModelInfo } from "@/contracts";
+import type { HarnessAdapter } from "@/shared";
 import {
   discoverModelVariants,
   getBaseModelDisplayName,
@@ -16,6 +17,7 @@ import { ActivitySpinner } from "../log-viewer/activity-spinner";
 
 interface ComposerModelSelectorProps {
   workspaceId?: string;
+  adapter?: HarnessAdapter;
   currentModelKey: string;
   value: string;
   onChange: (value: string) => void;
@@ -28,6 +30,7 @@ interface ComposerModelSelectorProps {
 
 export const ComposerModelSelector = memo(function ComposerModelSelector({
   workspaceId,
+  adapter,
   currentModelKey,
   value,
   onChange,
@@ -76,7 +79,7 @@ export const ComposerModelSelector = memo(function ComposerModelSelector({
       request.current = controller;
       setPending(baseKey);
       try {
-        const result = await discoverModelVariants(workspaceId, model.modelID, controller.signal);
+        const result = await discoverModelVariants(workspaceId, model.modelID, controller.signal, adapter);
         if (controller.signal.aborted) return;
         knownVariants = result.variants?.length ? result.variants : [""];
         onDiscoveredVariants(baseKey, knownVariants);

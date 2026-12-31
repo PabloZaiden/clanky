@@ -6,6 +6,7 @@ import {
   executionHostRefsEqual,
   getExecutionHostAgentProvider,
   getExecutionHostSourceId,
+  getWorkspaceAgents,
   supportsExecutionHostCapability,
   type AgentProvider,
   type Chat,
@@ -16,10 +17,12 @@ import {
   type Workspace,
 } from "@/shared";
 import {
+  createAgentSettings,
   getHarnessAdapterForProvider,
   isAgentProvider,
   type HarnessAdapter,
 } from "@/shared/settings";
+import { getHarnessAdapterLabel } from "../harness-runtime-selector";
 import type { ChatRepositoryBaseSelection } from "@/shared/repository-group";
 import type { ImportCliSessionRequest } from "@/contracts";
 import {
@@ -487,6 +490,28 @@ export function ImportCliSessionModal({
     () => sessions.find((session) => session.sessionId === selectedSessionId) ?? null,
     [selectedSessionId, sessions],
   );
+  const targetWorkspaceAgents = useMemo(
+    () => targetWorkspace ? getWorkspaceAgents(targetWorkspace.serverSettings) : [],
+    [targetWorkspace],
+  );
+  const [targetWorkspaceAdapterState, setTargetWorkspaceAdapterState] = useState<{
+    workspaceId: string;
+    adapter: HarnessAdapter;
+  } | null>(null);
+  const effectiveTargetAdapter: HarnessAdapter | undefined = useMemo(() => {
+    if (!targetWorkspace) return undefined;
+    const candidate = targetWorkspaceAdapterState?.workspaceId === targetWorkspace.id
+      ? targetWorkspaceAdapterState.adapter
+      : undefined;
+    if (candidate && targetWorkspaceAgents.some((agent) => agent.adapter === candidate)) {
+      return candidate;
+    }
+    return targetWorkspace.serverSettings.agent.adapter;
+  }, [targetWorkspace, targetWorkspaceAdapterState, targetWorkspaceAgents]);
+  const effectiveTargetProvider = effectiveTargetAdapter
+    ? createAgentSettings(effectiveTargetAdapter).provider
+    : targetWorkspace?.serverSettings.agent.provider;
+
   const targetHost = targetExecutionHosts.find((target) =>
     targetWorkspace
       && executionHostRefsEqual(target.ref, targetWorkspace.executionHostBinding.host),
@@ -706,10 +731,12 @@ export function ImportCliSessionModal({
     if (!targetWorkspace) {
       resetModels();
       resetBranches();
+      setTargetWorkspaceAdapterState(null);
       setSelectedModel("");
       setBaseBranch("");
       return;
     }
+    setTargetWorkspaceAdapterState(null);
     setSelectedModel("");
     setBaseBranch("");
     setUseChatNameAsBranch(false);
@@ -717,7 +744,7 @@ export function ImportCliSessionModal({
     setUseWorktree(
       targetWorkspace.workspaceType === "git" && targetWorkspace.allowWorktrees !== false,
     );
-    void fetchModels(targetWorkspace.id, showError);
+    void fetchModels(targetWorkspace.id, showError, targetWorkspace.serverSettings.agent.adapter);
     if (targetWorkspace.workspaceType === "git") {
       void fetchBranches(targetWorkspace.id, showError);
       void fetchDefaultBranch(targetWorkspace.id, showError);
@@ -735,6 +762,7 @@ export function ImportCliSessionModal({
     targetWorkspace?.id,
     targetWorkspace?.workspaceType,
     targetWorkspace?.allowWorktrees,
+    targetWorkspace?.serverSettings.agent.adapter,
   ]);
 
   useEffect(() => {
@@ -778,7 +806,15 @@ export function ImportCliSessionModal({
   }, [baseBranch, branchDataReady, resolvedBaseBranch, targetWorkspace]);
 
   const { modelOptions, modelOptionsLoading, effectiveSelectedModel } = useWorkspaceModelOptions(
-    workspaceModels, targetWorkspaceId, Boolean(targetWorkspace), chats, selectedModel,
+    workspaceModels,
+    targetWorkspaceId,
+    Boolean(targetWorkspace),
+    chats,
+    selectedModel,
+    {
+      adapter: effectiveTargetAdapter,
+      workspace: targetWorkspace,
+    },
   );
 
   const suggestedExecutionHostDirectory = useMemo(() => {
@@ -849,6 +885,7 @@ export function ImportCliSessionModal({
       request = {
         source,
         workspaceId: targetWorkspace.id,
+        ...(effectiveTargetAdapter ? { adapter: effectiveTargetAdapter } : {}),
         ...(trimmedName ? { name: trimmedName } : {}),
         model: parsedModel,
         useWorktree: multiGit || (worktreesAllowed && useWorktree),
@@ -1131,13 +1168,38 @@ export function ImportCliSessionModal({
 
           {destinationKind === "workspace" ? (
             <>
-              {targetWorkspace ? (
+              {targetWorkspace && targetWorkspaceAgents.length > 1 && effectiveTargetAdapter ? (
+                <SelectField
+                  id="import-cli-target-provider"
+                  label="Provider"
+                  value={effectiveTargetAdapter}
+                  disabled={importing}
+                  onChange={(event) => {
+                    const nextAdapter = event.target.value as HarnessAdapter;
+                    setTargetWorkspaceAdapterState({
+                      workspaceId: targetWorkspace.id,
+                      adapter: nextAdapter,
+                    });
+                    setSelectedModel("");
+                    setImportError(null);
+                    void fetchModels(targetWorkspace.id, showError, nextAdapter);
+                  }}
+                >
+                  {targetWorkspaceAgents.map((agent) => (
+                    <option key={agent.adapter} value={agent.adapter}>
+                      {getHarnessAdapterLabel(agent.adapter)}
+                    </option>
+                  ))}
+                </SelectField>
+              ) : null}
+
+              {targetWorkspace && effectiveTargetProvider ? (
                 <ProviderAuthBanner
                   host={targetWorkspace.executionHostBinding.host}
                   hostName={targetHost?.name}
-                  providerID={targetWorkspace.serverSettings.agent.provider}
+                  providerID={effectiveTargetProvider}
                   onAuthenticated={() => {
-                    void fetchModels(targetWorkspace.id, showError);
+                    void fetchModels(targetWorkspace.id, showError, effectiveTargetAdapter);
                   }}
                 />
               ) : null}
@@ -1150,14 +1212,17 @@ export function ImportCliSessionModal({
                   Model
                 </label>
                 <ModelSelector
-                  key={targetWorkspaceId}
+                  key={`${targetWorkspaceId}:${effectiveTargetAdapter ?? ""}`}
                   id="import-cli-model"
                   value={effectiveSelectedModel}
                   onChange={setSelectedModel}
                   models={modelOptions}
                   loading={modelOptionsLoading}
                   showDisconnected
-                  variantDiscovery={targetWorkspace ? { workspaceId: targetWorkspace.id } : undefined}
+                  variantDiscovery={targetWorkspace ? {
+                    workspaceId: targetWorkspace.id,
+                    adapter: effectiveTargetAdapter,
+                  } : undefined}
                   className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-gray-900 shadow-sm focus:border-gray-500 focus:outline-none focus:ring-1 focus:ring-gray-300 dark:border-gray-600 dark:bg-neutral-700 dark:text-gray-100 dark:focus:ring-gray-600"
                   emptyText="Select a workspace to load models"
                 />

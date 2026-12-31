@@ -4,9 +4,12 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  areServerSettingsEqual,
   getDefaultServerSettings,
+  getWorkspaceAgents,
   createAgentSettings,
   executionHostRefsEqual,
+  normalizeServerSettings,
   parseExecutionHostRef,
   serializeExecutionHostRef,
   supportsWorkspaceExecutionHost,
@@ -89,7 +92,22 @@ export function ServerSettingsForm({
       : undefined,
     [initialExecutionHost, remoteOnly, targets],
   );
-  const [adapter, setAdapter] = useState<HarnessAdapter>(initialSettings?.agent.adapter ?? getDefaultServerSettings().agent.adapter);
+  function buildSettings(nextDefault: HarnessAdapter, nextSelected: readonly HarnessAdapter[]): ServerSettings {
+    const enabled = nextSelected.length > 0 ? nextSelected : [nextDefault];
+    const resolvedDefault = enabled.includes(nextDefault) ? nextDefault : enabled[0]!;
+    return normalizeServerSettings({
+      agent: createAgentSettings(resolvedDefault),
+      agents: enabled.map((entry) => createAgentSettings(entry)),
+    });
+  }
+
+  const resolvedInitialSettings = initialSettings ?? getDefaultServerSettings();
+  const [defaultAdapter, setDefaultAdapter] = useState<HarnessAdapter>(
+    () => resolvedInitialSettings.agent.adapter,
+  );
+  const [selectedAdapters, setSelectedAdapters] = useState<HarnessAdapter[]>(
+    () => getWorkspaceAgents(resolvedInitialSettings).map((entry) => entry.adapter),
+  );
   const [executionHost, setExecutionHost] = useState<ExecutionHostRef | null>(
     initialExecutionHost,
   );
@@ -99,7 +117,8 @@ export function ServerSettingsForm({
     initialExecutionHost && isPrivateMeshExecutionHostRef(initialExecutionHost),
   );
   const supportedAdapters = getSupportedAdapters(executionHost);
-  const isValid = isSelectionValid(adapter, executionHost);
+  const currentSettings = buildSettings(defaultAdapter, selectedAdapters);
+  const isValid = isSelectionValid(defaultAdapter, selectedAdapters, executionHost);
 
   function getTarget(host: ExecutionHostRef | null) {
     return targets.find((candidate) => host
@@ -121,34 +140,56 @@ export function ServerSettingsForm({
     return [];
   }
 
-  function isSelectionValid(nextAdapter: HarnessAdapter, host: ExecutionHostRef | null): boolean {
+  function isSelectionValid(
+    nextDefault: HarnessAdapter,
+    nextSelected: readonly HarnessAdapter[],
+    host: ExecutionHostRef | null,
+  ): boolean {
+    const supported = getSupportedAdapters(host);
     return !loading
-      && getSupportedAdapters(host).includes(nextAdapter)
-      && host !== null;
+      && host !== null
+      && nextSelected.length > 0
+      && nextSelected.includes(nextDefault)
+      && nextSelected.every((candidate) => supported.includes(candidate));
   }
 
   function updateSelection(change: {
-    adapter?: HarnessAdapter;
+    defaultAdapter?: HarnessAdapter;
+    selectedAdapters?: HarnessAdapter[];
     executionHost?: ExecutionHostRef | null;
   }): void {
-    const nextAdapter = change.adapter ?? adapter;
+    const nextSelected = change.selectedAdapters ?? selectedAdapters;
+    const nextDefault = change.defaultAdapter ?? defaultAdapter;
     const nextHost = change.executionHost === undefined ? executionHost : change.executionHost;
-    setAdapter(nextAdapter);
+    const nextSettings = buildSettings(nextDefault, nextSelected);
+    const nextAdapters = getWorkspaceAgents(nextSettings).map((entry) => entry.adapter);
+    setDefaultAdapter(nextSettings.agent.adapter);
+    setSelectedAdapters(nextAdapters);
     setExecutionHost(nextHost);
     onChangeRef.current(
-      { agent: createAgentSettings(nextAdapter) },
-      isSelectionValid(nextAdapter, nextHost),
+      nextSettings,
+      isSelectionValid(nextSettings.agent.adapter, nextAdapters, nextHost),
       nextHost,
     );
   }
 
   useEffect(() => {
-    onChangeRef.current({ agent: createAgentSettings(adapter) }, isValid, executionHost);
+    onChangeRef.current(currentSettings, isValid, executionHost);
   }, [isValid]);
 
   useEffect(() => {
-    const nextAdapter = initialSettings?.agent.adapter ?? getDefaultServerSettings().agent.adapter;
-    updateSelection({ adapter: nextAdapter, executionHost: initialExecutionHost });
+    const nextSettings = normalizeServerSettings(initialSettings ?? getDefaultServerSettings());
+    const hostUnchanged = initialExecutionHost && executionHost
+      ? executionHostRefsEqual(initialExecutionHost, executionHost)
+      : initialExecutionHost === executionHost;
+    if (areServerSettingsEqual(nextSettings, currentSettings) && hostUnchanged) {
+      return;
+    }
+    updateSelection({
+      defaultAdapter: nextSettings.agent.adapter,
+      selectedAdapters: getWorkspaceAgents(nextSettings).map((entry) => entry.adapter),
+      executionHost: initialExecutionHost,
+    });
   }, [initialExecutionHost, initialSettings]);
 
   useEffect(() => {
@@ -164,14 +205,15 @@ export function ServerSettingsForm({
     updateSelection({ executionHost: nextHost });
   }, [
     initialDedicatedWorker,
-    adapter,
+    defaultAdapter,
+    selectedAdapters,
     executionHost,
     loading,
     selectableTargets,
   ]);
 
-  function updateAdapter(nextAdapter: HarnessAdapter): void {
-    updateSelection({ adapter: nextAdapter });
+  function updateAdapters(next: { defaultAdapter: HarnessAdapter; selectedAdapters: HarnessAdapter[] }): void {
+    updateSelection(next);
   }
 
   function updateExecutionHost(serialized: string): void {
@@ -183,7 +225,8 @@ export function ServerSettingsForm({
     <div className="space-y-6">
       <RuntimeFields
         layout={layout}
-        adapter={adapter}
+        defaultAdapter={defaultAdapter}
+        selectedAdapters={selectedAdapters}
         supportedAdapters={supportedAdapters}
         adapterAvailabilityError={getTarget(executionHost)?.harnessAdapterError}
         executionHost={executionHost}
@@ -192,7 +235,7 @@ export function ServerSettingsForm({
         unavailableInitialTarget={unavailableInitialTarget}
         initialExecutionHost={initialExecutionHost}
         initialDedicatedWorker={initialDedicatedWorker}
-        updateAdapter={updateAdapter}
+        updateAdapters={updateAdapters}
         updateExecutionHost={updateExecutionHost}
       >
         {children}
@@ -200,9 +243,9 @@ export function ServerSettingsForm({
 
       {onTest && (
         <TestConnection
-          key={JSON.stringify([adapter, executionHost && serializeExecutionHostRef(executionHost), testDirectory])}
+          key={JSON.stringify([currentSettings, executionHost && serializeExecutionHostRef(executionHost), testDirectory])}
           layout={layout}
-          onTest={() => onTest({ agent: createAgentSettings(adapter) }, executionHost)}
+          onTest={() => onTest(currentSettings, executionHost)}
           testing={testing}
           disabled={!isValid}
         />

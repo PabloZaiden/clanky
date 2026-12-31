@@ -118,9 +118,11 @@ function requireChatString(row: Record<string, unknown>, columnName: string, row
 function rowToChatSource(row: Record<string, unknown>, rowId: unknown): ChatSource {
   const sourceKind = (row["source_kind"] as string | null) ?? "workspace";
   if (sourceKind === "workspace") {
+    const adapter = HARNESS_ADAPTER_IDS.find((candidate) => candidate === row["harness_adapter"]);
     return {
       kind: "workspace",
       workspaceId: requireChatString(row, "workspace_id", rowId),
+      ...(adapter ? { adapter } : {}),
     };
   }
   if (sourceKind === "execution_host") {
@@ -209,7 +211,7 @@ export async function chatToRow(chat: Chat, db: SqlExecutor): Promise<Record<str
     user_id: userId,
     name: config.name,
     source_kind: source.kind,
-    harness_adapter: source.kind === "execution_host" ? source.adapter : null,
+    harness_adapter: "adapter" in source ? (source.adapter ?? null) : null,
     workspace_id: source.kind === "workspace" ? source.workspaceId : null,
     scope: config.scope,
     parent_chat_id: config.parentChatId ?? null,

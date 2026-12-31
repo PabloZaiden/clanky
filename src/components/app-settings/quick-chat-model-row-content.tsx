@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { PublicWorkspace } from "@/shared";
+import { getWorkspaceAgents, type PublicWorkspace } from "@/shared";
 import type { QuickChatSettings } from "@/shared/preferences";
 import { createLogger } from "@pablozaiden/webapp/web";
 import { fetchQuickChatModels } from "../../hooks/quick-chat-api";
@@ -38,11 +38,21 @@ export function QuickChatModelRowContent({
   saving: boolean;
   onUpdate: (settings: QuickChatSettings) => Promise<QuickChatSettings | null>;
 }) {
+  const effectiveAdapter = useMemo(() => {
+    if (!workspace) return undefined;
+    const enabled = getWorkspaceAgents(workspace.serverSettings);
+    if (settings.adapter && enabled.some((agent) => agent.adapter === settings.adapter)) {
+      return settings.adapter;
+    }
+    return workspace.serverSettings.agent.adapter;
+  }, [settings.adapter, workspace]);
+
   const request = useMemo(() => workspace
-    ? (signal: AbortSignal) => fetchQuickChatModels(workspace, { signal })
-    : undefined, [workspace?.directory, workspace?.id, workspace?.workspaceType]);
+    ? (signal: AbortSignal) => fetchQuickChatModels(workspace, { signal, adapter: effectiveAdapter })
+    : undefined, [effectiveAdapter, workspace?.directory, workspace?.id, workspace?.workspaceType]);
   const { models, modelsLoading, modelsError } = useAvailableModels({
     workspaceId: workspace?.id,
+    adapter: effectiveAdapter,
     request,
     onError: warnModelLoadFailure,
   });
@@ -62,7 +72,7 @@ export function QuickChatModelRowContent({
 
   const modelOptions = useMemo(() => ({
     showDisconnected: true,
-    variantDiscovery: workspace ? { workspaceId: workspace.id } : undefined,
+    variantDiscovery: workspace ? { workspaceId: workspace.id, adapter: effectiveAdapter } : undefined,
     placeholder: "Select a quick chat model...",
     emptyText: workspace ? "No models available" : "Select a workspace to load models",
     additionalOptions: savedModelUnavailable
@@ -72,12 +82,13 @@ export function QuickChatModelRowContent({
           disabled: true,
         }]
       : [],
-  }), [savedModelUnavailable, selectedModelKey, workspace]);
+  }), [effectiveAdapter, savedModelUnavailable, selectedModelKey, workspace]);
 
   async function handleModelChange(modelKey: string): Promise<void> {
     const parsedModel = parseModelKey(modelKey);
     await onUpdate({
       workspaceId: workspace?.id ?? "",
+      adapter: workspace ? (effectiveAdapter ?? null) : null,
       model: workspace ? parsedModel : null,
       useWorktree: workspace?.workspaceType === "git" && workspace.allowWorktrees !== false
         ? settings.useWorktree

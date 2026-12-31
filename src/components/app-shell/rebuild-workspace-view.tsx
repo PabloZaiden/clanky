@@ -5,6 +5,8 @@ import { isWorkspaceMeshExecutionHostRef } from "@/shared/execution-host";
 import type { ProvisioningJobMode } from "@/shared/provisioning";
 import { useState } from "react";
 import type { WorkerUpdateMode } from "@/shared/worker-update";
+import { getWorkspaceAgents } from "@/shared/settings";
+import { getHarnessAdapterLabel } from "../harness-runtime-selector";
 import { WorkerChannelSelect } from "../worker-channel-select";
 
 interface RebuildWorkspaceViewProps {
@@ -42,6 +44,7 @@ export function RebuildWorkspaceView({
       environmentTemplate: null,
       provider: workspace.serverSettings.agent.provider,
       adapter: workspace.serverSettings.agent.adapter,
+      ...(workspace.serverSettings.agents ? { agents: workspace.serverSettings.agents } : {}),
       mode,
       targetDirectory: workspace.sourceDirectory ?? null,
       workspaceId: workspace.id,
@@ -106,15 +109,15 @@ export function RebuildWorkspaceView({
 
             <TextField
               id={`${mode}-adapter`}
-              label="Adapter"
-              value={workspace.serverSettings.agent.adapter}
+              label="Providers"
+              value={getWorkspaceAgents(workspace.serverSettings).map((entry) => getHarnessAdapterLabel(entry.adapter)).join(", ")}
               disabled
             />
 
             <TextField
               id={`${mode}-provider`}
-              label="Harness"
-              value={workspace.serverSettings.agent.provider}
+              label="Default provider"
+              value={getHarnessAdapterLabel(workspace.serverSettings.agent.adapter)}
               disabled
             />
 

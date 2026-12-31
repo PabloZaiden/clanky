@@ -75,6 +75,7 @@ export interface CreateChatOptions {
   chatId?: string;
   name?: string;
   workspaceId: string;
+  adapter?: HarnessAdapter;
   scope?: ChatConfig["scope"];
   parentChatId?: string;
   modelProviderID?: string;
@@ -205,7 +206,10 @@ export interface ChatStatePort {
     standaloneChatCount: number;
     maxGeneratedSuffix: number;
   }>;
-  getMostRecentWorkspaceChatModel(workspaceId: string): Promise<RecentWorkspaceChatModel | null>;
+  getMostRecentWorkspaceChatModel(
+    workspaceId: string,
+    options?: { adapter?: HarnessAdapter; includeLegacyDefault?: boolean },
+  ): Promise<RecentWorkspaceChatModel | null>;
   getMostRecentExecutionHostChatModel(targetKey: string): Promise<RecentExecutionHostChatModel | null>;
   saveNewChat(chat: Chat, agentBundle?: ChatAgentBundle): Promise<void>;
   updateConfig(chatId: string, config: ChatConfig, options?: { expectedName?: string }): Promise<Chat | null>;
@@ -284,7 +288,7 @@ export interface ChatSessionPort {
   getActivity(chatId: string): Promise<HarnessActivitySnapshot>;
   refreshUsage(chatId: string, options?: HarnessUsageReadOptions): Promise<SubscriptionLimitsSnapshot | undefined>;
   stopActivity(chatId: string, activityId: string): Promise<HarnessActivityStopResult>;
-  getChatBackend(chatId: string, workspaceId?: string): Backend;
+  getChatBackend(chatId: string, workspaceId?: string, adapter?: HarnessAdapter): Backend;
   getInitializedChatBackend(chatId: string): Backend | undefined;
   prewarmChatBackend(chat: Chat, workingDirectory?: ChatDirectoryResolution): void;
   cancelPrewarm(chatId: string, options?: { disconnectIfUnused?: boolean }): Promise<void>;

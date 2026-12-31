@@ -236,9 +236,9 @@ export function WorkspaceSettingsForm({
     {
       id: "ws-adapter",
       categoryId: "execution",
-      title: "Adapter",
+      title: "Providers",
       subtitle: "Execution",
-      keywords: ["runtime", "agent", "harness", "copilot", "claude", "codex", "opencode"],
+      keywords: ["runtime", "agent", "harness", "adapter", "provider", "providers", "default", "copilot", "claude", "codex", "opencode"],
       targetId: "ws-adapter",
     },
     {

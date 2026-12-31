@@ -1,13 +1,17 @@
 import { apiRequest } from "../lib/api-client";
-import type { PublicWorkspace } from "@/shared";
+import type { HarnessAdapter, PublicWorkspace } from "@/shared";
 import type { ModelInfo } from "@/contracts";
 
 export async function fetchQuickChatModels(
   workspace: PublicWorkspace,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; adapter?: HarnessAdapter },
 ): Promise<ModelInfo[]> {
+  const params = new URLSearchParams({ workspaceId: workspace.id });
+  if (options?.adapter) {
+    params.set("adapter", options.adapter);
+  }
   return await apiRequest<ModelInfo[]>(
-    `/api/models?workspaceId=${encodeURIComponent(workspace.id)}`,
+    `/api/models?${params.toString()}`,
     {
       signal: options?.signal,
       action: "Load quick chat models",

@@ -3,13 +3,67 @@
  */
 
 import { posix as pathPosix } from "node:path";
-import type { AgentSettings } from "@/shared";
+import {
+  getWorkspaceAgents,
+  isAgentSettings,
+  normalizeServerSettings,
+  type AgentSettings,
+  type ServerSettings,
+} from "@/shared/settings";
 import type { WorkerReleaseChannel } from "@/shared/worker-update";
 import { DomainError } from "../../domain/domain-error";
 import type { CommandExecutor } from "../command-executor";
 import { parseWorkerChannel } from "../worker-channel";
 import { buildRuntimeInstaller, buildWorkerLauncher, shellQuote, type AutomaticWorkerChannel, type WorkerPaths } from "./worker-assets";
 import { buildWorkerSupervisor } from "./worker-supervisor";
+
+export interface WorkerRuntimeManifest extends AgentSettings {
+  agents?: AgentSettings[];
+}
+
+export function buildWorkerRuntimeManifest(
+  runtime: AgentSettings | ServerSettings,
+): WorkerRuntimeManifest {
+  const settings = "agent" in runtime
+    ? normalizeServerSettings(runtime)
+    : { agent: runtime };
+  const agents = getWorkspaceAgents(settings);
+  if (agents.length <= 1) {
+    return {
+      adapter: settings.agent.adapter,
+      provider: settings.agent.provider,
+    };
+  }
+  return {
+    adapter: settings.agent.adapter,
+    provider: settings.agent.provider,
+    agents,
+  };
+}
+
+export function parseWorkerRuntimeManifest(value: unknown): WorkerRuntimeManifest | null {
+  if (!isAgentSettings(value)) return null;
+  const record = value as unknown as Record<string, unknown>;
+  const defaultAgent: AgentSettings = {
+    adapter: value.adapter,
+    provider: value.provider,
+  };
+  if (record["agents"] === undefined) {
+    return defaultAgent;
+  }
+  if (!Array.isArray(record["agents"]) || record["agents"].length === 0) {
+    return null;
+  }
+  const agents: AgentSettings[] = [];
+  const seen = new Set<string>();
+  for (const entry of record["agents"]) {
+    if (!isAgentSettings(entry)) return null;
+    if (seen.has(entry.adapter)) continue;
+    seen.add(entry.adapter);
+    agents.push({ adapter: entry.adapter, provider: entry.provider });
+  }
+  return buildWorkerRuntimeManifest({ agent: defaultAgent, agents });
+}
 
 const launcherChannelAssignment = /^\s*(?:export\s+)?CLANKY_RELEASE_CHANNEL\s*=\s*(?:(['"])(stable|latest|prerelease)\1|(stable|latest|prerelease))\s*(?:#.*)?$/m;
 
@@ -39,12 +93,13 @@ export async function prepareWorkerRuntimeAssets(
     installedChannel,
   }: {
     paths: WorkerPaths;
-    runtime: AgentSettings;
+    runtime: AgentSettings | ServerSettings;
     install?: boolean;
     releaseChannel?: AutomaticWorkerChannel;
     installedChannel?: WorkerReleaseChannel;
   },
 ): Promise<{ rollback: () => Promise<void> }> {
+  const manifest = buildWorkerRuntimeManifest(runtime);
   const assetPaths = [
     pathPosix.join(paths.hostRoot, "install-runtime.sh"),
     pathPosix.join(paths.hostRoot, "runtime.json"),
@@ -66,7 +121,7 @@ export async function prepareWorkerRuntimeAssets(
     ?? "stable";
   const assets = [
     { path: assetPaths[0], content: buildRuntimeInstaller() },
-    { path: assetPaths[1], content: JSON.stringify(runtime) },
+    { path: assetPaths[1], content: JSON.stringify(manifest) },
     {
       path: assetPaths[2],
       content: buildWorkerLauncher(paths, effectiveChannel),
@@ -114,7 +169,7 @@ export async function prepareWorkerRuntimeAssets(
       });
       if (!result.success) {
         throw new DomainError("workspace_runtime_install_failed", "The selected workspace runtime could not be installed.", {
-          details: { adapter: runtime.adapter, diagnostic: result.stderr.trim().slice(-4000) },
+          details: { adapter: manifest.adapter, diagnostic: result.stderr.trim().slice(-4000) },
         });
       }
     }

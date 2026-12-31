@@ -84,7 +84,13 @@ export class ProvisioningWorkerLifecycle {
     });
     await prepareWorkerRuntimeAssets(executor, {
       paths,
-      runtime: { adapter: record.job.config.adapter ?? getHarnessAdapterForProvider(record.job.config.provider), provider: record.job.config.provider },
+      runtime: {
+        agent: {
+          adapter: record.job.config.adapter ?? getHarnessAdapterForProvider(record.job.config.provider),
+          provider: record.job.config.provider,
+        },
+        ...(record.job.config.agents ? { agents: record.job.config.agents } : {}),
+      },
       releaseChannel: record.job.config.releaseChannel,
     });
     await this.remoteExecutor.run(record, executor, {

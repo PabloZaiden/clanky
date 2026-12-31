@@ -105,6 +105,8 @@ export function ComposeWorkspaceView(props: ComposeWorkspaceViewProps) {
     setAutomaticAdvancedOpen,
     automaticAdapter,
     setAutomaticAdapter,
+    automaticAdapters,
+    setAutomaticAdapters,
     automaticChannel,
     setAutomaticChannel,
     handleCreateWorkspace,
@@ -448,11 +450,16 @@ export function ComposeWorkspaceView(props: ComposeWorkspaceViewProps) {
                 required
               />
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <HarnessRuntimeSelector idPrefix="automatic-" adapter={automaticAdapter}
-                  supportedAdapters={!workspaceWorkerEnrollmentSelected ? HARNESS_ADAPTER_IDS : []}
-                  onAdapterChange={setAutomaticAdapter} />
-              </div>
+              <HarnessRuntimeSelector
+                idPrefix="automatic-"
+                defaultAdapter={automaticAdapter}
+                selectedAdapters={automaticAdapters}
+                supportedAdapters={!workspaceWorkerEnrollmentSelected ? HARNESS_ADAPTER_IDS : []}
+                onChange={({ defaultAdapter, selectedAdapters }) => {
+                  setAutomaticAdapter(defaultAdapter);
+                  setAutomaticAdapters(selectedAdapters);
+                }}
+              />
               {automaticWorker ? (
                 <>
                   <WorkerChannelSelect

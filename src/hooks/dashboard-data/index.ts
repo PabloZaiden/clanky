@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 import { createLogger, type ToastService } from "@pablozaiden/webapp/web";
 import { type WebAppConfigState } from "@/platform/web/webapp-config";
-import type { WorkspaceType } from "@/shared";
+import type { HarnessAdapter, WorkspaceType } from "@/shared";
 import { useAppConfig } from "./use-app-config";
 import { useWorkspaceModels } from "./use-workspace-models";
 import { useWorkspaceBranches } from "./use-workspace-branches";
@@ -20,6 +20,12 @@ export interface UseDashboardDataResult {
   lastModel: import("@/shared").ModelConfig | null;
   setLastModel: (model: import("@/shared").ModelConfig | null) => void;
   modelsWorkspaceId: string | null;
+  modelsAdapter: HarnessAdapter | null;
+  fetchModels: (
+    workspaceId: string | null,
+    onError?: ToastService["error"],
+    adapter?: HarnessAdapter,
+  ) => Promise<void>;
 
   // Branches
   branches: import("@/contracts").BranchInfo[];
@@ -34,6 +40,7 @@ export interface UseDashboardDataResult {
     workspaceId: string | null,
     workspaceType?: WorkspaceType,
     onError?: ToastService["error"],
+    adapter?: HarnessAdapter,
   ) => void;
 
   // Reset state when modal closes
@@ -68,9 +75,10 @@ export function useDashboardData(config: WebAppConfigState["config"]): UseDashbo
     workspaceId: string | null,
     workspaceType: WorkspaceType = "git",
     onError?: ToastService["error"],
+    adapter?: HarnessAdapter,
   ) => {
-    log.debug("Fetching workspace data", { workspaceId });
-    workspaceModels.fetchModels(workspaceId, onError);
+    log.debug("Fetching workspace data", { workspaceId, adapter });
+    workspaceModels.fetchModels(workspaceId, onError, adapter);
     if (workspaceType === "git") {
       void refreshBranchData(workspaceId, onError);
     } else {
@@ -96,6 +104,8 @@ export function useDashboardData(config: WebAppConfigState["config"]): UseDashbo
     lastModel: workspaceModels.lastModel,
     setLastModel: workspaceModels.setLastModel,
     modelsWorkspaceId: workspaceModels.modelsWorkspaceId,
+    modelsAdapter: workspaceModels.modelsAdapter,
+    fetchModels: workspaceModels.fetchModels,
     branches: workspaceBranches.branches,
     branchesLoading: workspaceBranches.branchesLoading,
     branchesWorkspaceId: workspaceBranches.branchesWorkspaceId,

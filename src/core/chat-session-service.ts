@@ -13,10 +13,11 @@ import {
   hasPersistedRemoteExecution,
   isExecutionHostChat,
   hasRemoteChatContinuity,
+  resolveChatAdapter,
 } from "@/shared/chat";
 import { createTimestamp } from "@/shared/events";
 import { executionHostBindingsEqual } from "@/shared/execution-host";
-import { createAgentSettings } from "@/shared/settings";
+import { createAgentSettings, type HarnessAdapter } from "@/shared/settings";
 import { backendManager, buildConnectionConfig } from "./backend";
 import { raceWithAbort, throwIfAborted } from "./chat-startup-abort";
 import { withTimeout } from "../utils/async-operation";
@@ -170,11 +171,17 @@ export class ChatSessionService implements ChatSessionPort {
       }
       return source.adapter;
     }
-    const backend = await this.backendManager.getBackendAsync(getChatWorkspaceId(chat));
+    const workspaceId = getChatWorkspaceId(chat);
+    const workspace = await this.state.getWorkspace(workspaceId);
+    const resolved = resolveChatAdapter(chat, workspace ?? undefined);
+    if (resolved) {
+      return resolved;
+    }
+    const backend = await this.backendManager.getBackendAsync(workspaceId);
     return backend.harness.capabilities.adapter;
   }
 
-  getChatBackend(chatId: string, workspaceId?: string): Backend {
+  getChatBackend(chatId: string, workspaceId?: string, adapter?: HarnessAdapter): Backend {
     const directBackend = this.directChatBackends.get(chatId);
     if (directBackend) {
       return directBackend;
@@ -182,7 +189,7 @@ export class ChatSessionService implements ChatSessionPort {
     if (!workspaceId) {
       throw new Error(`Workspace-backed chat is missing workspaceId: ${chatId}`);
     }
-    return this.backendManager.getChatBackend(chatId, workspaceId);
+    return this.backendManager.getChatBackend(chatId, workspaceId, adapter);
   }
 
   getInitializedChatBackend(chatId: string): Backend | undefined {
@@ -634,8 +641,10 @@ export class ChatSessionService implements ChatSessionPort {
             expectedStatus: working.chat.state.status,
           }),
         };
-    await this.backendManager.getBackendAsync(workspaceId);
-    const backend = this.getChatBackend(stagedWorking.chat.config.id, workspaceId);
+    const chatAdapter = resolveChatAdapter(stagedWorking.chat, workspace)
+      ?? workspace.serverSettings.agent.adapter;
+    await this.backendManager.getBackendAsync(workspaceId, chatAdapter);
+    const backend = this.getChatBackend(stagedWorking.chat.config.id, workspaceId, chatAdapter);
     const controlTools = !options.releaseOnly && isClankyControlChat(stagedWorking.chat, backend.harness.capabilities.adapter);
     const ownerUserId = requireExecutionOwnerUserId();
     const runtimeMcp = options.releaseOnly
@@ -703,7 +712,7 @@ export class ChatSessionService implements ChatSessionPort {
             await managedContextIdentityResolver.forChat(stagedWorking.chat.config.id, workspaceId),
             stagedWorking.chat.config.id,
           ) : undefined;
-          const workspaceSettings = await this.backendManager.getWorkspaceSettings(workspaceId);
+          const workspaceSettings = await this.backendManager.getWorkspaceSettings(workspaceId, chatAdapter);
           let localProxy: WorkerMcpProxy | undefined;
           let mcpServers: HarnessMcpProxyEndpoint[] | undefined;
           let workspaceMcp: { workspaceId: string; ownerUserId: string } | undefined;

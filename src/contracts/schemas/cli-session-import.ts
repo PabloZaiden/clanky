@@ -150,13 +150,6 @@ export const ImportCliSessionRequestSchema = z.object({
     return;
   }
 
-  if (value.adapter !== undefined) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "adapter is only supported when importing into an execution host",
-      path: ["adapter"],
-    });
-  }
   if (value.useWorktree === undefined) {
     context.addIssue({
       code: z.ZodIssueCode.custom,

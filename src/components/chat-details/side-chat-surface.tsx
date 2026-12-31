@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { ModelInfo } from "@/contracts";
-import type { Chat, ModelConfig } from "@/shared";
+import type { Chat, HarnessAdapter, ModelConfig } from "@/shared";
 import {
   ConversationComposer,
   useConversationVoice,
@@ -23,6 +23,7 @@ function SideChatDraftComposer({
   parentChatId,
   currentModel,
   modelWorkspaceId,
+  modelAdapter,
   modelCatalogKey,
   loadModels,
   disabled,
@@ -31,6 +32,7 @@ function SideChatDraftComposer({
   parentChatId: string;
   currentModel: ModelConfig;
   modelWorkspaceId?: string;
+  modelAdapter?: HarnessAdapter;
   modelCatalogKey?: string;
   loadModels?: (signal: AbortSignal) => Promise<ModelInfo[]>;
   disabled: boolean;
@@ -42,6 +44,7 @@ function SideChatDraftComposer({
       draftId={`side-chat-draft:${parentChatId}`}
       currentModel={currentModel}
       modelWorkspaceId={modelWorkspaceId}
+      modelAdapter={modelAdapter}
       modelCatalogKey={modelCatalogKey}
       loadModels={loadModels}
       modelEnabled={Boolean(modelWorkspaceId || loadModels)}
@@ -63,6 +66,7 @@ export function SideChatSurface({
   creatingSideChat = false,
   deletingSideChatId = null,
   modelWorkspaceId,
+  modelAdapter,
   modelCatalogKey,
   loadModels,
   onBackToList,
@@ -79,6 +83,7 @@ export function SideChatSurface({
   creatingSideChat?: boolean;
   deletingSideChatId?: string | null;
   modelWorkspaceId?: string;
+  modelAdapter?: HarnessAdapter;
   modelCatalogKey?: string;
   loadModels?: (signal: AbortSignal) => Promise<ModelInfo[]>;
   onBackToList: () => void;
@@ -164,6 +169,7 @@ export function SideChatSurface({
               parentChatId={parentChat.config.id}
               currentModel={parentChat.config.model}
               modelWorkspaceId={modelWorkspaceId}
+              modelAdapter={modelAdapter}
               modelCatalogKey={modelCatalogKey}
               loadModels={loadModels}
               disabled={readOnly || creatingSideChat || !canCreate}

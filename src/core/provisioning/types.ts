@@ -1,5 +1,6 @@
 import type {
   AgentProvider,
+  AgentSettings,
   HarnessAdapter,
   ExecutionHostRef,
   ProvisioningJob,
@@ -27,6 +28,7 @@ export interface StartProvisioningJobOptions {
   sshKeyIds?: string[];
   provider: AgentProvider;
   adapter?: HarnessAdapter;
+  agents?: AgentSettings[];
   mode?: ProvisioningJobMode;
   createNewRepository?: boolean;
   /** For rebuild/restart mode: directory on the host where the repo lives */
