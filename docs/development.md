@@ -189,8 +189,9 @@ or unpushed changes. Do not publish merely to validate the script.
 
 After confirmation, the script first requires a successful complete main
 publication for the previewed commit. It reuses a successful manual
-full `binary-release.yml` run (ignoring `scope=core` runs) unless a later
-full attempt failed or another full run is active.
+full `binary-release.yml` run (including `scope=auto` runs that resolved to
+`full`, while ignoring `core` runs) unless a later full attempt failed or
+another full run is active.
 It waits for an active run rather than starting a duplicate, or dispatches the
 complete main workflow once if needed. This includes binaries, Docker images,
 Apple apps, Linux desktop apps, and Pages publication, not just PR checks or
@@ -211,14 +212,19 @@ stable assets, which need the new version and native Release configuration.
 It does not run public iOS submission.
 
 Main merges do not publish distributions. Rolling `latest` builds are triggered
-manually via `bun run build:github <core|full>` or **Run workflow** on `main`,
-supporting `scope=full` (default: server Docker images, Linux/macOS CLIs,
-macOS/Linux native desktop apps, and Pages) or `scope=core` (server Docker
-images, Linux/macOS CLIs, and Pages only, preserving previously published
-native desktop apps). The rolling version uses `YY.M.N-DD-HH-MM-<short-sha>`
-(UTC), where `YY.M.N` matches the next stable release for the current UTC month
-(`0` before the first release of that month, and one higher than the highest
-`vYY.M.*` GitHub tag afterward). See
+manually via `bun run build:github [auto|core|full]` or **Run workflow** on
+`main`. The default `scope=auto` detects `core` vs `full` by comparing `main`
+against the latest published aligned desktop build, selecting `full` only when
+changes affect desktop native shells, desktop packaging/signing/updater tooling,
+or the pre-connection desktop chooser/frontend package (excluding iOS-only
+files) and falling back to `full` if desktop metadata is missing, out of sync,
+or truncated. Pass `core` (server Docker images, Linux/macOS CLIs, and Pages
+only, preserving previously published native desktop apps) or `full` (adding
+macOS/Linux native desktop apps, for example to refresh the bundled local
+controller) to override auto-detection. The rolling version uses
+`YY.M.N-DD-HH-MM-<short-sha>` (UTC), where `YY.M.N` matches the next stable
+release for the current UTC month (`0` before the first release of that month,
+and one higher than the highest `vYY.M.*` GitHub tag afterward). See
 [Binary installation and update channels](binary-updates.md).
 
 ## Release metadata

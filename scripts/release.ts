@@ -17,6 +17,65 @@ const publicationRunSchema = z.object({
   conclusion: z.string().nullable(),
   updated_at: z.iso.datetime(),
 });
+type PublicationRun = z.infer<typeof publicationRunSchema>;
+
+const publicationJobSchema = z.object({
+  name: z.string(),
+  status: z.string(),
+  conclusion: z.string().nullable(),
+});
+export type PublicationJob = z.infer<typeof publicationJobSchema>;
+
+export type MainPublicationRunKind = "full" | "core" | "pending-auto";
+
+const METADATA_JOB_NAME = "metadata";
+const MACOS_BUILD_JOB_NAME = "Build macOS app";
+const MACOS_PUBLISH_JOB_NAME = "Publish macOS app assets";
+const LINUX_PUBLISH_JOB_NAME = "Publish Linux desktop assets";
+
+export function classifyMainPublicationRun(
+  run: Pick<PublicationRun, "display_title" | "status" | "conclusion">,
+  jobs: readonly PublicationJob[] = [],
+): MainPublicationRunKind {
+  const title = run.display_title ?? "";
+  if (title.endsWith("(full)")) return "full";
+  if (title.endsWith("(core)")) return "core";
+  if (!title.endsWith("(auto)")) return "core";
+
+  const metadata = jobs.find(job => job.name === METADATA_JOB_NAME);
+  const macBuild = jobs.find(job => job.name === MACOS_BUILD_JOB_NAME);
+  const macPublish = jobs.find(job => job.name === MACOS_PUBLISH_JOB_NAME);
+  const linuxPublish = jobs.find(job => job.name === LINUX_PUBLISH_JOB_NAME);
+
+  if (run.status === "completed") {
+    if (run.conclusion === "success") {
+      return macPublish?.conclusion === "success" && linuxPublish?.conclusion === "success"
+        ? "full"
+        : "core";
+    }
+    return metadata?.conclusion === "success"
+      && macBuild?.conclusion === "skipped"
+      && macPublish?.conclusion === "skipped"
+      && linuxPublish?.conclusion === "skipped"
+      ? "core"
+      : "full";
+  }
+
+  return metadata?.conclusion === "success" && macBuild?.conclusion === "skipped"
+    ? "core"
+    : "pending-auto";
+}
+
+async function readRunJobs(repository: string, runId: number): Promise<PublicationJob[]> {
+  const raw = await github([
+    "api",
+    `repos/${repository}/actions/runs/${runId}/jobs?per_page=100`,
+    "--paginate",
+    "--jq",
+    ".jobs[] | {name, status, conclusion} | @json",
+  ]);
+  return raw.split("\n").filter(Boolean).map(line => publicationJobSchema.parse(JSON.parse(line)));
+}
 
 async function assertCurrentMain(repository: string, branch: string, commit: string): Promise<void> {
   const head = await github([
@@ -41,48 +100,78 @@ async function ensureMainPublication(repository: string, branch: string, commit:
     `repos/${repository}/actions/workflows/${mainPublicationWorkflow}/runs?branch=${encodeURIComponent(branch)}&head_sha=${commit}&per_page=100`,
     "--paginate",
     "--jq",
-    '.workflow_runs[] | select(.event == "workflow_dispatch" and ((.display_title // "") | endswith("(full)"))) | @json',
+    '.workflow_runs[] | select(.event == "workflow_dispatch" and (((.display_title // "") | endswith("(full)")) or ((.display_title // "") | endswith("(auto)")))) | @json',
   ]);
-  const runs = history.split("\n").filter(Boolean)
+  const candidates = history.split("\n").filter(Boolean)
     .map(line => publicationRunSchema.parse(JSON.parse(line)))
-    .filter(run => run.head_sha === commit && run.head_branch === branch && (run.display_title ?? "").endsWith("(full)"))
+    .filter(run => run.head_sha === commit && run.head_branch === branch)
     .sort((left, right) => Date.parse(right.updated_at) - Date.parse(left.updated_at) || right.id - left.id);
-  const previous = runs.find(run => run.status !== "completed") ?? runs[0];
-  if (previous?.status === "completed" && previous.conclusion === "success") {
-    console.log(`Complete main publication already succeeded: https://github.com/${repository}/actions/runs/${previous.id}`);
+
+  const classified: Array<{ run: PublicationRun; kind: MainPublicationRunKind }> = [];
+  for (const run of candidates) {
+    const jobs = (run.display_title ?? "").endsWith("(auto)")
+      ? await readRunJobs(repository, run.id)
+      : [];
+    const kind = classifyMainPublicationRun(run, jobs);
+    if (kind !== "core") {
+      classified.push({ run, kind });
+    }
+  }
+
+  const previous = classified.find(entry => entry.run.status !== "completed") ?? classified[0];
+  if (previous?.kind === "full" && previous.run.status === "completed" && previous.run.conclusion === "success") {
+    console.log(`Complete main publication already succeeded: https://github.com/${repository}/actions/runs/${previous.run.id}`);
     return;
   }
 
-  let runId: number;
-  if (previous && previous.status !== "completed") {
-    runId = previous.id;
-  } else {
-    await assertCurrentMain(repository, branch, commit);
-    console.log("Starting complete main publication (binaries, Docker, native desktop apps, and Pages)...");
-    const dispatch = z.object({ workflow_run_id: z.number().int().positive() }).parse(JSON.parse(await github([
-      "api", `repos/${repository}/actions/workflows/${mainPublicationWorkflow}/dispatches`,
-      "--method", "POST",
-      "--header", "X-GitHub-Api-Version: 2026-03-10",
-      "--raw-field", `ref=${branch}`,
-      "--raw-field", "inputs[scope]=full",
-    ])));
-    runId = dispatch.workflow_run_id;
-  }
-
-  const readRun = async () => publicationRunSchema.parse(JSON.parse(await github([
+  const readRun = async (runId: number) => publicationRunSchema.parse(JSON.parse(await github([
     "api", `repos/${repository}/actions/runs/${runId}`,
   ])));
-  const selected = await readRun();
-  if (selected.id !== runId || selected.head_sha !== commit || selected.head_branch !== branch) {
-    throw new Error(`Main publication run ${runId} does not match the confirmed commit; no release was created.`);
+
+  const watchAndVerify = async (runId: number, allowAutoCoreFallback: boolean): Promise<boolean> => {
+    const selected = await readRun(runId);
+    if (selected.id !== runId || selected.head_sha !== commit || selected.head_branch !== branch) {
+      throw new Error(`Main publication run ${runId} does not match the confirmed commit; no release was created.`);
+    }
+    console.log(`Waiting for complete main publication: https://github.com/${repository}/actions/runs/${runId}`);
+    await github(["run", "watch", String(runId), "--repo", repository, "--exit-status", "--interval", "10"]);
+    const completed = await readRun(runId);
+    if (completed.id !== runId || completed.head_sha !== commit || completed.head_branch !== branch
+      || completed.status !== "completed" || completed.conclusion !== "success") {
+      throw new Error(`Main publication run ${runId} did not complete successfully (${completed.status}/${completed.conclusion}); no release was created.`);
+    }
+    if ((completed.display_title ?? "").endsWith("(auto)")) {
+      const finalKind = classifyMainPublicationRun(completed, await readRunJobs(repository, runId));
+      if (finalKind !== "full") {
+        if (allowAutoCoreFallback) {
+          console.log(`Active auto run ${runId} resolved to core; starting a full main publication...`);
+          return false;
+        }
+        throw new Error(`Main publication run ${runId} did not publish native desktop apps; no release was created.`);
+      }
+    }
+    return true;
+  };
+
+  if (previous && previous.run.status !== "completed") {
+    const completedFull = await watchAndVerify(previous.run.id, previous.kind === "pending-auto");
+    if (completedFull) {
+      console.log("Complete main publication succeeded.");
+      return;
+    }
   }
-  console.log(`Waiting for complete main publication: https://github.com/${repository}/actions/runs/${runId}`);
-  await github(["run", "watch", String(runId), "--repo", repository, "--exit-status", "--interval", "10"]);
-  const completed = await readRun();
-  if (completed.id !== runId || completed.head_sha !== commit || completed.head_branch !== branch
-    || completed.status !== "completed" || completed.conclusion !== "success") {
-    throw new Error(`Main publication run ${runId} did not complete successfully (${completed.status}/${completed.conclusion}); no release was created.`);
-  }
+
+  await assertCurrentMain(repository, branch, commit);
+  console.log("Starting complete main publication (binaries, Docker, native desktop apps, and Pages)...");
+  const dispatch = z.object({ workflow_run_id: z.number().int().positive() }).parse(JSON.parse(await github([
+    "api", `repos/${repository}/actions/workflows/${mainPublicationWorkflow}/dispatches`,
+    "--method", "POST",
+    "--header", "X-GitHub-Api-Version: 2026-03-10",
+    "--raw-field", `ref=${branch}`,
+    "-F", "return_run_details=true",
+    "--raw-field", "inputs[scope]=full",
+  ])));
+  await watchAndVerify(dispatch.workflow_run_id, false);
   console.log("Complete main publication succeeded.");
 }
 
@@ -187,9 +276,11 @@ async function release(): Promise<void> {
   console.log(url);
 }
 
-try {
-  await release();
-} catch (error) {
-  console.error(`Release failed: ${String(error)}`);
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    await release();
+  } catch (error) {
+    console.error(`Release failed: ${String(error)}`);
+    process.exitCode = 1;
+  }
 }

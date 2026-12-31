@@ -16,8 +16,16 @@ import {
   buildIosDistributionEntitlements,
   uploadIosIpaToAppStoreConnect,
 } from "../../scripts/ios-build-upload";
+import { parseBuildGithubScopeArg } from "../../scripts/build-github";
+import {
+  decideBuildScopeFromCompare,
+  GITHUB_COMPARE_FILE_LIMIT,
+  isDesktopImpactingPath,
+  resolveDesktopBaseRevision,
+} from "../../scripts/github-build-scope";
 import { buildAppcastXml, signSparkleArchive } from "../../scripts/macos-appcast";
 import { readAppcast } from "../../scripts/macos-update-metadata";
+import { classifyMainPublicationRun } from "../../scripts/release";
 
 function makeMachOHeader(magic: number, cpuType: number): Uint8Array {
   const buf = new Uint8Array(32);
@@ -616,5 +624,220 @@ describe("Linux Apple distribution helpers", () => {
       expect(needsAttention.reason).toContain("iPhone and iPad");
     }
     expect(missingMediaStore.versions.find((v) => v.id === "ver-101")?.linkedBuildId).toBe("build-1");
+  });
+
+  test("auto-detects GitHub build scope from desktop-impacting paths, aligned metadata, and safe fallbacks", () => {
+    // Desktop-impacting paths trigger full.
+    for (const path of [
+      "native/macOS/AppUpdater.swift",
+      "native/Shared/FrontendAligner.swift",
+      "native/linux/src/main.rs",
+      "native/Configuration/macOS.plist",
+      "native/Configuration/sparkle.json",
+      "native/Configuration/apple-linux-toolchain.json",
+      "native/Clanky.xcodeproj/project.pbxproj",
+      ".devcontainer/install-apple-toolchain.sh",
+      ".github/workflows/binary-release.yml",
+      "scripts/build-apple.ts",
+      "scripts/build-linux-desktop.ts",
+      "scripts/macos-build-uuid.py",
+      "scripts/publish-linux-desktop.ts",
+      "src/pages-site.ts",
+      "src/favicon.svg",
+      "src/frontend-package.ts",
+      "src/build-pages.ts",
+      "assets/privacy/index.html",
+    ]) {
+      expect(isDesktopImpactingPath(path)).toBe(true);
+    }
+
+    // Server, CLI, web UI, docs, and strictly iOS-only paths stay core.
+    for (const path of [
+      "src/api/chats/crud.ts",
+      "src/core/chat-manager.ts",
+      "src/components/ChatDetails.tsx",
+      "src/platform/web/frontend-alignment.ts",
+      "docs/binary-updates.md",
+      "Dockerfile",
+      "native/Configuration/iOS.plist",
+      "native/Configuration/ios-assets/Assets.car",
+      "native/Clanky.xcodeproj/xcshareddata/xcschemes/Clanky-iOS.xcscheme",
+      "native/Shared/Assets.xcassets/AppIcon.appiconset/ios-1024.png",
+      "scripts/ios-testflight.ts",
+      ".github/workflows/ios-distribution.yml",
+    ]) {
+      expect(isDesktopImpactingPath(path)).toBe(false);
+    }
+
+    // Base revision resolution requires aligned macOS and Linux desktop assets.
+    const baseRev = "0".repeat(40);
+    const targetRev = "1".repeat(40);
+    const macMeta = {
+      schemaVersion: 1,
+      channel: "latest",
+      version: "26.12.24-31-16-39-0000000",
+      revision: baseRev,
+      archive: "Clanky-v26.12.24-31-16-39-0000000-macos-arm64-notarized.zip",
+    };
+    const linuxFeed = {
+      version: "26.12.24-main-31-16-39-0000000+build.647",
+      platforms: {
+        "linux-x86_64": {
+          url: "https://github.com/pablozaiden/clanky/releases/download/latest/Clanky-v26.12.24-31-16-39-0000000-linux-x64.AppImage",
+        },
+        "linux-aarch64": {
+          url: "https://github.com/pablozaiden/clanky/releases/download/latest/Clanky-v26.12.24-31-16-39-0000000-linux-arm64.AppImage",
+        },
+      },
+    };
+    const fullAssets = [
+      macMeta.archive,
+      "Clanky-v26.12.24-31-16-39-0000000-linux-x64.AppImage",
+      "Clanky-v26.12.24-31-16-39-0000000-linux-arm64.AppImage",
+    ];
+    expect(resolveDesktopBaseRevision({
+      macMetadataRaw: macMeta,
+      linuxFeedRaw: linuxFeed,
+      assetNames: fullAssets,
+    })).toEqual({ revision: baseRev });
+
+    const outOfSync = resolveDesktopBaseRevision({
+      macMetadataRaw: macMeta,
+      linuxFeedRaw: { ...linuxFeed, version: "26.12.23-main-30-10-00-fffffff+build.640" },
+      assetNames: fullAssets,
+    });
+    expect("fallbackReason" in outOfSync && outOfSync.fallbackReason).toContain("out of sync");
+
+    const missingAppImage = resolveDesktopBaseRevision({
+      macMetadataRaw: macMeta,
+      linuxFeedRaw: linuxFeed,
+      assetNames: [macMeta.archive, "Clanky-v26.12.24-31-16-39-0000000-linux-x64.AppImage"],
+    });
+    expect("fallbackReason" in missingAppImage && missingAppImage.fallbackReason).toContain("incomplete");
+
+    // Diff decisions handle core diffs, renames, non-ancestor history, and 300-file truncation.
+    expect(decideBuildScopeFromCompare({
+      baseRevision: baseRev,
+      targetRevision: baseRev,
+      status: "identical",
+      files: [],
+    }).scope).toBe("core");
+
+    expect(decideBuildScopeFromCompare({
+      baseRevision: baseRev,
+      targetRevision: targetRev,
+      status: "ahead",
+      files: [
+        { filename: "src/api/chats/crud.ts" },
+        { filename: "native/Configuration/iOS.plist" },
+      ],
+    }).scope).toBe("core");
+
+    const renamedOut = decideBuildScopeFromCompare({
+      baseRevision: baseRev,
+      targetRevision: targetRev,
+      status: "ahead",
+      files: [{ filename: "docs/moved.txt", previous_filename: "native/macOS/AppUpdater.swift" }],
+    });
+    expect(renamedOut.scope).toBe("full");
+    expect(renamedOut.matchedFiles).toEqual(["native/macOS/AppUpdater.swift"]);
+
+    expect(decideBuildScopeFromCompare({
+      baseRevision: baseRev,
+      targetRevision: targetRev,
+      status: "diverged",
+      files: [{ filename: "docs/README.md" }],
+    }).scope).toBe("full");
+
+    expect(decideBuildScopeFromCompare({
+      baseRevision: baseRev,
+      targetRevision: targetRev,
+      status: "ahead",
+      files: Array.from({ length: GITHUB_COMPARE_FILE_LIMIT }, (_, index) => ({
+        filename: `src/core/file-${index}.ts`,
+      })),
+    }).scope).toBe("full");
+
+    // CLI scope argument defaults to auto and supports manual overrides.
+    expect(parseBuildGithubScopeArg([])).toBe("auto");
+    expect(parseBuildGithubScopeArg(["auto"])).toBe("auto");
+    expect(parseBuildGithubScopeArg(["CORE"])).toBe("core");
+    expect(parseBuildGithubScopeArg(["full"])).toBe("full");
+    expect(() => parseBuildGithubScopeArg(["invalid"])).toThrow(/Invalid build scope/);
+    expect(() => parseBuildGithubScopeArg(["core", "full"])).toThrow(/Usage:/);
+
+    // Release main-publication reuse classifies explicit full/core runs and auto runs via jobs.
+    expect(classifyMainPublicationRun({
+      display_title: "Manual build of main (full)",
+      status: "completed",
+      conclusion: "success",
+    })).toBe("full");
+    expect(classifyMainPublicationRun({
+      display_title: "Manual build of main (core)",
+      status: "completed",
+      conclusion: "success",
+    })).toBe("core");
+    expect(classifyMainPublicationRun({
+      display_title: "Manual build of main (auto)",
+      status: "completed",
+      conclusion: "success",
+    }, [
+      { name: "Build macOS app", status: "completed", conclusion: "success" },
+      { name: "Publish macOS app assets", status: "completed", conclusion: "success" },
+      { name: "Publish Linux desktop assets", status: "completed", conclusion: "success" },
+    ])).toBe("full");
+    expect(classifyMainPublicationRun({
+      display_title: "Manual build of main (auto)",
+      status: "completed",
+      conclusion: "success",
+    }, [
+      { name: "Build macOS app", status: "completed", conclusion: "skipped" },
+      { name: "Publish macOS app assets", status: "completed", conclusion: "skipped" },
+      { name: "Publish Linux desktop assets", status: "completed", conclusion: "skipped" },
+    ])).toBe("core");
+    expect(classifyMainPublicationRun({
+      display_title: "Manual build of main (auto)",
+      status: "completed",
+      conclusion: "failure",
+    }, [
+      { name: "Build macOS app", status: "completed", conclusion: "failure" },
+      { name: "Publish macOS app assets", status: "completed", conclusion: "skipped" },
+      { name: "Publish Linux desktop assets", status: "completed", conclusion: "skipped" },
+    ])).toBe("full");
+    expect(classifyMainPublicationRun({
+      display_title: "Manual build of main (auto)",
+      status: "completed",
+      conclusion: "failure",
+    }, [
+      { name: "metadata", status: "completed", conclusion: "success" },
+      { name: "Build macOS app", status: "completed", conclusion: "skipped" },
+      { name: "Publish macOS app assets", status: "completed", conclusion: "skipped" },
+      { name: "Publish Linux desktop assets", status: "completed", conclusion: "skipped" },
+    ])).toBe("core");
+    expect(classifyMainPublicationRun({
+      display_title: "Manual build of main (auto)",
+      status: "completed",
+      conclusion: "failure",
+    }, [
+      { name: "metadata", status: "completed", conclusion: "failure" },
+      { name: "Build macOS app", status: "completed", conclusion: "skipped" },
+      { name: "Publish macOS app assets", status: "completed", conclusion: "skipped" },
+      { name: "Publish Linux desktop assets", status: "completed", conclusion: "skipped" },
+    ])).toBe("full");
+    expect(classifyMainPublicationRun({
+      display_title: "Manual build of main (auto)",
+      status: "in_progress",
+      conclusion: null,
+    }, [
+      { name: "metadata", status: "completed", conclusion: "success" },
+      { name: "Build macOS app", status: "completed", conclusion: "skipped" },
+    ])).toBe("core");
+    expect(classifyMainPublicationRun({
+      display_title: "Manual build of main (auto)",
+      status: "in_progress",
+      conclusion: null,
+    }, [
+      { name: "Build macOS app", status: "in_progress", conclusion: null },
+    ])).toBe("pending-auto");
   });
 });
