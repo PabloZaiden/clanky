@@ -42,8 +42,13 @@ const IOS_ONLY_NATIVE_PREFIXES = [
   "native/Configuration/ios-assets/",
 ] as const;
 
+const DESKTOP_PATH_PREFIXES = [
+  "assets/privacy/",
+] as const;
+
 const DESKTOP_EXACT_PATHS = new Set([
   ".devcontainer/install-apple-toolchain.sh",
+  ".github/workflows/binary-release.yml",
   "scripts/apple-build-settings.ts",
   "scripts/apple-distribution.ts",
   "scripts/build-apple.ts",
@@ -51,6 +56,7 @@ const DESKTOP_EXACT_PATHS = new Set([
   "scripts/linux-desktop-checksum.ts",
   "scripts/linux-desktop-version.ts",
   "scripts/macos-appcast.ts",
+  "scripts/macos-build-uuid.py",
   "scripts/macos-distribution.ts",
   "scripts/macos-update-metadata.ts",
   "scripts/publish-linux-desktop.ts",
@@ -58,6 +64,7 @@ const DESKTOP_EXACT_PATHS = new Set([
   "scripts/verify-apple-frontend.ts",
   "scripts/verify-arm64-macho.ts",
   "src/build-pages.ts",
+  "src/favicon.svg",
   "src/frontend-package.ts",
   "src/pages-site.ts",
 ]);
@@ -95,6 +102,9 @@ export function isDesktopImpactingPath(rawPath: string): boolean {
   if (normalized.startsWith("native/")) {
     if (IOS_ONLY_NATIVE_PATHS.has(normalized)) return false;
     if (IOS_ONLY_NATIVE_PREFIXES.some(prefix => normalized.startsWith(prefix))) return false;
+    return true;
+  }
+  if (DESKTOP_PATH_PREFIXES.some(prefix => normalized.startsWith(prefix))) {
     return true;
   }
   return DESKTOP_EXACT_PATHS.has(normalized);

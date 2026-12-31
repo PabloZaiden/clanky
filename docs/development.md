@@ -189,8 +189,9 @@ or unpushed changes. Do not publish merely to validate the script.
 
 After confirmation, the script first requires a successful complete main
 publication for the previewed commit. It reuses a successful manual
-full `binary-release.yml` run (ignoring `scope=core` runs) unless a later
-full attempt failed or another full run is active.
+full `binary-release.yml` run (including `scope=auto` runs that resolved to
+`full`, while ignoring `core` runs) unless a later full attempt failed or
+another full run is active.
 It waits for an active run rather than starting a duplicate, or dispatches the
 complete main workflow once if needed. This includes binaries, Docker images,
 Apple apps, Linux desktop apps, and Pages publication, not just PR checks or

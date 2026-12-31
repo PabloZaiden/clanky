@@ -25,6 +25,7 @@ import {
 } from "../../scripts/github-build-scope";
 import { buildAppcastXml, signSparkleArchive } from "../../scripts/macos-appcast";
 import { readAppcast } from "../../scripts/macos-update-metadata";
+import { classifyMainPublicationRun } from "../../scripts/release";
 
 function makeMachOHeader(magic: number, cpuType: number): Uint8Array {
   const buf = new Uint8Array(32);
@@ -636,12 +637,16 @@ describe("Linux Apple distribution helpers", () => {
       "native/Configuration/apple-linux-toolchain.json",
       "native/Clanky.xcodeproj/project.pbxproj",
       ".devcontainer/install-apple-toolchain.sh",
+      ".github/workflows/binary-release.yml",
       "scripts/build-apple.ts",
       "scripts/build-linux-desktop.ts",
+      "scripts/macos-build-uuid.py",
       "scripts/publish-linux-desktop.ts",
       "src/pages-site.ts",
+      "src/favicon.svg",
       "src/frontend-package.ts",
       "src/build-pages.ts",
+      "assets/privacy/index.html",
     ]) {
       expect(isDesktopImpactingPath(path)).toBe(true);
     }
@@ -760,5 +765,79 @@ describe("Linux Apple distribution helpers", () => {
     expect(parseBuildGithubScopeArg(["full"])).toBe("full");
     expect(() => parseBuildGithubScopeArg(["invalid"])).toThrow(/Invalid build scope/);
     expect(() => parseBuildGithubScopeArg(["core", "full"])).toThrow(/Usage:/);
+
+    // Release main-publication reuse classifies explicit full/core runs and auto runs via jobs.
+    expect(classifyMainPublicationRun({
+      display_title: "Manual build of main (full)",
+      status: "completed",
+      conclusion: "success",
+    })).toBe("full");
+    expect(classifyMainPublicationRun({
+      display_title: "Manual build of main (core)",
+      status: "completed",
+      conclusion: "success",
+    })).toBe("core");
+    expect(classifyMainPublicationRun({
+      display_title: "Manual build of main (auto)",
+      status: "completed",
+      conclusion: "success",
+    }, [
+      { name: "Build macOS app", status: "completed", conclusion: "success" },
+      { name: "Publish macOS app assets", status: "completed", conclusion: "success" },
+      { name: "Publish Linux desktop assets", status: "completed", conclusion: "success" },
+    ])).toBe("full");
+    expect(classifyMainPublicationRun({
+      display_title: "Manual build of main (auto)",
+      status: "completed",
+      conclusion: "success",
+    }, [
+      { name: "Build macOS app", status: "completed", conclusion: "skipped" },
+      { name: "Publish macOS app assets", status: "completed", conclusion: "skipped" },
+      { name: "Publish Linux desktop assets", status: "completed", conclusion: "skipped" },
+    ])).toBe("core");
+    expect(classifyMainPublicationRun({
+      display_title: "Manual build of main (auto)",
+      status: "completed",
+      conclusion: "failure",
+    }, [
+      { name: "Build macOS app", status: "completed", conclusion: "failure" },
+      { name: "Publish macOS app assets", status: "completed", conclusion: "skipped" },
+      { name: "Publish Linux desktop assets", status: "completed", conclusion: "skipped" },
+    ])).toBe("full");
+    expect(classifyMainPublicationRun({
+      display_title: "Manual build of main (auto)",
+      status: "completed",
+      conclusion: "failure",
+    }, [
+      { name: "metadata", status: "completed", conclusion: "success" },
+      { name: "Build macOS app", status: "completed", conclusion: "skipped" },
+      { name: "Publish macOS app assets", status: "completed", conclusion: "skipped" },
+      { name: "Publish Linux desktop assets", status: "completed", conclusion: "skipped" },
+    ])).toBe("core");
+    expect(classifyMainPublicationRun({
+      display_title: "Manual build of main (auto)",
+      status: "completed",
+      conclusion: "failure",
+    }, [
+      { name: "metadata", status: "completed", conclusion: "failure" },
+      { name: "Build macOS app", status: "completed", conclusion: "skipped" },
+      { name: "Publish macOS app assets", status: "completed", conclusion: "skipped" },
+      { name: "Publish Linux desktop assets", status: "completed", conclusion: "skipped" },
+    ])).toBe("full");
+    expect(classifyMainPublicationRun({
+      display_title: "Manual build of main (auto)",
+      status: "in_progress",
+      conclusion: null,
+    }, [
+      { name: "metadata", status: "completed", conclusion: "success" },
+      { name: "Build macOS app", status: "completed", conclusion: "skipped" },
+    ])).toBe("core");
+    expect(classifyMainPublicationRun({
+      display_title: "Manual build of main (auto)",
+      status: "in_progress",
+      conclusion: null,
+    }, [
+      { name: "Build macOS app", status: "in_progress", conclusion: null },
+    ])).toBe("pending-auto");
   });
 });

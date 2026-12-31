@@ -9,7 +9,6 @@
 import { z } from "zod";
 import {
   detectGithubBuildScope,
-  type BuildScope,
   type RequestedBuildScope,
 } from "./github-build-scope";
 import { github } from "./release-version";
@@ -63,14 +62,12 @@ async function main(): Promise<void> {
   console.log(`Repository: ${repository}`);
   console.log(`Source: ${branch} (${commit})`);
 
-  let scope: BuildScope;
   if (requestedScope === "auto") {
     const decision = await detectGithubBuildScope(repository, commit);
-    scope = decision.scope;
     if (decision.baseRevision) {
       console.log(`Published desktop build: ${decision.baseRevision}`);
     }
-    console.log(`Scope: ${scope} (auto-detected: ${decision.reason})`);
+    console.log(`Predicted scope for ${commit.slice(0, 7)}: ${decision.scope} (${decision.reason})`);
     if (decision.matchedFiles.length > 0) {
       const preview = decision.matchedFiles.slice(0, 10);
       const suffix = decision.matchedFiles.length > preview.length
@@ -78,9 +75,9 @@ async function main(): Promise<void> {
         : "";
       console.log(`Desktop-impacting files: ${preview.join(", ")}${suffix}`);
     }
+    console.log("Dispatching scope=auto so the workflow resolves against the exact checked-out revision.");
   } else {
-    scope = requestedScope;
-    console.log(`Scope: ${scope} (manual override)`);
+    console.log(`Scope: ${requestedScope} (manual override)`);
   }
 
   const dispatch = dispatchResponseSchema.parse(JSON.parse(await github([
@@ -89,7 +86,7 @@ async function main(): Promise<void> {
     "--header", "X-GitHub-Api-Version: 2026-03-10",
     "--raw-field", `ref=${branch}`,
     "-F", "return_run_details=true",
-    "--raw-field", `inputs[scope]=${scope}`,
+    "--raw-field", `inputs[scope]=${requestedScope}`,
   ])));
   const url = dispatch.html_url ?? `https://github.com/${repository}/actions/runs/${dispatch.workflow_run_id}`;
   console.log(`Started GitHub build: ${url}`);

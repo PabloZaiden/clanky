@@ -71,10 +71,11 @@ bun run build:github full
 ```
 
 `bun run release` checks for a complete manual main publication after the user
-confirms a stable release. It reuses a successful `scope=full` run for the
-confirmed commit (ignoring `scope=core` runs), waits for an active full run, or
-starts the complete workflow (`scope=full`) if the build is missing or the
-latest attempt failed. A failed build or a changed main commit prevents release
+confirms a stable release. It reuses a successful full run for the confirmed
+commit (including `scope=auto` runs that resolved to `full`, while ignoring
+`core` runs), waits for an active full or pending `auto` run, or starts the
+complete workflow (`scope=full`) if the build is missing or the latest full
+attempt failed. A failed build or a changed main commit prevents release
 creation. Stable publication still builds versioned artifacts; it does not reuse
 rolling Debug app archives as Release assets.
 
