@@ -2,20 +2,15 @@ import { useState } from "react";
 import { Modal } from "@pablozaiden/webapp/web";
 import { getOrderedPromptTemplates, PREPARE_PLAN_TEMPLATE } from "@/shared/prompt-templates";
 import { usePromptTemplates } from "../hooks";
-import { ChatIcon } from "./common";
 import { ActionIcon } from "./common/Icons";
 
 interface ConversationTemplateSelectorProps {
-  selectedTemplate: string;
-  onChange: (templateValue: string) => void;
   onPromptChange: (prompt: string) => void;
   currentPrompt: string;
   disabled: boolean;
 }
 
 export function ConversationTemplateSelector({
-  selectedTemplate,
-  onChange,
   onPromptChange,
   currentPrompt,
   disabled,
@@ -25,12 +20,11 @@ export function ConversationTemplateSelector({
   const templates = getOrderedPromptTemplates(promptTemplates)
     .filter((item) => item.value !== PREPARE_PLAN_TEMPLATE.id
       || (promptTemplates.loaded && promptTemplates.planningTemplateEnabled));
-  const hasTemplate = templates.some((item) => item.value === selectedTemplate);
 
   return (
     <>
       <button type="button" aria-label="Templates" title="Templates" aria-haspopup="dialog"
-        aria-pressed={hasTemplate} disabled={disabled} onClick={() => setOpen(true)}>
+        disabled={disabled} onClick={() => setOpen(true)}>
         <ActionIcon name="document" size="size-5" />
       </button>
       <Modal isOpen={open} onClose={() => setOpen(false)} title="Templates" className="clanky-chat-sheet">
@@ -39,30 +33,29 @@ export function ConversationTemplateSelector({
             Failed to load templates: {promptTemplates.error}
           </p>
         )}
-        {promptTemplates.loading && !promptTemplates.loaded && <p role="status">Loading…</p>}
-        <div className="clanky-composer-choices">
-          <button type="button" aria-pressed={!hasTemplate} disabled={disabled}
-            onClick={() => { onChange(""); setOpen(false); }}>
-            <ChatIcon size="h-5 w-5" />
-            None
-          </button>
-          {templates.map(({ value, template }) => (
-            <button key={value} type="button" aria-pressed={selectedTemplate === value} disabled={disabled}
-              onClick={() => {
-                onChange(value);
-                onPromptChange(value === PREPARE_PLAN_TEMPLATE.id && currentPrompt.length > 0
-                  ? `${template.prompt}\n\n${currentPrompt}`
-                  : template.prompt);
-                setOpen(false);
-              }}>
-              <ActionIcon name="document" size="size-5" />
-              <span>
-                {template.name}
-                <small>{template.description || template.prompt}</small>
-              </span>
-            </button>
-          ))}
-        </div>
+        {promptTemplates.loading && !promptTemplates.loaded ? (
+          <p role="status">Loading…</p>
+        ) : templates.length === 0 ? (
+          !promptTemplates.error && <p role="status">No templates available</p>
+        ) : (
+          <div className="clanky-composer-choices">
+            {templates.map(({ value, template }) => (
+              <button key={value} type="button" disabled={disabled}
+                onClick={() => {
+                  onPromptChange(value === PREPARE_PLAN_TEMPLATE.id && currentPrompt.length > 0
+                    ? `${template.prompt}\n\n${currentPrompt}`
+                    : template.prompt);
+                  setOpen(false);
+                }}>
+                <ActionIcon name="document" size="size-5" />
+                <span>
+                  {template.name}
+                  <small>{template.description || template.prompt}</small>
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
       </Modal>
     </>
   );

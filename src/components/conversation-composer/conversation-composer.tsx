@@ -76,8 +76,6 @@ function ConversationComposerInner(
     setSelectedModel,
     message,
     setMessage,
-    selectedTemplate,
-    setSelectedTemplate,
     attachments,
     setAttachments,
     attachmentError,
@@ -384,8 +382,6 @@ function ConversationComposerInner(
                   <PaperclipIcon size="h-5 w-5" />
                 </button>
                 <ConversationTemplateSelector
-                  selectedTemplate={selectedTemplate}
-                  onChange={setSelectedTemplate}
                   onPromptChange={(prompt) => {
                     setMessage(prompt);
                     const field = composerTextareaRef.current;
