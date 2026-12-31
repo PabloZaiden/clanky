@@ -49,16 +49,24 @@ when the previous binary already used that channel. See
 [Mesh worker maintenance](mesh-worker.md#update-servers-and-automatic-workspaces-together).
 
 Main merges do not publish distributions, and there is no scheduled nightly
-build. Use **Run workflow** on `main` or `bun run build:github <core|full>` to
-publish a rolling build from current `main`, explicitly choosing `core` (server
-Docker images, all Linux/macOS CLIs, and Pages, skipping native desktop apps)
-or `full` (adding macOS and Linux desktop apps):
+build. Use **Run workflow** on `main` or `bun run build:github [auto|core|full]`
+to publish a rolling build from current `main`. By default (`auto`), the build
+compares `main` against the last aligned desktop publication on `latest` and
+chooses `core` when no macOS/Linux desktop shell, desktop packaging/updater, or
+pre-connection chooser/frontend-package files changed (relying on controller
+frontend alignment for remote-controller UI updates, and ignoring iOS-only
+files). If published desktop metadata is missing, out of sync between macOS and
+Linux, non-linear, or truncated by GitHub's compare limit, `auto` falls back to
+`full`. Pass `core` or `full` explicitly to override auto-detection (for
+example, `full` to refresh the bundled local controller inside the desktop
+apps):
 
 ```bash
-# Core build (server Docker, Linux/macOS CLIs, Pages)
-bun run build:github core
+# Default auto-detected scope (recommended)
+bun run build:github
 
-# Full build (server Docker, Linux/macOS CLIs, macOS/Linux desktop apps, Pages)
+# Explicit overrides
+bun run build:github core
 bun run build:github full
 ```
 

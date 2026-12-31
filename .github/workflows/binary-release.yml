@@ -3,18 +3,19 @@ name: Build and Release Binaries
 run-name: >-
   ${{
     github.event_name == 'release' && format('Build and Release Binaries ({0})', github.event.release.tag_name)
-    || format('Build and Release Binaries ({0})', inputs.scope || 'full')
+    || format('Build and Release Binaries ({0})', inputs.scope || 'auto')
   }}
 
 on:
   workflow_dispatch:
     inputs:
       scope:
-        description: Build scope (full includes native desktop apps; core builds server Docker images, all platform CLIs, and Pages)
+        description: Build scope (auto detects core vs full from desktop changes since the last published full build; core builds Docker, CLIs, and Pages; full also builds native desktop apps)
         required: false
         type: choice
-        default: full
+        default: auto
         options:
+          - auto
           - full
           - core
   release:
@@ -33,7 +34,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      scope: ${{ github.event_name == 'workflow_dispatch' && inputs.scope == 'core' && 'core' || 'full' }}
+      scope: ${{ steps.scope.outputs.scope }}
       apple_configuration: ${{ github.event_name == 'release' && 'Release' || 'Debug' }}
       version: ${{ steps.version.outputs.version }}
       targets: ${{ steps.release_metadata.outputs.targets }}
@@ -55,6 +56,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bun scripts/check-main-publication.ts
+
+      - name: Resolve build scope
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_SCOPE: ${{ inputs.scope }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            scope="full"
+          elif [[ "$REQUESTED_SCOPE" == core || "$REQUESTED_SCOPE" == full ]]; then
+            scope="$REQUESTED_SCOPE"
+          elif [[ -z "$REQUESTED_SCOPE" || "$REQUESTED_SCOPE" == auto ]]; then
+            scope="$(bun scripts/github-build-scope.ts "$GITHUB_SHA" "$GITHUB_REPOSITORY")"
+          else
+            echo "::error::Invalid build scope: $REQUESTED_SCOPE" >&2
+            exit 1
+          fi
+          if [[ "$scope" != core && "$scope" != full ]]; then
+            echo "::error::Resolved invalid build scope: $scope" >&2
+            exit 1
+          fi
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
 
       - name: Validate release metadata
         run: bun run release:metadata:check

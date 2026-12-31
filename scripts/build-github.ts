@@ -1,56 +1,45 @@
 /**
  * Dispatch a rolling GitHub Actions binary build from the remote default branch.
  *
- * Requires an explicit scope choice (`core` or `full`) with no default.
+ * Defaults to `auto` (detecting `core` vs `full` from desktop-impacting changes
+ * since the last published full desktop build), with explicit `core` or `full`
+ * overrides.
  */
 
 import { z } from "zod";
+import {
+  detectGithubBuildScope,
+  type BuildScope,
+  type RequestedBuildScope,
+} from "./github-build-scope";
 import { github } from "./release-version";
 
 const workflow = "binary-release.yml";
-const scopeSchema = z.enum(["core", "full"]);
-type BuildScope = z.infer<typeof scopeSchema>;
+const requestedScopeSchema = z.enum(["auto", "core", "full"]);
 
 const dispatchResponseSchema = z.object({
   workflow_run_id: z.number().int().positive(),
   html_url: z.string().url().optional(),
 });
 
-const usage = "Usage: bun run build:github <core|full>";
+const usage = "Usage: bun run build:github [auto|core|full]";
 
-function resolveScope(argv: readonly string[]): BuildScope | null {
+export function parseBuildGithubScopeArg(argv: readonly string[]): RequestedBuildScope {
   if (argv.length > 1) {
     throw new Error(usage);
   }
-  if (argv.length === 1) {
-    const parsed = scopeSchema.safeParse(argv[0]?.trim().toLowerCase());
-    if (!parsed.success) {
-      throw new Error(`Invalid build scope "${argv[0]}". ${usage}`);
-    }
-    return parsed.data;
+  if (argv.length === 0) {
+    return "auto";
   }
-  if (!process.stdin.isTTY) {
-    throw new Error(`Build scope is required. ${usage}`);
+  const parsed = requestedScopeSchema.safeParse(argv[0]?.trim().toLowerCase());
+  if (!parsed.success) {
+    throw new Error(`Invalid build scope "${argv[0]}". ${usage}`);
   }
-
-  console.log("Choose a GitHub build scope:");
-  console.log("  core - server Docker images, Linux/macOS CLIs, and Pages");
-  console.log("  full - server Docker images, Linux/macOS CLIs, macOS/Linux desktop apps, and Pages");
-  while (true) {
-    const answer = prompt("Build scope (core/full; Enter to cancel):")?.trim().toLowerCase();
-    if (!answer) return null;
-    const parsed = scopeSchema.safeParse(answer);
-    if (parsed.success) return parsed.data;
-    console.error("Choose core or full.");
-  }
+  return parsed.data;
 }
 
 async function main(): Promise<void> {
-  const scope = resolveScope(Bun.argv.slice(2));
-  if (scope === null) {
-    console.log("Build cancelled.");
-    return;
-  }
+  const requestedScope = parseBuildGithubScopeArg(Bun.argv.slice(2));
   if (!Bun.which("gh")) {
     throw new Error("GitHub CLI is required. Install gh and authenticate with gh auth login.");
   }
@@ -73,7 +62,26 @@ async function main(): Promise<void> {
 
   console.log(`Repository: ${repository}`);
   console.log(`Source: ${branch} (${commit})`);
-  console.log(`Scope: ${scope}`);
+
+  let scope: BuildScope;
+  if (requestedScope === "auto") {
+    const decision = await detectGithubBuildScope(repository, commit);
+    scope = decision.scope;
+    if (decision.baseRevision) {
+      console.log(`Published desktop build: ${decision.baseRevision}`);
+    }
+    console.log(`Scope: ${scope} (auto-detected: ${decision.reason})`);
+    if (decision.matchedFiles.length > 0) {
+      const preview = decision.matchedFiles.slice(0, 10);
+      const suffix = decision.matchedFiles.length > preview.length
+        ? ` (+${decision.matchedFiles.length - preview.length} more)`
+        : "";
+      console.log(`Desktop-impacting files: ${preview.join(", ")}${suffix}`);
+    }
+  } else {
+    scope = requestedScope;
+    console.log(`Scope: ${scope} (manual override)`);
+  }
 
   const dispatch = dispatchResponseSchema.parse(JSON.parse(await github([
     "api", `repos/${repository}/actions/workflows/${workflow}/dispatches`,
@@ -87,9 +95,11 @@ async function main(): Promise<void> {
   console.log(`Started GitHub build: ${url}`);
 }
 
-try {
-  await main();
-} catch (error) {
-  console.error(`GitHub build dispatch failed: ${String(error)}`);
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    await main();
+  } catch (error) {
+    console.error(`GitHub build dispatch failed: ${String(error)}`);
+    process.exitCode = 1;
+  }
 }

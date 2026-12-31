@@ -211,14 +211,19 @@ stable assets, which need the new version and native Release configuration.
 It does not run public iOS submission.
 
 Main merges do not publish distributions. Rolling `latest` builds are triggered
-manually via `bun run build:github <core|full>` or **Run workflow** on `main`,
-supporting `scope=full` (default: server Docker images, Linux/macOS CLIs,
-macOS/Linux native desktop apps, and Pages) or `scope=core` (server Docker
-images, Linux/macOS CLIs, and Pages only, preserving previously published
-native desktop apps). The rolling version uses `YY.M.N-DD-HH-MM-<short-sha>`
-(UTC), where `YY.M.N` matches the next stable release for the current UTC month
-(`0` before the first release of that month, and one higher than the highest
-`vYY.M.*` GitHub tag afterward). See
+manually via `bun run build:github [auto|core|full]` or **Run workflow** on
+`main`. The default `scope=auto` detects `core` vs `full` by comparing `main`
+against the latest published aligned desktop build, selecting `full` only when
+changes affect desktop native shells, desktop packaging/signing/updater tooling,
+or the pre-connection desktop chooser/frontend package (excluding iOS-only
+files) and falling back to `full` if desktop metadata is missing, out of sync,
+or truncated. Pass `core` (server Docker images, Linux/macOS CLIs, and Pages
+only, preserving previously published native desktop apps) or `full` (adding
+macOS/Linux native desktop apps, for example to refresh the bundled local
+controller) to override auto-detection. The rolling version uses
+`YY.M.N-DD-HH-MM-<short-sha>` (UTC), where `YY.M.N` matches the next stable
+release for the current UTC month (`0` before the first release of that month,
+and one higher than the highest `vYY.M.*` GitHub tag afterward). See
 [Binary installation and update channels](binary-updates.md).
 
 ## Release metadata
