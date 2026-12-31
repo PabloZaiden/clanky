@@ -196,6 +196,7 @@ export function useStickyBottomScroll(
       lastVisibleScrollTopRef.current = container.scrollTop;
       isPinnedToBottomRef.current = options.pinOnFinish;
       if (options.pinOnFinish) setShowJumpToLatest(false);
+      syncRecordedLayoutRef.current?.();
       return;
     }
 
@@ -228,6 +229,7 @@ export function useStickyBottomScroll(
         lastVisibleScrollTopRef.current = container.scrollTop;
         isPinnedToBottomRef.current = options.pinOnFinish;
         if (options.pinOnFinish) setShowJumpToLatest(false);
+        syncRecordedLayoutRef.current?.();
       }
     };
 
@@ -297,6 +299,25 @@ export function useStickyBottomScroll(
       pinOnFinish: true,
       followBottom: true,
       duration: 280,
+    });
+  }, [startSmoothScroll]);
+
+  const jumpToTop = useCallback(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    if (container.scrollTop <= 0 && !smoothScrollRef.current) {
+      return;
+    }
+    isPinnedToBottomRef.current = false;
+    if (maxTop > JUMP_BUTTON_THRESHOLD_PX) {
+      setShowJumpToLatest(true);
+    }
+    const duration = Math.min(450, Math.max(240, Math.round(container.scrollTop * 0.12)));
+    startSmoothScroll(container, 0, {
+      pinOnFinish: false,
+      followBottom: false,
+      duration,
     });
   }, [startSmoothScroll]);
 
@@ -663,5 +684,6 @@ export function useStickyBottomScroll(
     releaseBottomPin,
     showJumpToLatest,
     jumpToLatest,
+    jumpToTop,
   };
 }

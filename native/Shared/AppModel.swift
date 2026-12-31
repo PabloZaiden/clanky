@@ -674,6 +674,8 @@ final class BrowserModel: ObservableObject {
         #if os(iOS)
         // The shared web UI owns safe areas; WebKit owns keyboard avoidance.
         webView.scrollView.contentInsetAdjustmentBehavior = .never
+        // The web UI scrolls inner containers; WebContentView hosts a proxy scroll view for status-bar taps.
+        webView.scrollView.scrollsToTop = false
         WebKeyboardAccessory.hideFormAccessoryBar()
         #endif
         return webView
@@ -802,6 +804,16 @@ final class BrowserModel: ObservableObject {
         guard capturingMicrophone != capturing else { return }
         capturingMicrophone = capturing
         syncScreenAwake()
+    }
+
+    func requestScrollToTop() {
+        guard popup == nil, let url = webView.url, matchesOrigin(url, origin), !webView.isLoading else { return }
+        webView.callAsyncJavaScript(
+            "window.dispatchEvent(new CustomEvent('clanky:status-bar-scroll-to-top'));",
+            arguments: [:],
+            in: nil,
+            in: .page
+        ) { _ in }
     }
 
     private func syncScreenAwake() {
