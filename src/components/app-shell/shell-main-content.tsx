@@ -87,6 +87,7 @@ export interface ShellMainContentProps {
   executionHostNodes: SidebarExecutionHostNode[];
   workspaceGroups: { workspace: Workspace }[];
   sidebarWorkspaceGroups: SidebarWorkspaceGroupNode[];
+  workspacesLoaded: boolean;
   workspacesLoading: boolean;
   workspacesSaving: boolean;
   workspaceError: string | null;
@@ -804,6 +805,7 @@ function renderMainContent(props: ShellMainContentProps) {
       automations={automations.automations}
       workspaceGroups={workspaceGroups}
       sidebarWorkspaceGroups={sidebarWorkspaceGroups}
+      workspacesLoaded={props.workspacesLoaded}
       workspacesLoading={props.workspacesLoading}
       workspacesLoadError={props.workspacesInitialLoadError}
       onRetryWorkspaces={props.refreshWorkspaces}

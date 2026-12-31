@@ -69,6 +69,8 @@ import {
   resolveProviderLimitRetryAt,
 } from "@/shared/provider-limit";
 import { readHarnessDiagnostic } from "../backends/harness-diagnostics";
+import { getCollaborationActor } from "../context/user-context";
+import { pruneSupersededOrphanedInputReceipts } from "./harness-input-ledger";
 import { ChatDirectoryService } from "./chat-directory-service";
 import { createLogger } from "@pablozaiden/webapp/server";
 
@@ -250,11 +252,13 @@ export class ChatStateService implements ChatStatePort {
     config: ChatConfig,
     options?: { expectedName?: string },
   ): Promise<Chat | null> {
-    const saved = await updateChatConfig(chatId, config, options);
-    if (!saved) {
-      return null;
-    }
-    return this.getChat(chatId);
+    return this.mutations.run(chatId, async () => {
+      const saved = await updateChatConfig(chatId, config, options);
+      if (!saved) {
+        return null;
+      }
+      return this.getChat(chatId);
+    });
   }
 
   updateState(
@@ -539,9 +543,17 @@ export class ChatStateService implements ChatStatePort {
         : undefined;
       const previous = current.state.harness?.providerLimit;
       const attemptingContinuation = previous?.continuation?.status === "attempting" ? previous.continuation : undefined;
+      const standaloneBlocked = Boolean(limit && isStandaloneChat(current));
+      const restoreDone = standaloneBlocked && (
+        options?.blockedStatus === "done"
+        || (current.state.status === "reconnecting" && previous?.restoreStatus === "done")
+      );
       let nextContinuation: typeof attemptingContinuation;
+      let prunedInputsForContinuation: ReturnType<typeof pruneSupersededOrphanedInputReceipts> | undefined;
       if (limit && attemptingContinuation) {
-        if (limit.kind === "billing") {
+        if (current.config.autoContinueOnProviderLimit !== true) {
+          nextContinuation = undefined;
+        } else if (limit.kind === "billing") {
           nextContinuation = {
             ...attemptingContinuation,
             status: "paused",
@@ -574,13 +586,50 @@ export class ChatStateService implements ChatStatePort {
                 reason: "Quota is still unavailable and the provider did not report a future reset time. Continue manually.",
               };
         }
+      } else if (
+        limit
+        && standaloneBlocked
+        && !restoreDone
+        && current.config.autoContinueOnProviderLimit === true
+        && limit.kind !== "billing"
+      ) {
+        const actor = getCollaborationActor();
+        const binding = current.state.session?.binding;
+        const pruned = pruneSupersededOrphanedInputReceipts(current.state);
+        const candidateInputs = pruned.removed ? pruned.inputs : current.state.harness?.inputs;
+        const eligible = Boolean(binding && actor)
+          && current.state.harness?.integrity !== "invalid"
+          && !candidateInputs?.some((receipt) =>
+            receipt.admission.status === "unknown" || receipt.admission.status === "accepted")
+          && !current.state.harness?.questions?.some(isQuestionOpen)
+          && !current.state.pendingPermissionRequests?.some((request) => request.status === "pending")
+          && !(current.state.harness?.historyRecovery
+            && current.state.harness.historyRecovery.status !== "complete");
+        if (eligible) {
+          const nextAttemptAt = nextProviderContinuationAt(limit, subscriptionLimits, nowMs, { modelId });
+          if (nextAttemptAt) {
+            if (pruned.removed) prunedInputsForContinuation = pruned;
+            nextContinuation = {
+              status: "scheduled",
+              attempts: 0,
+              nextAttemptAt,
+              conversation: binding!,
+              model: { ...current.config.model },
+              actor: actor!,
+            };
+          } else {
+            nextContinuation = {
+              status: "paused",
+              attempts: 0,
+              conversation: binding!,
+              model: { ...current.config.model },
+              actor: actor!,
+              reason: "Automatic continuation requires quota reset or availability info from the provider. Continue manually.",
+            };
+          }
+        }
       }
 
-      const standaloneBlocked = Boolean(limit && isStandaloneChat(current));
-      const restoreDone = standaloneBlocked && (
-        options?.blockedStatus === "done"
-        || (current.state.status === "reconnecting" && previous?.restoreStatus === "done")
-      );
       const blockedStatus = standaloneBlocked ? (restoreDone ? "done" : (options?.blockedStatus ?? "blocked")) : "failed";
       const completedAt = restoreDone
         ? (options?.blockedCompletedAt ?? current.state.completedAt ?? now)
@@ -616,6 +665,7 @@ export class ChatStateService implements ChatStatePort {
         completedAt,
         harness: {
           ...current.state.harness,
+          ...(prunedInputsForContinuation ? { inputs: prunedInputsForContinuation.inputs } : {}),
           ...(acceptedSubmissionIds ? { acceptedSubmissionIds } : {}),
           lastFailure: readHarnessDiagnostic(details) ?? current.state.harness?.lastFailure,
           deferredTurn: undefined,

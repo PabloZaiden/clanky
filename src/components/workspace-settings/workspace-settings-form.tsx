@@ -130,6 +130,7 @@ export function WorkspaceSettingsForm({
           ...(descriptionChanged ? { description: submitted.description.trim() } : {}),
           archived: submitted.archived,
           allowClankyContext: submitted.allowClankyContext,
+          autoContinueOnProviderLimit: submitted.autoContinueOnProviderLimit,
           allowWorktrees: submitted.allowWorktrees,
           isPrivate: submitted.isPrivate,
           agentInstructions: submitted.agentInstructions,
@@ -183,6 +184,14 @@ export function WorkspaceSettingsForm({
       subtitle: "General",
       keywords: ["cli", "control", "context", "tools"],
       targetId: "ws-clanky-access",
+    },
+    {
+      id: "ws-auto-continue",
+      categoryId: "general",
+      title: "Auto-continue on limit",
+      subtitle: "General",
+      keywords: ["quota", "rate limit", "provider", "continue", "automatic", "retry"],
+      targetId: "ws-auto-continue",
     },
     ...(workspace.workspaceType === "git" ? [{
       id: "ws-worktrees",

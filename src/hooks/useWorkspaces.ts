@@ -13,6 +13,7 @@ import { reconcileWorkspaceIconCache } from "../lib/workspace-icon-cache";
 
 export interface UseWorkspacesResult {
   workspaces: PublicWorkspace[];
+  loaded: boolean;
   loading: boolean;
   error: string | null;
   /** Non-transient error when initial workspace list load failed before any data loaded */
@@ -148,6 +149,7 @@ export function useWorkspaces(): UseWorkspacesResult {
 
   return {
     workspaces: query.data ?? [],
+    loaded: query.data !== undefined,
     loading: query.data === undefined && query.loading,
     error: error ?? (query.error ? String(query.error) : null),
     initialLoadError: query.data === undefined && query.error && !isTransientGatewayError(query.error)

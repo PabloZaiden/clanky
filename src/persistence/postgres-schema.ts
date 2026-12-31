@@ -9,7 +9,7 @@ import {
 } from "./home-dispatches";
 import { liveVoiceContextsSchema, migrateLiveVoiceContextsPostgres } from "./live-voice-contexts";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 130;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 131;
 
 const attachmentSchemaV115 = (guard: "" | " IF NOT EXISTS") => ({
   blobs: `CREATE TABLE${guard} attachment_blobs (
@@ -623,6 +623,7 @@ const schema = [
     scratchpad TEXT COLLATE "C" NOT NULL DEFAULT '',
     agent_instructions TEXT COLLATE "C" NOT NULL DEFAULT '',
     include_user_instructions INTEGER NOT NULL DEFAULT 0,
+    auto_continue_on_provider_limit INTEGER NOT NULL DEFAULT 0,
     repository_bases_json TEXT COLLATE "C"
   )`,
 
@@ -645,6 +646,7 @@ const schema = [
     model_variant TEXT COLLATE "C",
     use_worktree INTEGER NOT NULL DEFAULT 1,
     auto_approve_permissions INTEGER NOT NULL DEFAULT 1,
+    auto_continue_on_provider_limit INTEGER NOT NULL DEFAULT 0,
     skip_base_branch_sync INTEGER NOT NULL DEFAULT 0,
     base_branch TEXT COLLATE "C",
     mode TEXT COLLATE "C" NOT NULL DEFAULT 'chat',
@@ -1555,5 +1557,16 @@ export async function upgradeControllerPostgresFrom128(transaction: SqlExecutor)
 export async function upgradeControllerPostgresFrom129(transaction: SqlExecutor): Promise<void> {
   if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
   for (const statement of chatRetentionIndexes()) await transaction.run(statement);
+  await recordPostgresUpgrade(transaction, 130);
+}
+
+export async function upgradeControllerPostgresFrom130(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  await transaction.run(
+    "ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS auto_continue_on_provider_limit INTEGER NOT NULL DEFAULT 0",
+  );
+  await transaction.run(
+    "ALTER TABLE chats ADD COLUMN IF NOT EXISTS auto_continue_on_provider_limit INTEGER NOT NULL DEFAULT 0",
+  );
   await recordPostgresUpgrade(transaction, CONTROLLER_POSTGRES_SCHEMA_VERSION);
 }

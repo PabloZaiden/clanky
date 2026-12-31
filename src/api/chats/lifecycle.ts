@@ -11,7 +11,6 @@ import { errorResponse, internalErrorResponse } from "../helpers";
 import { parseAndValidate } from "../validation";
 import { chatActionErrorResponse, toLightweightChat } from "./helpers";
 import { RecoverChatProviderLimitRequestSchema } from "@/contracts/schemas/chat";
-import { excludeFromAllAutomation } from "../execution-automation";
 
 const log = createLogger("api:chats");
 
@@ -48,12 +47,12 @@ export const chatsLifecycleRoutes = defineRoutes({
     delegation: workspaceOperation("chat"),
     auth: "user",
     sameOrigin: "mutations",
-    description: "Continue a provider-blocked chat, schedule one-interruption automatic continuation, or cancel it.",
+    description: "Continue a provider-blocked chat, schedule automatic continuation, or cancel it.",
     operations: {
       POST: {
         requestSchema: RecoverChatProviderLimitRequestSchema,
         querySchema: undefined,
-        automation: excludeFromAllAutomation("human-only", "Automatic continuation requires explicit user authorization; executions cannot enable it."),
+        automation: { policy: "write" },
       },
     },
     async POST(req: Request, ctx): Promise<Response> {

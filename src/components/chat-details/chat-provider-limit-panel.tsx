@@ -35,12 +35,13 @@ export function ChatProviderLimitPanel({ chat, onChatSnapshot }: {
   const continuation = limit.continuation;
   const scheduled = continuation?.status === "scheduled";
   const attempting = continuation?.status === "attempting";
+  const autoContinueEnabled = chat.config.autoContinueOnProviderLimit === true || scheduled;
   const canAutoContinue = canAutoContinueProviderLimit(
     limit,
     chat.state.usage?.subscriptionLimits,
     Date.now(),
     chat.config.model.modelID,
-  ) || scheduled;
+  ) || autoContinueEnabled;
   const formatTime = (time: string) => new Date(time).toLocaleString();
   const heading = blocked ? providerLimitLabel(limit) : "Automatic continuation paused";
 
@@ -102,7 +103,7 @@ export function ChatProviderLimitPanel({ chat, onChatSnapshot }: {
               </Button>
               {canAutoContinue && (
                 <label className="inline-flex min-w-0 cursor-pointer items-center gap-2">
-                  <input type="checkbox" checked={scheduled} onChange={(event) => void recover(event.target.checked ? "schedule" : "cancel")} />
+                  <input type="checkbox" checked={autoContinueEnabled} onChange={(event) => void recover(event.target.checked ? "schedule" : "cancel")} />
                   Continue automatically when available
                 </label>
               )}

@@ -83,6 +83,7 @@ export function AppShell() {
     updateTerminalSession,
     deleteTerminalSession,
     workspaces,
+    workspacesLoaded,
     workspacesLoading,
     workspacesSaving,
     workspaceError,
@@ -418,6 +419,7 @@ export function AppShell() {
     executionHostNodes,
     workspaceGroups,
     sidebarWorkspaceGroups,
+    workspacesLoaded,
     workspacesLoading,
     workspacesSaving,
     workspaceError,
@@ -491,6 +493,7 @@ export function AppShell() {
     workspaceGroups,
     workspaceSettings,
     workspaces,
+    workspacesLoaded,
     workspacesLoading,
     workspacesSaving,
   ]);

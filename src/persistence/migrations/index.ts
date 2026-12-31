@@ -1281,6 +1281,24 @@ export const migrations: Migration[] = [
       for (const statement of chatRetentionIndexes()) db.run(statement);
     },
   },
+  {
+    version: 132,
+    name: "add_auto_continue_on_provider_limit",
+    up(db) {
+      if (tableExists(db, "workspaces")) {
+        const workspaceColumns = getTableColumns(db, "workspaces");
+        if (!workspaceColumns.includes("auto_continue_on_provider_limit")) {
+          db.run("ALTER TABLE workspaces ADD COLUMN auto_continue_on_provider_limit INTEGER NOT NULL DEFAULT 0");
+        }
+      }
+      if (tableExists(db, "chats")) {
+        const chatColumns = getTableColumns(db, "chats");
+        if (!chatColumns.includes("auto_continue_on_provider_limit")) {
+          db.run("ALTER TABLE chats ADD COLUMN auto_continue_on_provider_limit INTEGER NOT NULL DEFAULT 0");
+        }
+      }
+    },
+  },
 ];
 
 const MESH_PROTOCOL_PREFIXES = {
