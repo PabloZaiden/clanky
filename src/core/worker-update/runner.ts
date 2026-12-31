@@ -78,7 +78,7 @@ export class WorkerUpdateJobRunner {
       job = await this.beginStep(userId, job, "update");
       await this.appendLog(userId, job, "system", "Connecting to worker.", "update");
       executor = await this.acquireExecutor(userId, job, worker);
-      const beforeUpdate = await readWorkerServiceStatus(executor);
+      const beforeUpdate = await readWorkerServiceStatus(executor, undefined, { transientRetries: 2 });
       if (!beforeUpdate.installed || !beforeUpdate.running) {
         throw new DomainError(
           "worker_service_not_running",
@@ -164,7 +164,7 @@ export class WorkerUpdateJobRunner {
         return null;
       }
     }
-    const status = await readWorkerServiceStatus(executor);
+    const status = await readWorkerServiceStatus(executor, undefined, { transientRetries: 2 });
     if (channel && status.releaseChannel !== channel) {
       await this.failStep(userId, job, "update", new DomainError(
         "worker_release_channel_verification_failed",

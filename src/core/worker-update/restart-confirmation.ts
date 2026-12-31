@@ -5,7 +5,8 @@ import { meshManager } from "../mesh-manager";
 
 export const WORKER_RESTART_TIMEOUT_MS = 70_000;
 const RESTART_POLL_INTERVAL_MS = 1000;
-const RESTART_PROBE_TIMEOUT_MS = 10_000;
+const RESTART_PROBE_TIMEOUT_MS = 15_000;
+const STATUS_PROBE_RETRY_DELAYS_MS = [400, 800] as const;
 const WorkerServiceStatusSchema = z.object({
   installed: z.boolean(),
   running: z.boolean(),
@@ -20,6 +21,7 @@ export type WorkerServiceStatus = z.infer<typeof WorkerServiceStatusSchema>;
 function isWorkerRestartConnectionLoss(error: unknown): boolean {
   return error instanceof DomainError && (
     error.code === "mesh_execution_unreachable"
+    || error.code === "mesh_relay_unavailable"
     || error.code === "mesh_execution_session_invalid"
     || error.code === "mesh_execution_session_expired"
     || error.code === "mesh_execution_async_command_not_found"
@@ -55,40 +57,67 @@ function isRecoverableProbeFailure(error: unknown): boolean {
 export async function readWorkerServiceStatus(
   executor: CommandExecutor,
   signal?: AbortSignal,
+  options: { transientRetries?: number } = {},
 ): Promise<WorkerServiceStatus> {
-  const result = await executor.exec("clanky", ["worker", "service", "status"], {
-    signal,
-    timeout: RESTART_PROBE_TIMEOUT_MS,
-    maxOutputBytes: 16 * 1024,
-    logFailures: false,
-  });
-  if (!result.success) {
-    const reason = result.stderr.trim()
-      || "Ensure its service is installed; older automatic workspaces need their launcher upgraded manually.";
-    throw new DomainError(
-      "worker_service_status_failed",
-      `Could not inspect the worker service or workspace loop (exit code ${String(result.exitCode)}). ${reason}`,
-      { details: { exitCode: result.exitCode } },
-    );
+  const maxRetries = Math.max(0, options.transientRetries ?? 0);
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const result = await executor.exec("clanky", ["worker", "service", "status"], {
+        signal,
+        timeout: RESTART_PROBE_TIMEOUT_MS,
+        maxOutputBytes: 16 * 1024,
+        logFailures: false,
+      });
+      if (!result.success) {
+        const reason = result.stderr.trim()
+          || "Ensure its service is installed; older automatic workspaces need their launcher upgraded manually.";
+        throw new DomainError(
+          "worker_service_status_failed",
+          `Could not inspect the worker service or workspace loop (exit code ${String(result.exitCode)}). ${reason}`,
+          { details: { exitCode: result.exitCode } },
+        );
+      }
+      let status: unknown;
+      try {
+        status = JSON.parse(result.stdout);
+      } catch (error) {
+        throw new DomainError(
+          "worker_service_status_invalid",
+          "The worker service status is not valid JSON.",
+          { cause: error },
+        );
+      }
+      const parsed = WorkerServiceStatusSchema.safeParse(status);
+      if (!parsed.success) {
+        throw new DomainError(
+          "worker_service_status_invalid",
+          "The worker service status must report whether it is installed and running.",
+        );
+      }
+      return parsed.data;
+    } catch (error) {
+      if (attempt >= maxRetries || signal?.aborted || !isWorkerRestartConnectionLoss(error)) {
+        throw error;
+      }
+      const delayMs = STATUS_PROBE_RETRY_DELAYS_MS[Math.min(attempt, STATUS_PROBE_RETRY_DELAYS_MS.length - 1)]!;
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        }, delayMs);
+        const onAbort = (): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(new DomainError("mesh_execution_aborted", "The worker status check was aborted."));
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
+    }
   }
-  let status: unknown;
-  try {
-    status = JSON.parse(result.stdout);
-  } catch (error) {
-    throw new DomainError(
-      "worker_service_status_invalid",
-      "The worker service status is not valid JSON.",
-      { cause: error },
-    );
-  }
-  const parsed = WorkerServiceStatusSchema.safeParse(status);
-  if (!parsed.success) {
-    throw new DomainError(
-      "worker_service_status_invalid",
-      "The worker service status must report whether it is installed and running.",
-    );
-  }
-  return parsed.data;
 }
 
 function requireRunningWorker(status: WorkerServiceStatus): void {

@@ -1052,6 +1052,7 @@ export class MeshRelayConnector {
     const offer = parsed.data as MeshRelayStreamOfferFrame;
     const inbound = this.options.inbound;
     if (!inbound) {
+      this.cancelStreamRequest(offer.requestId);
       this.log.warn("Discarding a Mesh relay offer with no inbound handler", {
         streamId: offer.streamId,
         logger: this.log,
@@ -1063,23 +1064,31 @@ export class MeshRelayConnector {
       this.close(4400, "Mesh relay connection has no validated origin");
       return;
     }
+    let streamOpened = false;
     const context: MeshRelayOfferContext = {
       relayUrl,
-      openDataStream: async () => await openMeshRelayDataStream({
-        relayUrl,
-        ticket: offer.ticket,
-        credential: offer.credential,
-        requestId: offer.requestId,
-        streamId: offer.streamId,
-        protocolVersion: offer.protocolVersion,
-        ...(this.options.socketFactory
-          ? { socketFactory: this.options.socketFactory }
-          : {}),
-      }),
+      openDataStream: async () => {
+        const opened = await openMeshRelayDataStream({
+          relayUrl,
+          ticket: offer.ticket,
+          credential: offer.credential,
+          requestId: offer.requestId,
+          streamId: offer.streamId,
+          protocolVersion: offer.protocolVersion,
+          ...(this.options.socketFactory
+            ? { socketFactory: this.options.socketFactory }
+            : {}),
+        });
+        streamOpened = true;
+        return opened;
+      },
       reportStatus: (status: number) => this.reportStreamStatus(offer.streamId, status),
     };
     void inbound.handleOffer(offer, context)
       .catch((error: unknown) => {
+        if (!streamOpened) {
+          this.cancelStreamRequest(offer.requestId);
+        }
         this.log.warn("Mesh relay inbound stream failed", {
           streamId: offer.streamId,
           path: new URL(offer.path, "https://mesh.invalid").pathname,

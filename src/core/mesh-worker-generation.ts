@@ -76,6 +76,8 @@ export async function describeMeshWorkerGeneration(
   };
 }
 
+const MESH_WORKER_GENERATION_DISCOVERY_TIMEOUT_MS = 20_000;
+
 export async function discoverMeshWorkerGeneration(worker: MeshWorkerRegistration, signal?: AbortSignal, fetch?: typeof globalThis.fetch): Promise<MeshProtocolVersion> {
   const versions = await meshRouteSupportedProtocolVersions(worker.route);
   if (versions.length === 0) {
@@ -85,7 +87,7 @@ export async function discoverMeshWorkerGeneration(worker: MeshWorkerRegistratio
   const controller = new AbortController();
   const abort = (): void => controller.abort(signal?.reason);
   if (signal?.aborted) abort(); else signal?.addEventListener("abort", abort, { once: true });
-  const timer = setTimeout(() => controller.abort(), 10_000);
+  const timer = setTimeout(() => controller.abort(), MESH_WORKER_GENERATION_DISCOVERY_TIMEOUT_MS);
   try {
     await refreshWorkerTlsPin(worker, controller.signal);
     const response = await requestMeshPeer(worker.route, "api/mesh/internal/protocol", {
@@ -222,7 +224,11 @@ export async function discoverMeshWorkerGeneration(worker: MeshWorkerRegistratio
       throw new DomainError("mesh_execution_aborted", "Worker generation discovery was aborted.", { cause: error });
     }
     if (controller.signal.aborted) {
-      throw new DomainError("mesh_execution_unreachable", "Worker generation discovery timed out after 10 seconds.", { cause: error });
+      throw new DomainError(
+        "mesh_execution_unreachable",
+        `Worker generation discovery timed out after ${String(MESH_WORKER_GENERATION_DISCOVERY_TIMEOUT_MS / 1_000)} seconds.`,
+        { cause: error },
+      );
     }
     if (error instanceof DomainError) throw error;
     throw new DomainError("mesh_execution_unreachable", `Worker generation discovery could not complete. ${describeMeshTransportFailure(error)}`, { cause: error });

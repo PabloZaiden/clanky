@@ -81,8 +81,40 @@ import type { HarnessAdapter } from "@/shared/settings";
 
 const log = createLogger("core:mesh-command-executor-client");
 const MAX_QUEUED_EXECUTION_REQUESTS = 1024 * 1024;
+const MESH_EXECUTION_TRANSIENT_RETRY_DELAYS_MS = [300, 700] as const;
 
 type MeshDispatchHooks = Pick<CommandOptions, "beforeDispatch"> & { onDispatch?: () => void };
+
+function isTransientMeshConnectionError(error: unknown): boolean {
+  return error instanceof DomainError && (
+    error.code === "mesh_execution_unreachable"
+    || error.code === "mesh_relay_unavailable"
+    || (error.code === "mesh_execution_request_failed"
+      && [502, 503, 504].includes(Number(error.details["status"])))
+  );
+}
+
+async function waitForMeshRetryDelay(delayMs: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    throw new DomainError("mesh_execution_aborted", "The mesh execution request was aborted.");
+  }
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, delayMs);
+    const onAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new DomainError("mesh_execution_aborted", "The mesh execution request was aborted."));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 interface MeshRequestWaiter {
   resolve(release: () => void): void;
@@ -470,6 +502,32 @@ export class MeshCommandExecutorClient {
   }
 
   private async openSessionInternal(generation: number, signal: AbortSignal): Promise<void> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await this.openSessionAttempt(generation, signal);
+        return;
+      } catch (error) {
+        if (
+          attempt >= MESH_EXECUTION_TRANSIENT_RETRY_DELAYS_MS.length
+          || signal.aborted
+          || generation !== this.sessionGeneration
+          || !isTransientMeshConnectionError(error)
+        ) {
+          throw error;
+        }
+        const delayMs = MESH_EXECUTION_TRANSIENT_RETRY_DELAYS_MS[attempt]!;
+        log.debug("Retrying Mesh execution session establishment after transient failure", {
+          executionNodeId: this.executionNodeId,
+          attempt: attempt + 1,
+          delayMs,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        await waitForMeshRetryDelay(delayMs, signal);
+      }
+    }
+  }
+
+  private async openSessionAttempt(generation: number, signal: AbortSignal): Promise<void> {
     throwIfMeshSessionOpeningAborted(signal);
     const identity = await ensureLocalMeshNodeIdentity();
     if (
@@ -1176,7 +1234,16 @@ export class MeshCommandExecutorClient {
     options: MeshDispatchHooks & { signal?: AbortSignal; requestId?: string; retry?: boolean } = {},
   ): Promise<MeshExecutionAsyncCommandSnapshot> {
     const { signal, requestId: requestIdOverride } = options;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    let invalidSessionRetries = 0;
+    let preDispatchTransientRetries = 0;
+    let postDispatchRetries = 0;
+    let pendingRetryDelayMs: number | undefined;
+    while (true) {
+      if (pendingRetryDelayMs !== undefined) {
+        const delayMs = pendingRetryDelayMs;
+        pendingRetryDelayMs = undefined;
+        await waitForMeshRetryDelay(delayMs, signal);
+      }
       if (signal?.aborted) {
         throw new DomainError("mesh_execution_aborted", "The mesh execution request was aborted.");
       }
@@ -1197,6 +1264,7 @@ export class MeshCommandExecutorClient {
           requestId,
           ...operation,
         };
+        let dispatchAttempted = false;
         try {
           const response = await this.post(
             "api/mesh/internal/execution/async",
@@ -1209,7 +1277,16 @@ export class MeshCommandExecutorClient {
             MESH_EXECUTION_ASYNC_REQUEST_TIMEOUT_MS,
             "POST",
             this.route,
-            options,
+            {
+              beforeDispatch: async () => {
+                dispatchAttempted = true;
+                await options.beforeDispatch?.();
+              },
+              onDispatch: () => {
+                dispatchAttempted = true;
+                options.onDispatch?.();
+              },
+            },
           );
           commandDispatched = true;
           return parseAsyncCommandSnapshot(readRpcPayload(response, request, "asynchronous command"));
@@ -1217,24 +1294,35 @@ export class MeshCommandExecutorClient {
           commandDispatched ||= error instanceof DomainError
             && error.details["requestDispatched"] === true;
           const invalidSession = isInvalidSessionError(error);
+          if (invalidSession && invalidSessionRetries < 1 && !signal?.aborted) {
+            invalidSessionRetries += 1;
+            if (this.session === session) this.session = null;
+            continue;
+          }
           if (
-            attempt === 0
+            !dispatchAttempted
+            && !commandDispatched
             && !signal?.aborted
+            && preDispatchTransientRetries < MESH_EXECUTION_TRANSIENT_RETRY_DELAYS_MS.length
+            && isTransientMeshConnectionError(error)
+          ) {
+            pendingRetryDelayMs = MESH_EXECUTION_TRANSIENT_RETRY_DELAYS_MS[preDispatchTransientRetries]!;
+            preDispatchTransientRetries += 1;
+            continue;
+          }
+          if (
+            postDispatchRetries < 1
+            && !signal?.aborted
+            && options.retry !== false
             && error instanceof DomainError
             && (
-              invalidSession
-              || (
-                options.retry !== false
-                && (
-                  error.code === "mesh_execution_unreachable"
-                  || error.code === "mesh_execution_response_invalid"
-                  || (error.code === "mesh_execution_request_failed"
-                    && [502, 503, 504].includes(Number(error.details["status"])))
-                )
-              )
+              error.code === "mesh_execution_unreachable"
+              || error.code === "mesh_execution_response_invalid"
+              || (error.code === "mesh_execution_request_failed"
+                && [502, 503, 504].includes(Number(error.details["status"])))
             )
           ) {
-            if (invalidSession && this.session === session) this.session = null;
+            postDispatchRetries += 1;
             continue;
           }
           throw error;
@@ -1249,8 +1337,6 @@ export class MeshCommandExecutorClient {
         releaseSlot();
       }
     }
-
-    throw new DomainError("mesh_execution_session_invalid", "The mesh execution session is unavailable.");
   }
 
   private async waitForAsyncCommandPoll(signal?: AbortSignal): Promise<void> {
@@ -1705,7 +1791,15 @@ export class MeshCommandExecutorClient {
     signal?: AbortSignal,
     dispatch?: MeshDispatchHooks,
   ): Promise<T> {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    let invalidSessionRetries = 0;
+    let transientRetries = 0;
+    let pendingRetryDelayMs: number | undefined;
+    while (true) {
+      if (pendingRetryDelayMs !== undefined) {
+        const delayMs = pendingRetryDelayMs;
+        pendingRetryDelayMs = undefined;
+        await waitForMeshRetryDelay(delayMs, signal);
+      }
       if (signal?.aborted) {
         throw new DomainError("mesh_execution_aborted", "The mesh execution request was aborted.");
       }
@@ -1732,6 +1826,7 @@ export class MeshCommandExecutorClient {
         if (signal?.aborted) abortHandler();
         this.activeOperationControllers.add(controller);
         this.updateOperationSessionRenewal();
+        let dispatchAttempted = false;
         try {
           if (controller.signal.aborted) throw this.requestAbortedError(controller.signal);
           const response = await this.post(
@@ -1749,7 +1844,16 @@ export class MeshCommandExecutorClient {
               : undefined,
             "POST",
             this.route,
-            dispatch,
+            {
+              beforeDispatch: async () => {
+                dispatchAttempted = true;
+                await dispatch?.beforeDispatch?.();
+              },
+              onDispatch: () => {
+                dispatchAttempted = true;
+                dispatch?.onDispatch?.();
+              },
+            },
           );
           commandDispatched = true;
           return readRpcPayload(response, request, "execution RPC") as T;
@@ -1759,10 +1863,28 @@ export class MeshCommandExecutorClient {
           if (controller.signal.aborted && controller.signal.reason instanceof DomainError) {
             throw controller.signal.reason;
           }
-          if (attempt === 0 && !controller.signal.aborted && !signal?.aborted && isInvalidSessionError(error)) {
+          if (
+            invalidSessionRetries < 1
+            && !controller.signal.aborted
+            && !signal?.aborted
+            && isInvalidSessionError(error)
+          ) {
+            invalidSessionRetries += 1;
             if (this.session === session) {
               this.session = null;
             }
+            continue;
+          }
+          if (
+            !dispatchAttempted
+            && !commandDispatched
+            && !controller.signal.aborted
+            && !signal?.aborted
+            && transientRetries < MESH_EXECUTION_TRANSIENT_RETRY_DELAYS_MS.length
+            && isTransientMeshConnectionError(error)
+          ) {
+            pendingRetryDelayMs = MESH_EXECUTION_TRANSIENT_RETRY_DELAYS_MS[transientRetries]!;
+            transientRetries += 1;
             continue;
           }
           throw error;
@@ -1781,8 +1903,6 @@ export class MeshCommandExecutorClient {
         releaseSlot();
       }
     }
-
-    throw new DomainError("mesh_execution_session_invalid", "The mesh execution session is unavailable.");
   }
 
   async releaseSession(): Promise<void> {
@@ -1949,6 +2069,18 @@ export class MeshCommandExecutorClient {
           details: { ...error.details, requestDispatched },
         });
       }
+      if (signal?.aborted) {
+        throw new DomainError("mesh_execution_aborted", "The mesh execution request was aborted.", {
+          cause: error,
+          details: { requestDispatched },
+        });
+      }
+      if (controller.signal.aborted) {
+        throw new DomainError("mesh_execution_unreachable", "The Mesh execution request timed out.", {
+          cause: error,
+          details: { requestDispatched },
+        });
+      }
       if (isMeshRelayCapacityExceeded(error)) {
         throw new DomainError("mesh_execution_unreachable", "The Mesh relay is temporarily at capacity.", {
           cause: error,
@@ -1958,24 +2090,22 @@ export class MeshCommandExecutorClient {
       if (error instanceof SyntaxError
         || (error instanceof MeshRelayStreamError
           && !isMeshRelayResponseInterrupted(error)
+          && error.code !== "mesh_relay_request_aborted"
+          && error.code !== "mesh_relay_transport_cleanup_failed"
           && ![503, 504].includes(error.status))) {
         throw new DomainError("mesh_execution_response_invalid", "The mesh execution response is invalid.", {
           cause: error,
           details: { requestDispatched },
         });
       }
-      if (signal?.aborted) {
-        throw new DomainError("mesh_execution_aborted", "The mesh execution request was aborted.", {
+      throw new DomainError(
+        "mesh_execution_unreachable",
+        `The selected Mesh execution peer could not be reached. ${describeMeshTransportFailure(error)}`,
+        {
           cause: error,
           details: { requestDispatched },
-        });
-      }
-      throw new DomainError("mesh_execution_unreachable", controller.signal.aborted
-        ? "The Mesh execution request timed out."
-        : `The selected Mesh execution peer could not be reached. ${describeMeshTransportFailure(error)}`, {
-        cause: error,
-        details: { requestDispatched },
-      });
+        },
+      );
     } finally {
       clearTimeout(timeoutId);
       signal?.removeEventListener("abort", abortHandler);
