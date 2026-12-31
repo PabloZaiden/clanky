@@ -303,6 +303,7 @@ export const GitHubReferenceChip = memo(function GitHubReferenceChip({
   deferred = false,
   offset,
   revealFrom,
+  fallback,
 }: {
   kind?: GitHubReferenceQueryKind;
   repository: string | null;
@@ -312,6 +313,7 @@ export const GitHubReferenceChip = memo(function GitHubReferenceChip({
   deferred?: boolean;
   offset?: number;
   revealFrom?: number;
+  fallback?: ReactNode;
 }) {
   const isRun = kind === "run";
   const { ref: visibilityRef, visible } = useGitHubReferenceVisibility(isRun);
@@ -328,9 +330,11 @@ export const GitHubReferenceChip = memo(function GitHubReferenceChip({
     );
   }
 
-  const content = offset !== undefined && revealFrom !== undefined
-    ? renderRevealedText(rawText, offset, revealFrom)
-    : rawText;
+  const content = fallback !== undefined
+    ? fallback
+    : (offset !== undefined && revealFrom !== undefined
+      ? renderRevealedText(rawText, offset, revealFrom)
+      : rawText);
 
   if (isRun) {
     return <span ref={visibilityRef} className="inline">{content}</span>;
