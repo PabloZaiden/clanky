@@ -328,6 +328,8 @@ class HarnessInputReconciliationController {
   private async reconcile(inputId: string, entry: ActiveReconciliation): Promise<void> {
     const controller = new AbortController();
     entry.controller = controller;
+    const requestedReceipt = this.inputs.get(inputId);
+    const requestedReceiptKey = requestedReceipt ? this.receiptKey(requestedReceipt) : undefined;
     const currentStatus = this.statuses.get(inputId);
     this.setStatus(inputId, {
       admission: this.getAdmission(inputId),
@@ -360,10 +362,19 @@ class HarnessInputReconciliationController {
     } catch (error) {
       if (controller.signal.aborted || this.disposed) return;
       if (isApiErrorCode(error, "harness_input_not_found")) {
-        const receipt = this.inputs.get(inputId);
-        if (receipt) this.missingReceipts.set(inputId, this.receiptKey(receipt));
-        this.active.delete(inputId);
+        const currentReceipt = this.inputs.get(inputId);
+        const currentReceiptKey = currentReceipt ? this.receiptKey(currentReceipt) : undefined;
         this.setStatus(inputId, { admission: this.getAdmission(inputId) });
+        if (currentReceiptKey && currentReceiptKey !== requestedReceiptKey) {
+          entry.failedAttempts = 0;
+          entry.unresolvedAttempts = 0;
+          entry.nextAttemptAt = Date.now();
+          return;
+        }
+        if (requestedReceiptKey && currentReceiptKey === requestedReceiptKey) {
+          this.missingReceipts.set(inputId, requestedReceiptKey);
+        }
+        this.active.delete(inputId);
         this.refreshInputs.add(inputId);
         return;
       }
