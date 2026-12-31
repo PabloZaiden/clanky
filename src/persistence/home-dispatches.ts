@@ -7,6 +7,7 @@ import {
   type HomeDispatchStatus,
   type HomeDispatchWorkspaceChoice,
   type MessageAttachment,
+  type PersistedRemoteExecutionTarget,
 } from "@/shared";
 import type { ExecutionHostBinding } from "@/shared/execution-host";
 import { getSqlConnection, getSqlExecutor } from "./database";
@@ -32,6 +33,7 @@ export function homeDispatchesSchema(dialect: SqlDialect): string[] {
       ephemeral_chat_id ${t},
       temp_dir ${t},
       ephemeral_host_json ${t},
+      pending_remote_release_json ${t},
       origin_client_id ${t},
       delegated_chats_json ${t} NOT NULL DEFAULT '[]',
       actions_json ${t} NOT NULL DEFAULT '[]',
@@ -139,6 +141,24 @@ export async function migrateHomeDispatchesPostgres(tx: SqlExecutor): Promise<vo
   );
 }
 
+export function migrateHomeDispatchPendingRemoteReleaseSqlite(db: Database): void {
+  const table = db.query(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'home_dispatches'",
+  ).get();
+  if (!table) return;
+  const columns = (db.query("PRAGMA table_info(home_dispatches)").all() as Array<{ name: string }>)
+    .map((column) => column.name);
+  if (!columns.includes("pending_remote_release_json")) {
+    db.run("ALTER TABLE home_dispatches ADD COLUMN pending_remote_release_json TEXT");
+  }
+}
+
+export async function migrateHomeDispatchPendingRemoteReleasePostgres(tx: SqlExecutor): Promise<void> {
+  await tx.run(
+    'ALTER TABLE home_dispatches ADD COLUMN IF NOT EXISTS pending_remote_release_json TEXT COLLATE "C"',
+  );
+}
+
 export interface PersistedHomeDispatchRow {
   id: string;
   user_id: string;
@@ -148,6 +168,7 @@ export interface PersistedHomeDispatchRow {
   ephemeral_chat_id: string | null;
   temp_dir: string | null;
   ephemeral_host_json: string | null;
+  pending_remote_release_json: string | null;
   origin_client_id: string | null;
   delegated_chats_json: string;
   actions_json: string;
@@ -167,6 +188,7 @@ export interface StoredHomeDispatch {
   ephemeralChatId: string | null;
   tempDir: string | null;
   ephemeralHostBinding: ExecutionHostBinding | null;
+  pendingRemoteRelease: PersistedRemoteExecutionTarget | null;
 }
 
 function parseJsonArray<T>(raw: string): T[] {
@@ -188,12 +210,35 @@ function parseHostBinding(raw: string | null): ExecutionHostBinding | null {
   }
 }
 
+function parsePendingRemoteRelease(raw: string | null): PersistedRemoteExecutionTarget | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as PersistedRemoteExecutionTarget | null;
+    if (
+      !parsed
+      || typeof parsed !== "object"
+      || typeof parsed.chatId !== "string"
+      || parsed.chatId.length === 0
+      || typeof parsed.directory !== "string"
+      || !parsed.binding
+      || typeof parsed.binding !== "object"
+      || typeof parsed.binding.nativeId !== "string"
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 function mapRow(row: PersistedHomeDispatchRow): StoredHomeDispatch {
   return {
     userId: row.user_id,
     ephemeralChatId: row.ephemeral_chat_id,
     tempDir: row.temp_dir,
     ephemeralHostBinding: parseHostBinding(row.ephemeral_host_json),
+    pendingRemoteRelease: parsePendingRemoteRelease(row.pending_remote_release_json),
     record: {
       id: row.id,
       status: row.status,
@@ -221,20 +266,32 @@ export async function insertHomeDispatch(input: {
   originClientId: string | null;
   status?: HomeDispatchStatus;
   createdAt?: string;
+  ephemeralChatId?: string | null;
+  tempDir?: string | null;
+  ephemeralHostBinding?: ExecutionHostBinding | null;
+  pendingRemoteRelease?: PersistedRemoteExecutionTarget | null;
+  completedAt?: string | null;
+  dismissedAt?: string | null;
 }, executor?: SqlExecutor): Promise<StoredHomeDispatch> {
   const now = input.createdAt ?? new Date().toISOString();
   const status: HomeDispatchStatus = input.status ?? "routing";
+  const ephemeralChatId = input.ephemeralChatId ?? null;
+  const tempDir = input.tempDir ?? null;
+  const ephemeralHostBinding = input.ephemeralHostBinding ?? null;
+  const pendingRemoteRelease = input.pendingRemoteRelease ?? null;
+  const completedAt = input.completedAt ?? null;
+  const dismissedAt = input.dismissedAt ?? null;
   const db = executor ?? getSqlExecutor();
   await db.run(
     `
       INSERT INTO home_dispatches (
         id, user_id, status, prompt, attachments_json,
-        ephemeral_chat_id, temp_dir, ephemeral_host_json, origin_client_id,
+        ephemeral_chat_id, temp_dir, ephemeral_host_json, pending_remote_release_json, origin_client_id,
         delegated_chats_json, actions_json, workspace_choices_json,
         fallback_to_quick_chat, is_transient_single_chat, error_message,
         created_at, updated_at, completed_at, dismissed_at
       )
-      VALUES ($1, $2, $3, $4, $5, NULL, NULL, NULL, $6, '[]', '[]', '[]', 0, 0, NULL, $7, $7, NULL, NULL)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '[]', '[]', '[]', 0, 0, NULL, $11, $11, $12, $13)
     `,
     [
       input.id,
@@ -242,15 +299,22 @@ export async function insertHomeDispatch(input: {
       status,
       input.prompt,
       JSON.stringify(input.attachments),
+      ephemeralChatId,
+      tempDir,
+      ephemeralHostBinding ? JSON.stringify(ephemeralHostBinding) : null,
+      pendingRemoteRelease ? JSON.stringify(pendingRemoteRelease) : null,
       input.originClientId,
       now,
+      completedAt,
+      dismissedAt,
     ],
   );
   return {
     userId: input.userId,
-    ephemeralChatId: null,
-    tempDir: null,
-    ephemeralHostBinding: null,
+    ephemeralChatId,
+    tempDir,
+    ephemeralHostBinding,
+    pendingRemoteRelease,
     record: {
       id: input.id,
       status,
@@ -264,8 +328,8 @@ export async function insertHomeDispatch(input: {
       errorMessage: null,
       createdAt: now,
       updatedAt: now,
-      completedAt: null,
-      dismissedAt: null,
+      completedAt,
+      dismissedAt,
     },
   };
 }
@@ -326,6 +390,7 @@ export async function listHomeDispatchesPendingCleanup(
       WHERE status = 'routing'
          OR ephemeral_chat_id IS NOT NULL
          OR temp_dir IS NOT NULL
+         OR pending_remote_release_json IS NOT NULL
       ORDER BY created_at ASC
     `,
   );
@@ -355,6 +420,7 @@ export interface UpdateHomeDispatchInput {
   ephemeralChatId?: string | null;
   tempDir?: string | null;
   ephemeralHostBinding?: ExecutionHostBinding | null;
+  pendingRemoteRelease?: PersistedRemoteExecutionTarget | null;
   delegatedChats?: HomeDispatchDelegatedChat[];
   actions?: HomeDispatchActionSummary[];
   workspaceChoices?: HomeDispatchWorkspaceChoice[];
@@ -389,6 +455,9 @@ export async function updateHomeDispatch(
   const ephemeralHostBinding = patch.ephemeralHostBinding !== undefined
     ? patch.ephemeralHostBinding
     : current.ephemeralHostBinding;
+  const pendingRemoteRelease = patch.pendingRemoteRelease !== undefined
+    ? patch.pendingRemoteRelease
+    : current.pendingRemoteRelease;
   const delegatedChats = patch.delegatedChats ?? current.record.delegatedChats;
   const actions = patch.actions ?? current.record.actions;
   const workspaceChoices = patch.workspaceChoices ?? current.record.workspaceChoices;
@@ -412,13 +481,14 @@ export async function updateHomeDispatch(
   const isTransientSingleChat = isSingleChatHomeDispatch(nextRecord) ? 1 : 0;
 
   const whereClause = options?.unlessStatus
-    ? "WHERE id = $14 AND user_id = $15 AND status != $16"
-    : "WHERE id = $14 AND user_id = $15";
+    ? "WHERE id = $15 AND user_id = $16 AND status != $17"
+    : "WHERE id = $15 AND user_id = $16";
   const params = [
     status,
     ephemeralChatId,
     tempDir,
     ephemeralHostBinding ? JSON.stringify(ephemeralHostBinding) : null,
+    pendingRemoteRelease ? JSON.stringify(pendingRemoteRelease) : null,
     JSON.stringify(delegatedChats),
     JSON.stringify(actions),
     JSON.stringify(workspaceChoices),
@@ -440,15 +510,16 @@ export async function updateHomeDispatch(
           ephemeral_chat_id = $2,
           temp_dir = $3,
           ephemeral_host_json = $4,
-          delegated_chats_json = $5,
-          actions_json = $6,
-          workspace_choices_json = $7,
-          fallback_to_quick_chat = $8,
-          is_transient_single_chat = $9,
-          error_message = $10,
-          updated_at = $11,
-          completed_at = $12,
-          dismissed_at = $13
+          pending_remote_release_json = $5,
+          delegated_chats_json = $6,
+          actions_json = $7,
+          workspace_choices_json = $8,
+          fallback_to_quick_chat = $9,
+          is_transient_single_chat = $10,
+          error_message = $11,
+          updated_at = $12,
+          completed_at = $13,
+          dismissed_at = $14
       ${whereClause}
     `,
     params,
@@ -463,6 +534,7 @@ export async function updateHomeDispatch(
     ephemeralChatId,
     tempDir,
     ephemeralHostBinding,
+    pendingRemoteRelease,
     record: nextRecord,
   };
 }
@@ -487,7 +559,7 @@ export async function claimHomeDispatchStatusTransition(
 }> {
   return getSqlConnection().transaction(async (tx) => {
     const current = await loadHomeDispatch(userId, id, tx);
-    if (!current) return { outcome: "not_found" as const };
+    if (!current || current.record.dismissedAt) return { outcome: "not_found" as const };
     if (!allowedStatuses.includes(current.record.status)) {
       return { outcome: "invalid_state" as const, current };
     }
@@ -559,7 +631,7 @@ export async function claimHomeDispatchChoice(
 }> {
   return getSqlConnection().transaction(async (tx) => {
     const current = await loadHomeDispatch(userId, id, tx);
-    if (!current) return { outcome: "not_found" as const };
+    if (!current || current.record.dismissedAt) return { outcome: "not_found" as const };
     if (current.record.status !== "needs_workspace") {
       return { outcome: "invalid_state" as const };
     }

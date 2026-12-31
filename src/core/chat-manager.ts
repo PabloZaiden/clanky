@@ -532,6 +532,17 @@ export class ChatManager {
     return this.services.lifecycle.deleteChat(chatId);
   }
 
+  async purgeHomeDispatchChat(chatId: string): Promise<{ deleted: boolean; runtimeCleaned: boolean }> {
+    return this.services.lifecycle.purgeHomeDispatchChat(chatId);
+  }
+
+  async releasePersistedRemoteExecution(
+    target: import("@/shared").PersistedRemoteExecutionTarget,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    return this.services.session.releasePersistedRemoteExecution(target, signal);
+  }
+
   listUsageStats(options: StatsQuery) { return listUsageStats(options); }
   listChatTotals(options: ChatTotalsQuery) { return listChatTotals(options); }
   listTrash(options: ChatTrashQuery) { return this.services.trash.list(options); }

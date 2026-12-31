@@ -36,7 +36,7 @@ import type { MessageAttachment } from "@/shared/message-attachments";
 import type { Workspace } from "@/shared/workspace";
 import type { HarnessActivitySnapshot, HarnessActivityStopResult, HarnessCapabilities, HarnessInputAdmission, HarnessUsageReadOptions } from "@/shared/harness-control";
 import type { SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
-import type { QueuedChatMessage } from "@/shared/chat";
+import type { PersistedRemoteExecutionTarget, QueuedChatMessage } from "@/shared/chat";
 import type { ChatTrashService } from "./chat-trash-service";
 import type { CliSessionImportService } from "./cli-session-import-service";
 import type { LiveTranscriptState } from "./transcript-stream-projection";
@@ -287,6 +287,10 @@ export interface ChatSessionPort {
   prewarmChatBackend(chat: Chat, workingDirectory?: ChatDirectoryResolution): void;
   cancelPrewarm(chatId: string, options?: { disconnectIfUnused?: boolean }): Promise<void>;
   releaseIdleChat(chatId: string): Promise<boolean>;
+  releasePersistedRemoteExecution(
+    target: PersistedRemoteExecutionTarget,
+    signal?: AbortSignal,
+  ): Promise<void>;
   shutdown(): Promise<void>;
   ensureBackendConnected(
     chat: Chat,
@@ -404,6 +408,7 @@ export interface ChatLifecyclePort {
   updateChat(chatId: string, updates: ChatConfigUpdates): Promise<Chat | null>;
   markChatDone(chatId: string): Promise<Chat | null>;
   deleteChat(chatId: string): Promise<boolean>;
+  purgeHomeDispatchChat(chatId: string): Promise<{ deleted: boolean; runtimeCleaned: boolean }>;
   deleteChatWithParentLifecycleLockHeld(
     chatId: string,
     options?: { emitDeleted?: boolean },

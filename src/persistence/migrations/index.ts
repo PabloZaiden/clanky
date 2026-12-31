@@ -15,7 +15,10 @@ import { isIntrospectableTableName } from "../schema-inventory";
 import { chatRetentionSchema } from "../chat-retention-schema";
 import { automationWorkflowSchema } from "../automations/schema";
 import { chatAgentProfileSchema } from "../chat-agent-bundles";
-import { migrateHomeDispatchesSqlite } from "../home-dispatches";
+import {
+  migrateHomeDispatchPendingRemoteReleaseSqlite,
+  migrateHomeDispatchesSqlite,
+} from "../home-dispatches";
 import { migrateLiveVoiceContextsSqlite } from "../live-voice-contexts";
 import { repairConsolidatedSchema } from "./consolidated-schema-repair";
 import { getMessageAttachmentKind } from "@/shared/message-attachments";
@@ -1261,6 +1264,13 @@ export const migrations: Migration[] = [
     name: "add_live_voice_contexts",
     up(db) {
       migrateLiveVoiceContextsSqlite(db);
+    },
+  },
+  {
+    version: 130,
+    name: "add_home_dispatch_pending_remote_release",
+    up(db) {
+      migrateHomeDispatchPendingRemoteReleaseSqlite(db);
     },
   },
 ];
