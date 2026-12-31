@@ -31,7 +31,8 @@ import { prepareControlOperationFiles } from "./control-operation-files";
 import { getExecutionHostByRef } from "../persistence/execution-hosts";
 
 export const CONTROL_INTERACTION_TAG = "clanky-control-interaction";
-const WORKSPACE_RESOURCES = new Set(["chat", "workspace"]);
+const WORKSPACE_RESOURCES = new Set(["chat", "retained-chat", "workspace"]);
+const WORKSPACE_ACTIONS = new Set(["work", "scratchpad", "retained-chat-list", "retained-chat-search"]);
 const EPHEMERAL_BLOCKED_TAGS = new Set(["files", "execution", "terminal"]);
 const EPHEMERAL_BLOCKED_PATH_RE = /\/(?:files|filesystem|exec|terminal|diff|plan|status-file|attachments\/upload)(?:\/|$)/;
 const LIVE_VOICE_BLOCKED_TAGS = new Set(["secrets"]);
@@ -251,7 +252,7 @@ export class ControlOperationAuthority implements OperationAuthority {
         && this.current.managedContext?.contextType === "chat";
     }
     return !!delegation && WORKSPACE_RESOURCES.has(delegation.resource)
-      && (delegation.action === "work" || delegation.action === "scratchpad");
+      && WORKSPACE_ACTIONS.has(delegation.action);
   };
 
   refresh(next: OperationAuthority): void {

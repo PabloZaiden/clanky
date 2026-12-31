@@ -12,11 +12,25 @@ import {
 } from "@/shared/collaboration-reference";
 import { MESSAGE_ATTACHMENT_MAX_PROMPT_BYTES } from "@/shared/message-attachments";
 import { ChatTrashPageSchema, ChatTrashQuerySchema, type ChatTrashPage } from "@/contracts/schemas/chat-trash";
+import {
+  RetainedChatSearchPageSchema,
+  RetainedChatSearchQuerySchema,
+  RetainedChatsPageSchema,
+  RetainedChatsQuerySchema,
+  type RetainedChatSearchPage,
+  type RetainedChatsPage,
+} from "@/contracts/schemas/retained-chats";
 import { WorkCollectionReadOptionsSchema } from "@/contracts/schemas/resource-read";
 import type { CollaborationRouteOperation } from "@/shared/collaboration-operation";
 import type { WorkspaceConnectionStatus } from "@/shared/collaboration";
 import { sha256Text } from "@/shared/hash";
 import { mergeChatTrashPages, trashCursorForSource } from "./trash-pagination";
+import {
+  mergeRetainedChatSearchPages,
+  mergeRetainedChatsPages,
+  retainedChatSearchCursorForSource,
+  retainedChatsCursorForSource,
+} from "./retained-chat-pagination";
 import { DomainError, isDomainError } from "../../domain/domain-error";
 import { qualifyWorkspaceResponse } from "./response";
 import { compactResource, isReadRecord, readBytes } from "./resource-read";
@@ -79,6 +93,16 @@ function sourceReadUrl(url: URL, action: RouteDelegationMetadata["action"], conn
     if (cursor) result.searchParams.set("cursor", trashCursorForSource(cursor, connectionId));
     return result;
   }
+  if (action === "retained-chat-list") {
+    const cursor = result.searchParams.get("cursor");
+    if (cursor) result.searchParams.set("cursor", retainedChatsCursorForSource(cursor, connectionId));
+    return result;
+  }
+  if (action === "retained-chat-search") {
+    const cursor = result.searchParams.get("cursor");
+    if (cursor) result.searchParams.set("cursor", retainedChatSearchCursorForSource(cursor, connectionId));
+    return result;
+  }
   if (result.searchParams.get("view") === "conversation") return result;
   for (const key of VIEW_OPTIONS) result.searchParams.delete(key);
   return result;
@@ -129,6 +153,7 @@ async function forwardWorkspaceOperation(input: CollaborationForwardContext & {
     const qualify = (value: unknown) => {
       const qualified = qualifyWorkspaceResponse(value, {
         resource: delegation.resource,
+        action: delegation.action,
         controllerName: runtime.connection.name ?? "Shared controller",
         qualify: (resourceKind, resourceId) => encodeCollaborationResourceReference({
           connectionId, resourceKind, resourceId,
@@ -243,6 +268,10 @@ export class CollaborationFederationClient {
     }
     let source: unknown[] = [];
     let trash: ChatTrashPage | undefined = delegation.action === "trash-list" ? { items: [], nextCursor: null } : undefined;
+    let retainedChats: RetainedChatsPage | undefined = delegation.action === "retained-chat-list"
+      ? { items: [], nextCursor: null } : undefined;
+    let retainedSearch: RetainedChatSearchPage | undefined = delegation.action === "retained-chat-search"
+      ? { items: [], nextCursor: null } : undefined;
     let headers = new Headers();
     if (local) {
       const localUrl = sourceReadUrl(url, delegation.action);
@@ -257,6 +286,18 @@ export class CollaborationFederationClient {
         if (!page.success) throw new DomainError("collaboration_response_invalid", "The Trash page is invalid.");
         source = page.data.items;
         trash = page.data;
+      } else if (retainedChats) {
+        const value = await jsonResponse(localResponse);
+        const page = RetainedChatsPageSchema.safeParse(value);
+        if (!page.success) throw new DomainError("collaboration_response_invalid", "The retained chats page is invalid.");
+        source = page.data.items;
+        retainedChats = page.data;
+      } else if (retainedSearch) {
+        const value = await jsonResponse(localResponse);
+        const page = RetainedChatSearchPageSchema.safeParse(value);
+        if (!page.success) throw new DomainError("collaboration_response_invalid", "The retained chat search page is invalid.");
+        source = page.data.items;
+        retainedSearch = page.data;
       } else {
         const value = await jsonResponse(localResponse);
         if (!Array.isArray(value)) throw new DomainError("collaboration_response_invalid", "The local collection is invalid.");
@@ -264,7 +305,7 @@ export class CollaborationFederationClient {
       }
     }
     return await mergeCollections({
-      source, trash, active, url, remote, resolved, headers,
+      source, trash, retainedChats, retainedSearch, active, url, remote, resolved, headers,
       signal: request.signal, operation: match.operation.path, options: this.options, head: request.method === "HEAD",
     });
   }
@@ -280,6 +321,8 @@ async function mergeCollections(input: {
   operation: string;
   head: boolean;
   trash?: ChatTrashPage;
+  retainedChats?: RetainedChatsPage;
+  retainedSearch?: RetainedChatSearchPage;
   options: CollaborationFederationOptions;
   remote(connectionId: string, source: WorkspaceSourceRequest, signal?: AbortSignal): Promise<Response>;
 }): Promise<Response> {
@@ -288,6 +331,8 @@ async function mergeCollections(input: {
   if (bytes > MAX_COLLECTION_BYTES) throw new DomainError("collaboration_response_too_large", "The unified collection exceeds its transfer budget.");
   const results: unknown[][] = [];
   const trashPages: ChatTrashPage[] = [];
+  const retainedChatPages: RetainedChatsPage[] = [];
+  const retainedSearchPages: RetainedChatSearchPage[] = [];
   const deadline = new AbortController();
   const timeout = setTimeout(() => deadline.abort(), 20_000);
   let next = 0;
@@ -305,9 +350,23 @@ async function mergeCollections(input: {
         return;
       }
       const raw = await jsonResponse(response, MAX_COLLECTION_BYTES);
-      const page = input.trash ? ChatTrashPageSchema.safeParse(raw) : undefined;
-      if (page && !page.success) throw new DomainError("collaboration_response_invalid", "The shared Trash page is invalid.");
-      const value = page?.success ? page.data.items : raw;
+      let value: unknown = raw;
+      if (input.trash) {
+        const page = ChatTrashPageSchema.safeParse(raw);
+        if (!page.success) throw new DomainError("collaboration_response_invalid", "The shared Trash page is invalid.");
+        value = page.data.items;
+        trashPages.push(page.data);
+      } else if (input.retainedChats) {
+        const page = RetainedChatsPageSchema.safeParse(raw);
+        if (!page.success) throw new DomainError("collaboration_response_invalid", "The shared retained chats page is invalid.");
+        value = page.data.items;
+        retainedChatPages.push(page.data);
+      } else if (input.retainedSearch) {
+        const page = RetainedChatSearchPageSchema.safeParse(raw);
+        if (!page.success) throw new DomainError("collaboration_response_invalid", "The shared retained chat search page is invalid.");
+        value = page.data.items;
+        retainedSearchPages.push(page.data);
+      }
       if (!Array.isArray(value)) throw new DomainError("collaboration_response_invalid", "The shared collection is invalid.");
       const size = readBytes(value);
       if (bytes + size > MAX_COLLECTION_BYTES) {
@@ -315,7 +374,6 @@ async function mergeCollections(input: {
       }
       bytes += size;
       results[index] = value;
-      if (page?.success) trashPages.push(page.data);
       input.options.connections.reportOperation(connection.id, input.operation, null);
     } catch (error) {
       if (input.signal.aborted) return;
@@ -345,8 +403,26 @@ async function mergeCollections(input: {
     headers.set("Content-Type", "application/json;charset=utf-8");
     return new Response(null, { headers });
   }
-  return Response.json(input.trash
-    ? mergeChatTrashPages([input.trash, ...trashPages],
-      ChatTrashQuerySchema.parse(Object.fromEntries(input.url.searchParams)).limit)
-    : filterCollection([...input.source, ...results.flat()], input.url), { headers });
+  if (input.trash) {
+    return Response.json(
+      mergeChatTrashPages([input.trash, ...trashPages],
+        ChatTrashQuerySchema.parse(Object.fromEntries(input.url.searchParams)).limit),
+      { headers },
+    );
+  }
+  if (input.retainedChats) {
+    const parsedQuery = RetainedChatsQuerySchema.parse(Object.fromEntries(input.url.searchParams));
+    return Response.json(
+      mergeRetainedChatsPages([input.retainedChats, ...retainedChatPages], parsedQuery.limit, parsedQuery.sort),
+      { headers },
+    );
+  }
+  if (input.retainedSearch) {
+    const parsedQuery = RetainedChatSearchQuerySchema.parse(Object.fromEntries(input.url.searchParams));
+    return Response.json(
+      mergeRetainedChatSearchPages([input.retainedSearch, ...retainedSearchPages], parsedQuery.limit),
+      { headers },
+    );
+  }
+  return Response.json(filterCollection([...input.source, ...results.flat()], input.url), { headers });
 }

@@ -3,6 +3,8 @@
  */
 export const COLLABORATION_ERROR_MAPPINGS = {
   invalid_trash_cursor: { status: 400, message: "Invalid Trash cursor." },
+  invalid_retained_chat_cursor: { status: 400, message: "Invalid retained chats cursor." },
+  invalid_retained_chat_query: { status: 400, message: "Invalid retained chats query." },
   collaboration_input_invalid: { status: 400 },
   collaboration_identity_invalid: { status: 400 },
   collaboration_invitation_invalid: { status: 400, message: "The workspace invitation is invalid." },

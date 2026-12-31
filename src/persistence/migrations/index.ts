@@ -12,7 +12,7 @@
 import type { Database } from "bun:sqlite";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { isIntrospectableTableName } from "../schema-inventory";
-import { chatRetentionSchema } from "../chat-retention-schema";
+import { chatRetentionIndexes, chatRetentionSchema } from "../chat-retention-schema";
 import { automationWorkflowSchema } from "../automations/schema";
 import { chatAgentProfileSchema } from "../chat-agent-bundles";
 import {
@@ -1271,6 +1271,14 @@ export const migrations: Migration[] = [
     name: "add_home_dispatch_pending_remote_release",
     up(db) {
       migrateHomeDispatchPendingRemoteReleaseSqlite(db);
+    },
+  },
+  {
+    version: 131,
+    name: "add_retained_chat_query_indexes",
+    up(db) {
+      if (!tableExists(db, "retained_chats")) return;
+      for (const statement of chatRetentionIndexes()) db.run(statement);
     },
   },
 ];

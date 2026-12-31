@@ -37,7 +37,11 @@ destroying their history or worktrees. Use `GET /api/trash`,
 `POST /api/trash/:id/restore`, `DELETE /api/trash/:id` and `DELETE /api/trash`
 to list, restore, permanently delete or empty it. Retention is 30 days, checked
 at startup and daily. Automation conversations retain their permanent deletion path.
-See [Chat Trash](chat-trash.md) for pagination, cleanup and recovery semantics.
+After permanent deletion, browse and search retained history read-only with
+`GET /api/retained-chats`, `GET /api/retained-chats/search`,
+`GET /api/retained-chats/:id`, `GET /api/retained-chats/:id/entries` and
+`GET /api/retained-chats/:id/turns`.
+See [Chat Trash](chat-trash.md) for pagination, cleanup, retention and recovery semantics.
 
 ## Saved subagent conversations
 
@@ -78,7 +82,8 @@ ordinary operations. Requests cannot mix local and remote resource references
 or references from different controllers.
 
 Unified collections preserve their existing body shape, including
-`{items,nextCursor}` for Trash. `X-Clanky-Partial: true` means an origin could
+`{items,nextCursor}` for Trash and retained chats (`/api/retained-chats` and
+`/api/retained-chats/search`). `X-Clanky-Partial: true` means an origin could
 not be included; do not interpret the result as a complete inventory. Concrete
 remote-resource failures never fall back to local content. `DELETE /api/trash`
 remains explicitly local; individual restore/delete operations route by chat ID.

@@ -7,7 +7,7 @@ import { z } from "zod";
 import { decodeUtf8Base64Url, encodeJsonBase64Url } from "./encoding";
 
 export const COLLABORATION_RESOURCE_KINDS = [
-  "workspace", "chat", "automation", "automation-run", "terminal", "preview",
+  "workspace", "chat", "retained-chat", "automation", "automation-run", "terminal", "preview",
   "execution-host", "read-item", "attachment",
   "provisioning-job", "worker-update-job", "subagent",
 ] as const;
