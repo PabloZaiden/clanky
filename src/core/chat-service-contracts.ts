@@ -378,6 +378,7 @@ export interface ChatConversationPort {
 export interface ChatInteractionPort {
   recoverProviderLimit(chatId: string, action: "continue" | "schedule" | "cancel"): Promise<Chat>;
   attemptProviderContinuation(chatId: string, interruptionId: string, recovering?: boolean): Promise<Chat | null>;
+  updateAutoContinuePreference(chatId: string, persistConfig: () => Promise<Chat | null>): Promise<Chat | null>;
   beginShutdown(): void;
   shutdown(): Promise<void>;
   replyToQuestion(chatId: string, requestId: string, reply: ReplyToChatQuestionRequest): Promise<Chat>;

@@ -252,11 +252,13 @@ export class ChatStateService implements ChatStatePort {
     config: ChatConfig,
     options?: { expectedName?: string },
   ): Promise<Chat | null> {
-    const saved = await updateChatConfig(chatId, config, options);
-    if (!saved) {
-      return null;
-    }
-    return this.getChat(chatId);
+    return this.mutations.run(chatId, async () => {
+      const saved = await updateChatConfig(chatId, config, options);
+      if (!saved) {
+        return null;
+      }
+      return this.getChat(chatId);
+    });
   }
 
   updateState(
@@ -549,7 +551,9 @@ export class ChatStateService implements ChatStatePort {
       let nextContinuation: typeof attemptingContinuation;
       let prunedInputsForContinuation: ReturnType<typeof pruneSupersededOrphanedInputReceipts> | undefined;
       if (limit && attemptingContinuation) {
-        if (limit.kind === "billing") {
+        if (current.config.autoContinueOnProviderLimit !== true) {
+          nextContinuation = undefined;
+        } else if (limit.kind === "billing") {
           nextContinuation = {
             ...attemptingContinuation,
             status: "paused",
@@ -597,6 +601,8 @@ export class ChatStateService implements ChatStatePort {
           && current.state.harness?.integrity !== "invalid"
           && !candidateInputs?.some((receipt) =>
             receipt.admission.status === "unknown" || receipt.admission.status === "accepted")
+          && !current.state.harness?.questions?.some(isQuestionOpen)
+          && !current.state.pendingPermissionRequests?.some((request) => request.status === "pending")
           && !(current.state.harness?.historyRecovery
             && current.state.harness.historyRecovery.status !== "complete");
         if (eligible) {

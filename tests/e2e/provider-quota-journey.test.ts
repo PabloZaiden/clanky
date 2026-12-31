@@ -14,7 +14,7 @@ interface Chat {
     queuedMessages?: Array<{ id: string; content: string }>;
     harness?: { providerLimit?: {
       kind: string; retryAt?: string;
-      continuation?: { status: string };
+      continuation?: { status: string; reason?: string };
     } };
   };
 }
@@ -322,6 +322,20 @@ test.concurrent("automatic continuation requires quota restoration info while ma
       method: "POST", body: JSON.stringify({ action: "schedule" }),
     }, 409);
     expect(scheduleAttempt.data.error).toBe("harness_unsupported_feature");
+
+    // Enabling auto-continue via PATCH persists a paused continuation with the reason, and cancelling clears both.
+    const enabledViaPatch = (await application.json<Chat>(url, {
+      method: "PATCH", body: JSON.stringify({ autoContinueOnProviderLimit: true }),
+    })).data;
+    expect(enabledViaPatch.config.autoContinueOnProviderLimit).toBe(true);
+    expect(enabledViaPatch.state.harness?.providerLimit?.continuation?.status).toBe("paused");
+    expect(enabledViaPatch.state.harness?.providerLimit?.continuation?.reason).toContain("quota reset or availability info");
+
+    const cancelled = (await application.json<Chat>(`${url}/provider-recovery`, {
+      method: "POST", body: JSON.stringify({ action: "cancel" }),
+    })).data;
+    expect(cancelled.config.autoContinueOnProviderLimit).toBe(false);
+    expect(cancelled.state.harness?.providerLimit?.continuation).toBeUndefined();
 
     // Manual Continue now remains available and sends the pending manual message once.
     await application.json(`${url}/provider-recovery`, {
