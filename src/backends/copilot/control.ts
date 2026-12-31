@@ -42,6 +42,7 @@ export class CopilotControl implements HarnessControl {
       usage: "tokens",
       subscriptionLimits: 1,
       customInstructions: 1,
+      sessionFork: 1,
     };
   }
 

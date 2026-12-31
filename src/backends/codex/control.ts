@@ -57,6 +57,7 @@ export class CodexControl implements HarnessControl {
     usage: "tokens",
     subscriptionLimits: 1,
     customInstructions: 1,
+    sessionFork: 1,
   };
   constructor(private readonly resolve: () => { runtime: CodexRuntime; sessions: CodexSessionService }) {}
 
