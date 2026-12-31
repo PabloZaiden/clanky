@@ -524,6 +524,10 @@ export function OverviewView({
     },
   }] : [], [onNavigate, openWorkspacePicker, showPrivateItems, writableWorkspaces]);
   useHeaderActions({ primary: newChatAction });
+  const knownWorkspaceAutomations = useMemo(
+    () => presented.automations.filter((automation) => workspacesById.has(automation.config.workspaceId)),
+    [presented.automations, workspacesById],
+  );
   const failedJobs = presented.provisioningJobs.filter(({ state }) => state.status === "failed" || state.status === "connection_failed");
   const otherJobs = presented.provisioningJobs.filter((job) => !failedJobs.includes(job));
   const dismissJobs = presented.provisioningJobs.some((job) => isProvisioningJobTerminal(job.state.status)) ? (
@@ -605,7 +609,7 @@ export function OverviewView({
         sidebarWorkspaceGroups={presented.sidebarWorkspaceGroups}
         executionHostNodes={presented.executionHostNodes}
         remoteOnly={remoteOnly}
-        automations={presented.automations}
+        automations={knownWorkspaceAutomations}
         workspaces={allWorkspaces}
         onNavigate={onNavigate}
         getChatActions={getChatActions}
