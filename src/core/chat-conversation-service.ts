@@ -11,6 +11,7 @@ import type { HarnessEvent as AgentEvent } from "@/shared/harness-events";
 import type {
   Chat,
   ChatConfig,
+  ChatMetadata,
   ChatPermissionRequest,
   ChatState,
   ChatStatus,
@@ -1950,30 +1951,42 @@ export class ChatConversationService implements ChatConversationPort {
       throwIfChatStartupAborted(signal);
       if (entry.native!.executing) throw new HarnessError("harness_session_busy", "The native principal is already executing.");
       const admission = { chatId: chat.config.id, binding: entry.native!.binding, inputIds };
-      await this.recordNativePromptAdmission({ ...admission, status: "unknown" });
+      // Persist write-ahead unknown admission before the RPC without broadcasting it during healthy dispatch.
+      const reserved = await this.recordNativePromptAdmission({ ...admission, status: "unknown" });
+      let admissionSettled = false;
       const measurement = activeTurn ? {
         id: activeTurn.message.id, model: chat.config.model, startedAt: createTimestamp(), tools: new Map<string, number>(),
         baseline: harnessActivityService.usageFor(admission.binding, backend)?.snapshot,
         freshSession: entry.native!.freshSession,
       } : undefined;
       try {
-        await runHarnessOperation({
-          adapter: backend.harness.capabilities.adapter, operation: "prompt", conversationId: sessionId,
-        }, () => backend.sendPromptAsync(sessionId, prompt));
+        try {
+          await runHarnessOperation({
+            adapter: backend.harness.capabilities.adapter, operation: "prompt", conversationId: sessionId,
+          }, () => backend.sendPromptAsync(sessionId, prompt));
+        } catch (error) {
+          const isLimitError = isDomainError(error) && Boolean(readProviderLimit(error.code, error.details));
+          if (isHarnessInputValidationError(error) || isLimitError || (isDomainError(error) && (
+            error.code === "harness_session_busy" || error.code === "harness_session_not_found"
+          ))) {
+            await this.recordNativePromptAdmission({ ...admission, status: null });
+            admissionSettled = true;
+          }
+          throw error;
+        }
+        throwIfChatStartupAborted(signal);
+        if (this.activeStreams.get(chat.config.id) !== entry) {
+          throw new HarnessError("harness_transport_closed", "The native conversation changed during admission.");
+        }
+        await onAdmitted?.();
+        admissionSettled = true;
       } catch (error) {
-        const isLimitError = isDomainError(error) && Boolean(readProviderLimit(error.code, error.details));
-        if (isHarnessInputValidationError(error) || isLimitError || (isDomainError(error) && (
-          error.code === "harness_session_busy" || error.code === "harness_session_not_found"
-        ))) {
-          await this.recordNativePromptAdmission({ ...admission, status: null });
+        if (!admissionSettled && reserved) {
+          const current = await this.state.getChatSummary(chat.config.id).catch(() => undefined);
+          this.state.emitChatUpdated(current ?? reserved);
         }
         throw error;
       }
-      throwIfChatStartupAborted(signal);
-      if (this.activeStreams.get(chat.config.id) !== entry) {
-        throw new HarnessError("harness_transport_closed", "The native conversation changed during admission.");
-      }
-      await onAdmitted?.();
       entry.native!.historyPromptContext = historyPromptContext;
       entry.native!.activeTurn = activeTurn;
       entry.native!.measurement = measurement;
@@ -1996,8 +2009,8 @@ export class ChatConversationService implements ChatConversationPort {
     binding: HarnessConversationBinding;
     inputIds: readonly string[];
     status: "unknown" | null;
-  }): Promise<void> {
-    if (inputIds.length === 0) return;
+  }): Promise<ChatMetadata | undefined> {
+    if (inputIds.length === 0) return undefined;
     const updated = await this.state.mutateMetadata(chatId, (current) => {
       if (!current.state.session?.binding) throw new HarnessError("harness_session_not_found", "The native conversation is unavailable.");
       requireMatchingHarnessBindings(binding, current.state.session.binding);
@@ -2015,7 +2028,10 @@ export class ChatConversationService implements ChatConversationPort {
       }
       return { ...current.state, harness: { ...current.state.harness, inputs: receipts } };
     });
-    this.state.emitChatUpdated(updated);
+    if (status === null) {
+      this.state.emitChatUpdated(updated);
+    }
+    return updated;
   }
 
   private runStreamExecution<T>(stream: ActiveChatStream, callback: () => T): T {
