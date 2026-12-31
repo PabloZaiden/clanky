@@ -78,6 +78,7 @@ export function useConversationComposer({
   onDraftChange,
   voice,
   onSubmit,
+  onSubmitAsSideChat,
   onInterrupt,
 }: ConversationComposerProps) {
   const draftPersistence = useMemo(
@@ -560,6 +561,51 @@ export function useConversationComposer({
     await submitMessage();
   }
 
+  async function handleSubmitAsSideChat(): Promise<void> {
+    if (!onSubmitAsSideChat || isSubmitting || externallyBusy || disabled || isVoiceActive) {
+      return;
+    }
+
+    const trimmedMessage = messageRef.current.trim();
+    const currentAttachments = attachmentsRef.current;
+    if (trimmedMessage.length === 0 && currentAttachments.length === 0) {
+      return;
+    }
+
+    setIsSubmitting(true);
+    setSubmissionError(null);
+    onDraftChange?.();
+    try {
+      const succeeded = await onSubmitAsSideChat({
+        message: trimmedMessage.length > 0 ? trimmedMessage : null,
+        model: hasModelChange && selectedModelEnabled ? parsedModel : null,
+        attachments: currentAttachments,
+      });
+      if (!mountedRef.current || succeeded === false) {
+        return;
+      }
+      pendingSubmissionIdRef.current = null;
+      draftPersistence.clear();
+      messageRef.current = "";
+      attachmentsRef.current = [];
+      setMessageState("");
+      setSelectedTemplate("");
+      if (!active) {
+        setSelectedModel("");
+      }
+      setAttachmentsState([]);
+      setAttachmentError(null);
+    } catch (error) {
+      if (mountedRef.current && !isAbortError(error)) {
+        setSubmissionError(error instanceof Error ? error.message : String(error));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setIsSubmitting(false);
+      }
+    }
+  }
+
   async function handleInterrupt(): Promise<void> {
     if (!active || isSubmitting || externallyBusy || disabled) {
       return;
@@ -629,6 +675,7 @@ export function useConversationComposer({
     controlsDisabled,
     attachmentLimitReached: attachments.length >= MESSAGE_ATTACHMENT_LIMIT,
     handleSubmit,
+    handleSubmitAsSideChat,
     handleInterrupt,
     handlePaste,
     handleComposerKeyDown,

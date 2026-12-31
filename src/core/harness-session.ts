@@ -2,7 +2,7 @@
  * Authorizes persisted identities before any adapter attempts native recovery.
  */
 
-import type { AgentSession, Backend, CreateSessionOptions, ResumeSessionOptions } from "../backends/types";
+import type { AgentSession, Backend, CreateSessionOptions, ForkSessionOptions, ResumeSessionOptions } from "../backends/types";
 import { requireMatchingHarnessBinding } from "../backends/harness-binding";
 import { HarnessError } from "../backends/harness-errors";
 import type { HarnessConversationBinding } from "@/shared/harness-control";
@@ -33,6 +33,25 @@ export async function createOwnedHarnessSession(
   context: SessionContext,
 ): Promise<AgentSession> {
   const session = await backend.createSession({ ...options, directory: context.directory, ownership: context });
+  const binding: HarnessConversationBinding = { ...context, adapter: backend.harness.capabilities.adapter, nativeId: session.id };
+  if (session.binding) requireMatchingHarnessBinding(JSON.stringify(session.binding), binding);
+  else throw new HarnessError("harness_session_not_owned", "The native adapter did not return an owned conversation.");
+  return { ...session, binding: {
+    ...binding,
+    ...(session.binding.htmlArtifacts === 1 ? { htmlArtifacts: 1 as const } : {}),
+  } };
+}
+
+export async function forkOwnedHarnessSession(
+  backend: Pick<Backend, "harness" | "forkSession">,
+  sourceSessionId: string,
+  options: ForkSessionOptions,
+  context: SessionContext,
+): Promise<AgentSession> {
+  if (!backend.forkSession) {
+    throw new HarnessError("harness_unsupported_feature", "This harness adapter does not support native session forking.");
+  }
+  const session = await backend.forkSession(sourceSessionId, { ...options, directory: context.directory, ownership: context });
   const binding: HarnessConversationBinding = { ...context, adapter: backend.harness.capabilities.adapter, nativeId: session.id };
   if (session.binding) requireMatchingHarnessBinding(JSON.stringify(session.binding), binding);
   else throw new HarnessError("harness_session_not_owned", "The native adapter did not return an owned conversation.");

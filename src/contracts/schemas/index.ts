@@ -67,6 +67,7 @@ export {
   DiscoverExecutionHostProvidersRequestSchema,
   UpdateChatRequestSchema,
   SendChatMessageRequestSchema,
+  CreateSideChatRequestSchema,
   InterruptChatRequestSchema,
   ReplyToChatPermissionRequestSchema,
   ReconnectChatRequestSchema,

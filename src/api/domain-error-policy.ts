@@ -371,6 +371,9 @@ const API_DOMAIN_ERROR_CODES = {
   workspace_exec_cwd_invalid: true,
   workspace_exec_cwd_not_found: true,
   workspace_exec_output_limit_exceeded: true,
+  side_chat_nesting_not_allowed: true,
+  side_chat_parent_uninitialized: true,
+  queued_message_already_claimed: true,
 } as const;
 
 export type ApiDomainErrorCode = keyof typeof API_DOMAIN_ERROR_CODES;
@@ -596,6 +599,18 @@ const CHAT_EXECUTION_HOST_MAPPINGS = {
   },
   parent_chat_invalid: {
     status: 400,
+    messageFromDetails: (error) => error.message,
+  },
+  side_chat_nesting_not_allowed: {
+    status: 400,
+    messageFromDetails: (error) => error.message,
+  },
+  side_chat_parent_uninitialized: {
+    status: 409,
+    messageFromDetails: (error) => error.message,
+  },
+  queued_message_already_claimed: {
+    status: 409,
     messageFromDetails: (error) => error.message,
   },
   invalid_agent_config: {

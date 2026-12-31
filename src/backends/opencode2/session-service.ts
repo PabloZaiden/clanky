@@ -4,7 +4,7 @@
 
 import type { SessionInfo as NativeSession, OpenCodeClient, OpenCodeEvent } from "@opencode/client";
 import { ClientError } from "@opencode/client";
-import type { AgentSession, ConfigOption, CreateSessionOptions, PromptInput, ResumeSessionOptions } from "../types";
+import type { AgentSession, ConfigOption, CreateSessionOptions, ForkSessionOptions, PromptInput, ResumeSessionOptions } from "../types";
 import { MAX_NATIVE_ACTIVITIES, type HarnessConversationBinding } from "@/shared/harness-control";
 import type { HarnessEventScope } from "@/shared/harness-events";
 import type { HarnessEventHub } from "../harness-event-hub";
@@ -76,6 +76,43 @@ export class OpenCodeSessionService {
       } catch (error) {
         try { await this.dependencies.client.session.remove({ sessionID: native.id }); } catch (cleanupError) {
           throw new AggregateError([error, cleanupError], "Native session creation and rollback failed.");
+        }
+        throw error;
+      }
+    });
+  }
+
+  fork(sourceSessionId: string, options: ForkSessionOptions): Promise<AgentSession> {
+    return this.runOperation(async () => {
+      if (!options.ownership || options.directory !== this.dependencies.directory) {
+        throw new HarnessError("harness_session_not_owned", "Native sessions require matching Clanky ownership.");
+      }
+      await this.ready.promise;
+      const [, model] = await Promise.all([
+        (options.ownership.controlTools || options.ownership.questionPolicy === "interactive" || options.ownership.secretFiles === 1)
+          ? this.dependencies.controlTools.requireAvailable(this.dependencies.client, this.dependencies.directory, this.dependencies.ensureLocationReady)
+          : Promise.resolve(),
+        options.model ? this.dependencies.catalog.requireModel(options.model, undefined, options.providerID) : Promise.resolve(undefined),
+      ]);
+      const native = await this.dependencies.client.session.fork({ sessionID: sourceSessionId });
+      const binding: HarnessConversationBinding = { ...options.ownership, adapter: "opencode2", nativeId: native.id, directory: options.directory };
+      try {
+        await this.dependencies.client.session.update({
+          sessionID: native.id,
+          ...(options.title ? { title: options.title } : {}),
+          permissions: this.questionPermissions(options.ownership),
+          metadata: { "clanky/binding": JSON.stringify(binding) },
+        });
+        if (model) {
+          await this.dependencies.client.session.switchModel({
+            sessionID: native.id,
+            model: { id: model.id, providerID: model.providerID },
+          });
+        }
+        return await this.attach(native, binding, options.customInstructions, { isNewSession: true });
+      } catch (error) {
+        try { await this.dependencies.client.session.remove({ sessionID: native.id }); } catch (cleanupError) {
+          throw new AggregateError([error, cleanupError], "Native session fork and rollback failed.");
         }
         throw error;
       }

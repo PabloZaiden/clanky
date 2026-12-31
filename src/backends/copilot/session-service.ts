@@ -5,7 +5,7 @@
 import { approveAll, convertMcpCallToolResult, ToolSet, type CopilotSession, type SessionOptionsBase, type Tool } from "@microsoft/copilot-sdk";
 import type { AutomationProviderTools } from "@/contracts/schemas/automation";
 import { permitsTool, referencedTools } from "@/shared/automation-workflow";
-import type { AgentSession, CreateSessionOptions, ResumeSessionOptions, ConfigOption, PromptInput } from "../types";
+import type { AgentSession, CreateSessionOptions, ForkSessionOptions, ResumeSessionOptions, ConfigOption, PromptInput } from "../types";
 import type { HarnessConversationBinding } from "@/shared/harness-control";
 import type { ClankyControlContext } from "@/shared/clanky-control";
 import { ClankyControlToolService, type ClankyControlToolDefinition } from "../clanky-control-tools";
@@ -241,6 +241,43 @@ export class CopilotSessionService {
 
   create(options: CreateSessionOptions): Promise<AgentSession> {
     return this.runOperation(() => this.createNative(options));
+  }
+
+  fork(sourceSessionId: string, options: ForkSessionOptions): Promise<AgentSession> {
+    return this.runOperation(() => this.forkNative(sourceSessionId, options));
+  }
+
+  private async forkNative(sourceSessionId: string, options: ForkSessionOptions): Promise<AgentSession> {
+    if (!options.ownership) throw new HarnessError("harness_session_not_owned", "Native conversations require Clanky ownership.");
+    if (options.directory !== this.runtime.directory) throw new HarnessError("harness_session_not_owned", "Native conversations must use their selected execution host directory.");
+    const [choice, { sessionOptions, verify }] = await Promise.all([
+      options.model ? this.catalog.requireModel(options.model) : Promise.resolve(undefined),
+      this.sessionOptions(options.directory, options.ownership, options.customInstructions, options.model, options.isolateInstructions === true),
+    ]);
+    const forked = await this.runtime.client.rpc.sessions.fork({
+      sessionId: sourceSessionId,
+      ...(options.title ? { name: options.title } : {}),
+    });
+    const session = await this.runtime.client.resumeSession(forked.sessionId, {
+      ...sessionOptions,
+      ...(choice?.model.id ? { model: choice.model.id } : {}),
+      ...(choice?.reasoningEffort ? { inference: { reasoningEffort: choice.reasoningEffort } } : {}),
+      continuePendingWork: false,
+    });
+    const binding: HarnessConversationBinding = {
+      ...options.ownership,
+      adapter: "copilot",
+      nativeId: session.sessionId,
+      directory: options.directory,
+    };
+    try {
+      await verify(session);
+      await session.rpc.metadata.updateClientMetadata({ set: { "clanky/binding": JSON.stringify(binding) } });
+      return await this.attach(session, binding, options.title);
+    } catch (error) {
+      await this.rollback(session, error);
+      throw error;
+    }
   }
 
   private async createNative(options: CreateSessionOptions): Promise<AgentSession> {

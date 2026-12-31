@@ -127,10 +127,11 @@ export const ComposerModelSelector = memo(function ComposerModelSelector({
   const { modelsByProvider, connectedProviders, disconnectedProviders } = groupModelsByProvider(models);
   return (
     <>
-      <button type="button" className="clanky-composer-model" aria-label="Model" title={label}
+      <button type="button" className="clanky-composer-model" aria-label={`Model: ${label}`} title={label}
         aria-haspopup="dialog" disabled={disabled} onClick={() => setOpen(true)}>
-        <span>{label}</span>
-        <ActionIcon name="down" size="size-[15px]" />
+        <SlidersIcon size="h-[18px] w-[18px]" className="clanky-composer-model-icon" />
+        <span className="clanky-composer-model-label">{label}</span>
+        <ActionIcon name="down" size="size-[15px]" className="clanky-composer-model-chevron" />
       </button>
       <Modal isOpen={open} onClose={close} title="Model" className="clanky-chat-sheet">
         <div className="clanky-composer-choices">

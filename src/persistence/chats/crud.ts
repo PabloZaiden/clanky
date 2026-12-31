@@ -1,8 +1,10 @@
-import type {
-  Chat,
-  ChatStreamControlState,
-  RecentExecutionHostChatModel,
-  RecentWorkspaceChatModel,
+import {
+  chatNeedsAttention,
+  type Chat,
+  type ChatStreamControlState,
+  type RecentExecutionHostChatModel,
+  type RecentWorkspaceChatModel,
+  type SideChatAttentionItem,
 } from "@/shared";
 import {
   createAgentSettings,
@@ -319,8 +321,8 @@ export async function listAuthorizedDescendantChatSummaries(parentChatId: string
 }
 
 /**
- * Returns descendant subagent chats ordered deepest-first so cleanup and deletion
- * process nested children before their parents.
+ * Returns descendant subagent and side chats ordered deepest-first so cleanup
+ * and deletion process nested children before their parents.
  */
 export async function listDescendantChats(
   parentChatId: string,
@@ -340,12 +342,12 @@ export async function listDescendantChats(
     `WITH RECURSIVE descendants(descendant_id, depth) AS (
        SELECT c.id, 1
        FROM chats c
-       WHERE c.parent_chat_id = $1 AND c.user_id = $2 AND c.scope = 'subagent' ${trashFilter}
+       WHERE c.parent_chat_id = $1 AND c.user_id = $2 AND c.scope IN ('subagent', 'side_chat') ${trashFilter}
        UNION ALL
        SELECT c.id, d.depth + 1
        FROM chats c
        JOIN descendants d ON c.parent_chat_id = d.descendant_id
-       WHERE c.user_id = $2 AND c.scope = 'subagent' ${trashFilter}
+       WHERE c.user_id = $2 AND c.scope IN ('subagent', 'side_chat') ${trashFilter}
      )
      SELECT ${chatMetadataColumns(db)}, d.depth AS descendant_depth
      FROM chats
@@ -355,6 +357,60 @@ export async function listDescendantChats(
     values,
   );
   return rows.map((row) => createChatListSnapshot(rowToChat(row)));
+}
+
+export async function listSideChatsByParent(parentChatId: string): Promise<Chat[]> {
+  const db = getSqlConnection();
+  const rows = await db.all<Record<string, unknown>>(
+    `SELECT ${chatMetadataColumns(db)}
+     FROM chats
+     WHERE parent_chat_id = $1 AND scope = 'side_chat' AND deleted_at IS NULL
+       AND user_id = $2 AND (CAST($3 AS TEXT) IS NULL OR workspace_id = $4)
+     ORDER BY COALESCE(last_activity_at, created_at) DESC, created_at DESC`,
+    [parentChatId, await requireResourcePersistenceUserId("chat", parentChatId), ...workspacePersistenceParameters()],
+  );
+  return rows.map((row) => createChatListSnapshot(rowToChat(row)));
+}
+
+export async function listAttentionSideChats(): Promise<SideChatAttentionItem[]> {
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId("chat");
+  const rows = await db.all<Record<string, unknown>>(
+    `SELECT ${chatMetadataColumns(db)},
+       (SELECT p.name FROM chats p WHERE p.id = chats.parent_chat_id AND p.user_id = chats.user_id) AS parent_chat_name,
+       (SELECT p.workspace_id FROM chats p WHERE p.id = chats.parent_chat_id AND p.user_id = chats.user_id) AS parent_workspace_id,
+       (SELECT p.is_private FROM chats p WHERE p.id = chats.parent_chat_id AND p.user_id = chats.user_id) AS parent_is_private
+     FROM chats
+     WHERE chats.scope = 'side_chat'
+       AND chats.deleted_at IS NULL
+       AND chats.user_id = $1
+       AND (CAST($2 AS TEXT) IS NULL OR chats.workspace_id = $3)
+       AND EXISTS (
+         SELECT 1 FROM chats p
+         WHERE p.id = chats.parent_chat_id AND p.user_id = chats.user_id AND p.deleted_at IS NULL
+       )
+     ORDER BY COALESCE(chats.last_activity_at, chats.created_at) DESC`,
+    [userId, ...workspacePersistenceParameters()],
+  );
+  const items: SideChatAttentionItem[] = [];
+  for (const row of rows) {
+    const chat = createChatListSnapshot(rowToChat(row));
+    if (!chat.config.parentChatId || !chatNeedsAttention(chat.state)) {
+      continue;
+    }
+    items.push({
+      chat,
+      parentChatId: chat.config.parentChatId,
+      parentChatName: typeof row["parent_chat_name"] === "string" ? row["parent_chat_name"] : "Chat",
+      ...(typeof row["parent_workspace_id"] === "string" && row["parent_workspace_id"].length > 0
+        ? { parentWorkspaceId: row["parent_workspace_id"] }
+        : {}),
+      ...(row["parent_is_private"] === 1 || row["parent_is_private"] === true
+        ? { parentIsPrivate: true }
+        : {}),
+    });
+  }
+  return items;
 }
 
 export async function listAncestorChatIds(chatId: string): Promise<string[]> {

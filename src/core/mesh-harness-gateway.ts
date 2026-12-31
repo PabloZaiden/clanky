@@ -531,10 +531,13 @@ export class MeshHarnessGateway {
       return operation.operation === "models" ? await backend.getModels(host.config.directory)
         : await backend.getModelVariants?.(host.config.directory, operation.modelId) ?? [];
     }
-    if (operation.operation === "create") {
+    if (operation.operation === "create" || operation.operation === "fork") {
+      if (operation.operation === "fork" && !backend.forkSession) {
+        throw new DomainError("harness_unsupported_feature", "This provider does not support session forking.");
+      }
       const canonical = { ...operation.options.ownership, directory: operation.options.directory, adapter: host.config.adapter, nativeId: "" };
       const native = this.nativeBinding(host, canonical);
-      const session = await backend.createSession({
+      const sessionInput = {
         ...operation.options,
         directory: host.config.directory,
         ownership: {
@@ -548,7 +551,10 @@ export class MeshHarnessGateway {
             controlChatId: native.controlChatId,
           } : {}),
         },
-      });
+      };
+      const session = operation.operation === "fork"
+        ? await backend.forkSession!(operation.sourceSessionId, sessionInput)
+        : await backend.createSession(sessionInput);
       const binding = {
         ...canonical, nativeId: session.id,
         ...(session.binding?.htmlArtifacts === 1 ? { htmlArtifacts: 1 as const } : {}),

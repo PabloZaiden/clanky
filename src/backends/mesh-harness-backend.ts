@@ -3,7 +3,7 @@
  */
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import type { Backend, BackendConnectionConfig, AgentSession, AgentResponse, CreateSessionOptions, ResumeSessionOptions, ConfigOption, PromptInput } from "./types";
+import type { Backend, BackendConnectionConfig, AgentSession, AgentResponse, CreateSessionOptions, ForkSessionOptions, ResumeSessionOptions, ConfigOption, PromptInput } from "./types";
 import type { HarnessAdapter } from "@/shared/settings";
 import type { MeshPeerRoute } from "@/shared/mesh";
 import type { HarnessControl, HarnessCapabilities, HarnessConversationBinding, HarnessActivitySnapshot, HarnessActivityStopResult, HarnessInputAdmission, HarnessSteerRequest, HarnessInputRecoveryRequest, HarnessCleanupResult } from "@/shared/harness-control";
@@ -266,6 +266,23 @@ export class MeshHarnessBackend implements Backend {
     const { customInstructions, isolateInstructions, ...rest } = options;
     const session = Session.parse(await this.rpc({
       operation: "create",
+      options: {
+        ...rest,
+        ownership: options.ownership,
+        ...(customInstructions ? { customInstructions } : {}),
+        ...(isolateInstructions ? { isolateInstructions: true } : {}),
+      },
+    }));
+    return await this.adopt(session);
+  }
+  async forkSession(sourceSessionId: string, options: ForkSessionOptions): Promise<AgentSession> {
+    if (!options.ownership) throw new HarnessError("harness_session_not_owned", "Native Mesh sessions require Clanky ownership.");
+    this.requireQuestionPolicy(options.ownership.questionPolicy);
+    this.requireCustomInstructions(options.customInstructions);
+    const { customInstructions, isolateInstructions, ...rest } = options;
+    const session = Session.parse(await this.rpc({
+      operation: "fork",
+      sourceSessionId,
       options: {
         ...rest,
         ownership: options.ownership,

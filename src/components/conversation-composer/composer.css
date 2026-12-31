@@ -186,6 +186,10 @@
   font-size: 13px;
 }
 
+.clanky-composer-model-icon {
+  display: none;
+}
+
 .clanky-composer-actions > .clanky-composer-effort-btn {
   color: var(--effort-tone);
   border-radius: 50%;
@@ -384,6 +388,53 @@
   .clanky-composer-dock, .clanky-queued-list {
     --composer-gutter: 12px;
   }
+}
+
+@container (width < 360px) {
+  .clanky-composer-actions .clanky-composer-model {
+    flex-shrink: 0;
+    padding-inline: 0;
+  }
+  .clanky-composer-model-icon {
+    display: inline-block;
+  }
+  .clanky-composer-model-label,
+  .clanky-composer-model-chevron {
+    display: none;
+  }
+}
+
+@container (width < 430px) {
+  .clanky-chat-sheet .clanky-composer-actions .clanky-composer-model {
+    flex-shrink: 0;
+    padding-inline: 0;
+  }
+  .clanky-chat-sheet .clanky-composer-model-icon {
+    display: inline-block;
+  }
+  .clanky-chat-sheet .clanky-composer-model-label,
+  .clanky-chat-sheet .clanky-composer-model-chevron {
+    display: none;
+  }
+}
+
+.clanky-chat-sheet .clanky-conversation-composer-surface,
+.clanky-chat-sheet .clanky-queued-messages {
+  --composer-gutter: 0px;
+}
+
+.clanky-chat-sheet .clanky-composer-dock {
+  padding: 8px 0 0;
+}
+
+.clanky-chat-sheet .clanky-composer-box {
+  background: var(--wapp-content-bg);
+}
+
+.clanky-chat-sheet .clanky-composer-editor textarea {
+  height: 38px;
+  font-size: 16px;
+  line-height: 22px;
 }
 
 @container (width < 264px) {

@@ -162,7 +162,7 @@ export class ChatInteractionService implements ChatInteractionPort {
     const claimResult = rawInput.attachments.length > 0
       ? await attachmentUploadService.claimMessageAttachmentsWithOutcome({
           scopeKind: "chat",
-          scopeId: chatId,
+          scopeId: options.attachmentScopeId ?? chatId,
           ownerKind: "chat",
           ownerId: chatId,
           attachments: rawInput.attachments,
@@ -365,6 +365,136 @@ export class ChatInteractionService implements ChatInteractionPort {
       this.state.emitChatUpdated(updated);
     }
     return updated;
+  }
+
+  moveQueuedMessageToSideChat<T>(
+    chatId: string,
+    queuedMessageId: string,
+    createSideChat: (queuedMessage: QueuedChatMessage) => Promise<T>,
+  ): Promise<{ parentChat: Chat; result: T }> {
+    return this.serializeInput(chatId, async () => {
+      const chat = await this.state.getChat(chatId);
+      if (!chat) {
+        throw new DomainError("chat_not_found", "Chat not found.");
+      }
+      if (chat.config.scope === "side_chat") {
+        throw new DomainError("side_chat_nesting_not_allowed", "Side chats cannot spawn nested Side chats.");
+      }
+      if (!chat.state.session?.id) {
+        throw new DomainError(
+          "side_chat_parent_uninitialized",
+          "Send a message in the parent chat before starting a Side chat.",
+        );
+      }
+
+      let extracted: QueuedChatMessage | null = null;
+      let originalIndex = -1;
+      const updated = await this.state.mutateState(chatId, (current) => {
+        const queuedMessages = current.state.queuedMessages ?? [];
+        if (current.state.harness?.integrity === "invalid") {
+          throw new HarnessError("harness_request_failed", "Input admission history is corrupt.");
+        }
+        if (current.state.harness?.inputs?.some((receipt) => receipt.admission.inputId === queuedMessageId && receipt.admission.status !== "rejected")) {
+          throw new DomainError("queued_message_already_claimed", "This queued message has already been claimed by the parent chat.");
+        }
+        const index = queuedMessages.findIndex((queuedMessage) => queuedMessage.id === queuedMessageId);
+        if (index === -1) {
+          throw new DomainError("queued_message_already_claimed", "This queued message is no longer queued.");
+        }
+        const target = queuedMessages[index]!;
+        if (target.transcriptMessage?.question) {
+          throw new HarnessError("harness_question_invalid", "Queued question answers cannot be moved to a Side chat.");
+        }
+        if (
+          target.transcriptMessage
+          && current.state.messages.some((message) => message.id === target.transcriptMessage!.id)
+        ) {
+          throw new DomainError("queued_message_already_claimed", "This queued message was already sent to the parent chat.");
+        }
+        if (
+          current.config.planningKickoffMessageId
+          && (
+            current.config.planningKickoffMessageId === target.id
+            || current.config.planningKickoffMessageId === target.transcriptMessage?.id
+          )
+        ) {
+          throw new HarnessError("harness_request_failed", "Queued planning kickoff messages cannot be moved to a Side chat.");
+        }
+        extracted = target;
+        originalIndex = index;
+        return {
+          ...current.state,
+          queuedMessages: queuedMessages.filter((queuedMessage) => queuedMessage.id !== queuedMessageId),
+          lastActivityAt: createTimestamp(),
+        };
+      }, {
+        revertAttachmentBlobs: (nextState, current) => {
+          if (!extracted) return undefined;
+          const candidateAttachments = [
+            ...(extracted.attachments ?? []),
+            ...(extracted.transcriptMessage?.attachments ?? []),
+          ];
+          if (candidateAttachments.length === 0) return undefined;
+          const retainedBlobIds = this.collectRetainedChatBlobIds({ ...current, state: nextState });
+          const revertibleBlobIds = [
+            ...new Set(
+              candidateAttachments
+                .filter((attachment): attachment is BlobMessageAttachment => (
+                  isBlobMessageAttachment(attachment) && !retainedBlobIds.has(attachment.blobId)
+                ))
+                .map((attachment) => attachment.blobId),
+            ),
+          ];
+          if (revertibleBlobIds.length === 0) return undefined;
+          return {
+            blobIds: revertibleBlobIds,
+            expiresAt: new Date(Date.now() + STAGED_ATTACHMENT_BLOB_TTL_MS).toISOString(),
+          };
+        },
+      });
+      if (!extracted) {
+        throw new DomainError("queued_message_already_claimed", "This queued message is no longer queued.");
+      }
+      const target: QueuedChatMessage = extracted;
+      this.state.emitChatUpdated(updated);
+      try {
+        const result = await createSideChat(target);
+        const latestParent = await this.state.getChat(chatId) ?? updated;
+        return { parentChat: latestParent, result };
+      } catch (error) {
+        try {
+          if (target.attachments?.length) {
+            await attachmentUploadService.claimMessageAttachmentsWithOutcome({
+              scopeKind: "chat",
+              scopeId: chatId,
+              ownerKind: "chat",
+              ownerId: chatId,
+              attachments: target.attachments,
+            });
+          }
+          const restored = await this.state.mutateState(chatId, (current) => {
+            const currentQueue = current.state.queuedMessages ?? [];
+            if (currentQueue.some((entry) => entry.id === target.id)) return undefined;
+            const insertAt = Math.min(Math.max(originalIndex, 0), currentQueue.length);
+            const nextQueue = [...currentQueue];
+            nextQueue.splice(insertAt, 0, target);
+            return {
+              ...current.state,
+              queuedMessages: nextQueue,
+              lastActivityAt: createTimestamp(),
+            };
+          });
+          this.state.emitChatUpdated(restored);
+        } catch (restoreError) {
+          log.warn("Failed to restore queued message after Side chat move failure", {
+            chatId,
+            queuedMessageId,
+            error: String(restoreError),
+          });
+        }
+        throw error;
+      }
+    });
   }
 
   replyToPermission(

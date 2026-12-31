@@ -496,6 +496,26 @@ const server = Bun.serve({
       await save(session);
       return Response.json({ data: session });
     }
+    const forkMatch = /^\/api\/session\/([^/]+)\/fork$/.exec(path);
+    if (forkMatch && request.method === "POST") {
+      const source = sessions.get(forkMatch[1]!);
+      if (!source) return new Response(null, { status: 404 });
+      const input = await request.json().catch(() => ({})) as Record<string, unknown>;
+      const now = Date.now();
+      const forked: Session = {
+        ...structuredClone(source),
+        id: crypto.randomUUID(),
+        title: typeof input["title"] === "string" ? input["title"] : source.title,
+        metadata: input["metadata"] && typeof input["metadata"] === "object"
+          ? (input["metadata"] as Record<string, unknown>)
+          : { ...source.metadata },
+        time: { created: now, updated: now },
+      };
+      sessions.set(forked.id, forked);
+      emit(forked, "session.created", { session: structuredClone(forked) });
+      await save(forked);
+      return Response.json({ data: forked });
+    }
     if (path === "/api/session") return Response.json({
       data: [...sessions.values()].filter((session) => session.parentID === url.searchParams.get("parentID")), cursor: {},
     });

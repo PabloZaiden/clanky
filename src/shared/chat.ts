@@ -26,7 +26,15 @@ import type { ChatAgentProfile } from "./agent-profile";
 
 export type { ModelConfig };
 
-export type ChatScope = "workspace" | "automation" | "subagent" | "home_dispatch" | "live_voice";
+export type ChatScope = "workspace" | "automation" | "subagent" | "side_chat" | "home_dispatch" | "live_voice";
+
+export interface SideChatAttentionItem {
+  chat: Chat;
+  parentChatId: string;
+  parentChatName: string;
+  parentWorkspaceId?: string;
+  parentIsPrivate?: boolean;
+}
 
 export function isEphemeralChatScope(scope: ChatScope): boolean {
   return scope === "home_dispatch" || scope === "live_voice";
@@ -350,6 +358,25 @@ export function isChatBusyStatus(status: ChatStatus): boolean {
 
 export function isSubagentChat(chat: Pick<Chat, "config"> | Pick<ChatConfig, "scope">): boolean {
   return "config" in chat ? chat.config.scope === "subagent" : chat.scope === "subagent";
+}
+
+export function isSideChat(chat: Pick<Chat, "config"> | Pick<ChatConfig, "scope">): boolean {
+  return "config" in chat ? chat.config.scope === "side_chat" : chat.scope === "side_chat";
+}
+
+export function chatNeedsAttention(state: Pick<ChatState, "status" | "error" | "harness" | "pendingPermissionRequests">): boolean {
+  if (state.harness?.questions?.some((question) => (
+    isQuestionOpen(question) && question.status !== "queued" && question.status !== "submitting"
+  ))) {
+    return true;
+  }
+  if (state.pendingPermissionRequests?.some((request) => request.status === "pending")) {
+    return true;
+  }
+  if (state.status === "waiting" || state.status === "blocked" || state.status === "failed" || Boolean(state.error)) {
+    return true;
+  }
+  return false;
 }
 
 export function isStandaloneChat(chat: Pick<Chat, "config"> | Pick<ChatConfig, "scope">): boolean {

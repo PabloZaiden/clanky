@@ -1,5 +1,5 @@
 import {
-  createSdkMcpServer, deleteSession, getSessionInfo, getSessionMessages,
+  createSdkMcpServer, deleteSession, forkSession, getSessionInfo, getSessionMessages,
   getSubagentMessages, listSubagents,
   type ModelInfo as ClaudeModel, type SDKMessage, type SDKUserMessage,
   type PermissionResult, type HookCallback, type Options,
@@ -12,7 +12,7 @@ import { z } from "zod";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { resolveStdioCommandWithCwd } from "../../shared/workspace-mcp";
 import type {
-  Backend, BackendConnectionConfig, AgentSession, CreateSessionOptions, ResumeSessionOptions, ConfigOption,
+  Backend, BackendConnectionConfig, AgentSession, CreateSessionOptions, ForkSessionOptions, ResumeSessionOptions, ConfigOption,
   PromptInput, AgentResponse,
 } from "../types";
 import type {
@@ -234,6 +234,33 @@ export class ClaudeBackend implements Backend {
       await this.saveBinding(binding);
       try { return await this.attach(binding, options.model, false, options.title, options.customInstructions, options.isolateInstructions); } catch (error) {
         await unlink(this.bindingPath(binding.nativeId));
+        throw error;
+      }
+    });
+  }
+
+  forkSession(sourceSessionId: string, options: ForkSessionOptions): Promise<AgentSession> {
+    return this.operation(async () => {
+      if (!options.ownership || options.directory !== this.directory) {
+        throw new HarnessError("harness_session_not_owned", "Claude conversations require matching Clanky ownership and directory.");
+      }
+      if (options.model) this.requireModel(options.model);
+      if (!await getSessionInfo(sourceSessionId, { dir: options.directory })) {
+        throw new HarnessError("harness_session_not_found", "The source Claude transcript is unavailable to fork.");
+      }
+      const forked = await forkSession(sourceSessionId, {
+        dir: options.directory,
+        ...(options.title ? { title: options.title } : {}),
+      });
+      const binding: HarnessConversationBinding = {
+        ...options.ownership, adapter: "claude", nativeId: forked.sessionId, directory: options.directory,
+      };
+      await this.saveBinding(binding);
+      try {
+        return await this.attach(binding, options.model, true, options.title, options.customInstructions, options.isolateInstructions);
+      } catch (error) {
+        await unlink(this.bindingPath(binding.nativeId)).catch(() => {});
+        await deleteSession(forked.sessionId, { dir: options.directory }).catch(() => {});
         throw error;
       }
     });

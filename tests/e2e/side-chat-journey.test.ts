@@ -1,0 +1,276 @@
+import { expect, test } from "bun:test";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { E2EApplication } from "./support/application";
+import { pollUntil } from "./support/polling";
+import {
+  installExternalCodexProvider,
+  installExternalNativeClaudeProvider,
+  installExternalNativeOpenCodeProvider,
+} from "./support/provider";
+import { LIFECYCLE_TIMEOUT_MS } from "./support/timeouts";
+
+interface ChatRecord {
+  config: {
+    id: string;
+    name: string;
+    scope?: string;
+    parentChatId?: string;
+    directory?: string;
+  };
+  state: {
+    status: string;
+    session?: { id: string };
+    queuedMessages?: Array<{ id: string; content: string }>;
+    harness?: {
+      questions?: Array<{ requestId: string; status: string }>;
+    };
+  };
+}
+
+interface SideChatAttentionRecord {
+  chat: ChatRecord;
+  parentChatId: string;
+  parentChatName: string;
+}
+
+const PROVIDERS = [
+  { adapter: "copilot", provider: "copilot" },
+  { adapter: "claude", provider: "claude" },
+  { adapter: "codex", provider: "codex" },
+  { adapter: "opencode2", provider: "opencode" },
+] as const;
+
+test("side chats fork natively across all four providers, support atomic Send as side chat from queue, Needs Attention, explicit clanky_send_to_parent queueing, individual delete, and parent cascade", async () => {
+  const application = await E2EApplication.create();
+  try {
+    await Promise.all([
+      installExternalCodexProvider(application.providerBinDirectory),
+      installExternalNativeClaudeProvider(application.providerBinDirectory),
+      installExternalNativeOpenCodeProvider(application.providerBinDirectory),
+    ]);
+    await application.start();
+
+    const host = (await application.json<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
+      .data.find((entry) => entry.ref["kind"] === "local");
+    if (!host) throw new Error("Local execution host unavailable");
+
+    // 1. Verify native forking across all 4 supported harnesses.
+    let copilotWorkspaceId = "";
+    let copilotParent!: ChatRecord;
+    let copilotModel!: { providerID: string; modelID: string; variant: string };
+    let copilotDir = "";
+
+    for (const { adapter, provider } of PROVIDERS) {
+      const workspaceDir = join(application.runDirectory, `ws-${adapter}`);
+      await mkdir(workspaceDir, { recursive: true });
+      const workspace = (await application.json<{ id: string }>("/api/workspaces", {
+        method: "POST",
+        body: JSON.stringify({
+          name: `Workspace ${adapter}`,
+          directory: workspaceDir,
+          executionHost: host.ref,
+          workspaceType: "directory",
+          allowWorktrees: false,
+          allowClankyContext: adapter === "copilot",
+          serverSettings: { agent: { adapter, provider } },
+        }),
+      }, 201)).data;
+
+      const models = (await application.json<Array<{ connected: boolean; providerID: string; modelID: string }>>(
+        `/api/models?workspaceId=${workspace.id}`,
+      )).data;
+      const model = models.find((entry) => entry.connected);
+      if (!model) throw new Error(`Connected model unavailable for ${adapter}`);
+      const modelConfig = { providerID: model.providerID, modelID: model.modelID, variant: "" };
+
+      const parent = (await application.json<ChatRecord>("/api/chats", {
+        method: "POST",
+        body: JSON.stringify({
+          name: `Parent ${adapter}`,
+          workspaceId: workspace.id,
+          useWorktree: false,
+          model: modelConfig,
+        }),
+      }, 201)).data;
+
+      // Reject Side chat creation before parent session is initialized.
+      if (adapter === "copilot") {
+        const uninitResponse = await application.request(`/api/chats/${parent.config.id}/side-chats`, {
+          method: "POST",
+          body: JSON.stringify({ message: "Too early" }),
+        });
+        expect(uninitResponse.status).toBe(409);
+        await uninitResponse.body?.cancel().catch(() => {});
+      }
+
+      // Initialize parent session with a first turn.
+      await application.json(`/api/chats/${parent.config.id}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ message: `Hello from ${adapter} parent` }),
+      });
+
+      const readyParent = await pollUntil(
+        async () => (await application.json<ChatRecord>(`/api/chats/${parent.config.id}`)).data,
+        (current) => current.state.status === "idle" && Boolean(current.state.session?.id),
+        { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: `${adapter} parent chat idle with native session` },
+      );
+
+      // Fork a Side chat natively from the parent.
+      const sideChat = (await application.json<{ sideChat: ChatRecord }>(`/api/chats/${parent.config.id}/side-chats`, {
+        method: "POST",
+        body: JSON.stringify({ message: `Side question for ${adapter}` }),
+      }, 201)).data.sideChat;
+      expect(sideChat.config.scope).toBe("side_chat");
+      expect(sideChat.config.parentChatId).toBe(parent.config.id);
+      expect(sideChat.config.directory).toBe(workspaceDir);
+
+      const completedSideChat = await pollUntil(
+        async () => (await application.json<ChatRecord>(`/api/chats/${sideChat.config.id}`)).data,
+        (current) => current.state.status === "idle" && Boolean(current.state.session?.id),
+        { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: `${adapter} side chat completed first turn` },
+      );
+      expect(completedSideChat.state.session?.id).not.toBe(readyParent.state.session?.id);
+
+      // Multi-turn follow-up on the forked Side chat works normally.
+      await application.json(`/api/chats/${sideChat.config.id}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ message: `Follow-up in ${adapter} side chat` }),
+      });
+      await pollUntil(
+        async () => (await application.json<ChatRecord>(`/api/chats/${sideChat.config.id}`)).data,
+        (current) => current.state.status === "idle",
+        { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: `${adapter} side chat completed second turn` },
+      );
+
+      // Verify Side chat stays out of standalone GET /api/chats and appears in GET /api/chats/:id/side-chats.
+      const standalone = (await application.json<ChatRecord[]>("/api/chats")).data;
+      expect(standalone.some((entry) => entry.config.id === sideChat.config.id)).toBe(false);
+      const sideChats = (await application.json<{ sideChats: ChatRecord[] }>(`/api/chats/${parent.config.id}/side-chats`)).data.sideChats;
+      expect(sideChats.map((entry) => entry.config.id)).toContain(sideChat.config.id);
+
+      // Reject nested Side chats (single-level only).
+      if (adapter === "copilot") {
+        const nestedResponse = await application.request(`/api/chats/${sideChat.config.id}/side-chats`, {
+          method: "POST",
+          body: JSON.stringify({ message: "Nested side chat" }),
+        });
+        expect(nestedResponse.status).toBe(400);
+        await nestedResponse.body?.cancel().catch(() => {});
+
+        copilotWorkspaceId = workspace.id;
+        copilotParent = readyParent;
+        copilotModel = modelConfig;
+        copilotDir = workspaceDir;
+      }
+    }
+
+    // 2. Atomic Send as side chat from queue + explicit clanky_send_to_parent queueing while parent is streaming.
+    const releaseFile = join(copilotDir, "release-parent.txt");
+    await application.json(`/api/chats/${copilotParent.config.id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message: `Long task [wait-for-file:${releaseFile}]` }),
+    });
+    await pollUntil(
+      async () => (await application.json<ChatRecord>(`/api/chats/${copilotParent.config.id}`)).data,
+      (current) => current.state.status === "streaming",
+      { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: "copilot parent streaming" },
+    );
+
+    // Queue a message on the streaming parent and atomically send it as a side chat.
+    await application.json(`/api/chats/${copilotParent.config.id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message: "Quick side check from queue" }),
+    });
+    const queuedParent = await pollUntil(
+      async () => (await application.json<ChatRecord>(`/api/chats/${copilotParent.config.id}`)).data,
+      (current) => (current.state.queuedMessages?.length ?? 0) > 0,
+      { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: "queued message visible on streaming parent" },
+    );
+    const queuedId = queuedParent.state.queuedMessages?.[0]?.id;
+    expect(queuedId).toBeTruthy();
+
+    const moved = (await application.json<{ sideChat: ChatRecord; parentChat: ChatRecord }>(
+      `/api/chats/${copilotParent.config.id}/queued-messages/${encodeURIComponent(queuedId!)}/move-to-side-chat`,
+      { method: "POST" },
+    )).data;
+    expect(moved.parentChat.state.queuedMessages?.some((entry) => entry.id === queuedId)).toBe(false);
+    expect(moved.sideChat.config.scope).toBe("side_chat");
+    expect(moved.sideChat.config.parentChatId).toBe(copilotParent.config.id);
+
+    await pollUntil(
+      async () => (await application.json<ChatRecord>(`/api/chats/${moved.sideChat.config.id}`)).data,
+      (current) => current.state.status === "idle",
+      { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: "moved side chat completed turn while parent still streaming" },
+    );
+
+    // Explicit clanky_send_to_parent from Side chat queues into streaming parent (does NOT steer).
+    const controlPrompt = `Control request: ${JSON.stringify({
+      name: "clanky_send_to_parent",
+      input: { message: "Side finding: switch to schema v2" },
+    })}`;
+    await application.json(`/api/chats/${moved.sideChat.config.id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message: controlPrompt }),
+    });
+
+    await pollUntil(
+      async () => (await application.json<ChatRecord>(`/api/chats/${moved.sideChat.config.id}`)).data,
+      (current) => current.state.status === "idle",
+      { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: "side chat finished clanky_send_to_parent call" },
+    );
+
+    const parentWhileStreaming = (await application.json<ChatRecord>(`/api/chats/${copilotParent.config.id}`)).data;
+    expect(parentWhileStreaming.state.status).toBe("streaming");
+    expect(parentWhileStreaming.state.queuedMessages?.some(
+      (entry) => entry.content.includes("Side finding: switch to schema v2"),
+    )).toBe(true);
+
+    // Release the streaming parent so it finishes and drains the queued finding.
+    await writeFile(releaseFile, "done");
+    await pollUntil(
+      async () => (await application.json<ChatRecord>(`/api/chats/${copilotParent.config.id}`)).data,
+      (current) => current.state.status === "idle" && (current.state.queuedMessages?.length ?? 0) === 0,
+      { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: "parent drained queued clanky_send_to_parent message" },
+    );
+
+    // 3. Needs Attention feed surfaces Side chats with pending questions without marking the parent.
+    const questionSideChat = (await application.json<{ sideChat: ChatRecord }>(`/api/chats/${copilotParent.config.id}/side-chats`, {
+      method: "POST",
+      body: JSON.stringify({ message: "[confirm-implementation]" }),
+    }, 201)).data.sideChat;
+
+    const attentionFeed = await pollUntil(
+      async () => (await application.json<{ items: SideChatAttentionRecord[] }>("/api/side-chats/attention")).data.items,
+      (items) => items.some((entry) => entry.chat.config.id === questionSideChat.config.id),
+      { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: "side chat surfaced in /api/side-chats/attention" },
+    );
+    const attentionMatch = attentionFeed.find((entry) => entry.chat.config.id === questionSideChat.config.id)!;
+    expect(attentionMatch.parentChatId).toBe(copilotParent.config.id);
+    expect(attentionMatch.parentChatName).toBe(copilotParent.config.name);
+
+    const parentDuringQuestion = (await application.json<ChatRecord>(`/api/chats/${copilotParent.config.id}`)).data;
+    expect(parentDuringQuestion.state.status).toBe("idle");
+
+    // 4. Individual deletion removes only that Side chat; trashing parent cascades to remaining Side chats.
+    await application.json(`/api/chats/${copilotParent.config.id}/side-chats/${moved.sideChat.config.id}`, {
+      method: "DELETE",
+    });
+    const remainingAfterDelete = (await application.json<{ sideChats: ChatRecord[] }>(`/api/chats/${copilotParent.config.id}/side-chats`)).data.sideChats;
+    expect(remainingAfterDelete.some((entry) => entry.config.id === moved.sideChat.config.id)).toBe(false);
+    expect(remainingAfterDelete.some((entry) => entry.config.id === questionSideChat.config.id)).toBe(true);
+
+    // Trash parent -> cascades to remaining Side chats and removes them from attention feed.
+    await application.json(`/api/chats/${copilotParent.config.id}`, {
+      method: "DELETE",
+    });
+    const attentionAfterTrash = (await application.json<{ items: SideChatAttentionRecord[] }>("/api/side-chats/attention")).data.items;
+    expect(attentionAfterTrash.some((entry) => entry.parentChatId === copilotParent.config.id)).toBe(false);
+
+    // Keep unused variables referenced cleanly.
+    expect(copilotWorkspaceId.length).toBeGreaterThan(0);
+    expect(copilotModel.providerID).toBe("copilot");
+  } finally {
+    await application.cleanup();
+  }
+}, 60_000);

@@ -68,3 +68,12 @@
     font-size: 1.125rem;
   }
 }
+
+.clanky-chat-sheet .wapp-modal-body:has([data-clanky-side-chat-surface]) {
+  overflow: hidden;
+}
+
+.clanky-chat-sheet [data-clanky-side-chat-surface] .clanky-thread {
+  font-size: 15.5px;
+  line-height: 1.5;
+}

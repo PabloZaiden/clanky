@@ -2,7 +2,7 @@
  * Owns created roots, descendant lineage, turn identity and native listeners.
  */
 
-import type { AgentSession, ConfigOption, CreateSessionOptions, PromptInput, ResumeSessionOptions } from "../types";
+import type { AgentSession, ConfigOption, CreateSessionOptions, ForkSessionOptions, PromptInput, ResumeSessionOptions } from "../types";
 import { MAX_NATIVE_ACTIVITIES, type HarnessConversationBinding } from "@/shared/harness-control";
 import type { HarnessEventScope } from "@/shared/harness-events";
 import type { Thread } from "./generated/v2/Thread";
@@ -120,6 +120,66 @@ export class CodexSessionService {
 
   create(options: CreateSessionOptions): Promise<AgentSession> {
     return this.runOperation(() => this.createNative(options));
+  }
+
+  fork(sourceSessionId: string, options: ForkSessionOptions): Promise<AgentSession> {
+    return this.runOperation(() => this.forkNative(sourceSessionId, options));
+  }
+
+  private async forkNative(sourceSessionId: string, options: ForkSessionOptions): Promise<AgentSession> {
+    if (!options.ownership || options.directory !== this.dependencies.runtime.directory) {
+      throw new HarnessError("harness_session_not_owned", "Native threads require a matching Clanky ownership binding.");
+    }
+    const [, controlInventory] = await Promise.all([
+      options.model ? this.dependencies.catalog.requireModel(options.model) : Promise.resolve(undefined),
+      options.ownership.controlTools ? this.nativeControlInventory(options.ownership.controlChatId) : Promise.resolve({ tools: [], scoped: undefined, skills: undefined }),
+    ]);
+    const scoped = controlInventory.scoped;
+    if (options.ownership.controlTools) {
+      await this.syncExtraSkillRoots(options.ownership.controlChatId ?? options.directory, controlInventory.skills);
+    }
+    const dynamicToolNames = [
+      ...controlInventory.tools.map((tool) => tool.name),
+      ...(permitsSecretTool(options.ownership.secretFiles === 1, secretToolDefinition.name, scoped) ? [secretToolDefinition.name] : []),
+      ...(permitsSecretTool(options.ownership.secretFiles === 1, listSecretsToolDefinition.name, scoped) ? [listSecretsToolDefinition.name] : []),
+    ];
+    const threadConfig = await this.buildThreadConfig(
+      options.ownership.questionPolicy,
+      scoped,
+      dynamicToolNames,
+    );
+    const developerInstructions = await this.instructions({
+      ...options.ownership,
+      htmlArtifacts: dynamicToolNames.includes("clanky_html_render") ? 1 : undefined,
+    }, dynamicToolNames.includes("clanky_list_operations"), options.customInstructions, controlInventory.skills?.inheritBase !== false, options.isolateInstructions === true);
+    const sourceTracked = this.threads.get(sourceSessionId);
+    const lastTurnId = sourceTracked?.turnId && sourceTracked.completedTurnId
+      ? sourceTracked.completedTurnId
+      : undefined;
+    const result = await this.dependencies.runtime.rpc.request("thread/fork", {
+      threadId: sourceSessionId,
+      ...(lastTurnId ? { lastTurnId } : {}),
+      cwd: options.directory,
+      ...(options.model ? { model: options.model } : {}),
+      ephemeral: false,
+      excludeTurns: true,
+      approvalPolicy: "never",
+      sandbox: "danger-full-access",
+      config: threadConfig,
+      developerInstructions,
+    });
+    const binding: HarnessConversationBinding = {
+      ...options.ownership, adapter: "codex", nativeId: result.thread.id, directory: options.directory,
+      ...(dynamicToolNames.includes("clanky_html_render") ? { htmlArtifacts: 1 as const } : {}),
+    };
+    try {
+      return await this.attach(result.thread, binding, options.title, scoped);
+    } catch (error) {
+      try { await this.dependencies.runtime.rpc.request("thread/delete", { threadId: result.thread.id }); } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], "Native root fork and rollback failed.");
+      }
+      throw error;
+    }
   }
 
   private async createNative(options: CreateSessionOptions): Promise<AgentSession> {

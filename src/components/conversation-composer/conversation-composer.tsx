@@ -95,6 +95,7 @@ function ConversationComposerInner(
     controlsDisabled,
     attachmentLimitReached,
     handleSubmit,
+    handleSubmitAsSideChat,
     handleInterrupt,
     handlePaste,
     handleComposerKeyDown,
@@ -399,6 +400,7 @@ function ConversationComposerInner(
                     label={sendLabel}
                     empty={!hasContent && !hasModelChange}
                     onStartVoice={canDictate && !active ? voice.start : undefined}
+                    onSendAsSideChat={props.onSubmitAsSideChat && hasContent ? handleSubmitAsSideChat : undefined}
                   >
                     {isComposerBusy ? (
                       <ThinkingSpinner className="border-current" />

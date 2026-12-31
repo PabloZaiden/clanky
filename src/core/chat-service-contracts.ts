@@ -129,6 +129,7 @@ export type ChatConfigUpdates = Partial<
 export interface ChatMessageOptions {
   message?: string;
   attachments?: MessageAttachment[];
+  attachmentScopeId?: string;
   transcriptMessage?: MessageData;
   clientId?: string;
   submissionId?: string;
@@ -295,6 +296,15 @@ export interface ChatSessionPort {
       signal?: AbortSignal;
     },
   ): Promise<Chat>;
+  forkSession(
+    chat: Chat,
+    sourceSessionId: string,
+    backend: Backend,
+    options: {
+      directory: string;
+      signal?: AbortSignal;
+    },
+  ): Promise<Chat>;
   configureSessionModel(
     backend: Backend,
     sessionId: string,
@@ -353,6 +363,11 @@ export interface ChatInteractionPort {
   sendMessage(chatId: string, options: ChatMessageOptions): Promise<Chat>;
   editQueuedMessage(chatId: string, queuedMessageId: string): Promise<{ chat: Chat; queuedMessage: QueuedChatMessage } | null>;
   removeQueuedMessage(chatId: string, queuedMessageId: string): Promise<Chat | null>;
+  moveQueuedMessageToSideChat<T>(
+    chatId: string,
+    queuedMessageId: string,
+    createSideChat: (queuedMessage: QueuedChatMessage) => Promise<T>,
+  ): Promise<{ parentChat: Chat; result: T }>;
   replyToPermission(
     chatId: string,
     requestId: string,
@@ -383,6 +398,7 @@ export interface ChatServiceBundle {
   trash: ChatTrashService;
   state: ChatStatePort;
   lifecycle: ChatLifecyclePort;
+  sideChats: import("./chat-side-chat-service").ChatSideChatService;
   worktree: ChatWorktreePort;
   session: ChatSessionPort;
   conversation: ChatConversationPort;

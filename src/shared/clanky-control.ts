@@ -37,7 +37,7 @@ export function hasScopedAgentControl(
   adapter: HarnessCapabilities["adapter"] | undefined,
 ): boolean {
   return chat.config.source?.kind === "execution_host"
-    && Boolean(chat.config.agentProfile)
+    && (Boolean(chat.config.agentProfile) || chat.config.scope === "side_chat")
     && adapter !== undefined && HARNESS_ADAPTER_IDS.includes(adapter);
 }
 

@@ -25,7 +25,7 @@ import { parseStoredHarnessBinding } from "../harness-binding";
 import { parseStoredTokenUsage } from "../harness-usage";
 
 const STANDALONE = "scope = 'workspace'";
-const STANDALONE_OR_SUBAGENT = "scope IN ('workspace', 'subagent')";
+const STANDALONE_OR_SUBAGENT = "scope IN ('workspace', 'subagent', 'side_chat')";
 
 function trashScopeCondition(allowSubagent?: boolean): string {
   return allowSubagent ? STANDALONE_OR_SUBAGENT : STANDALONE;

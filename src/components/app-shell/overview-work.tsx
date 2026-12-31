@@ -1,6 +1,9 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { type ActionMenuItem, type WebAppRoute } from "@pablozaiden/webapp/web";
-import type { Automation, Chat, Workspace } from "@/shared";
+import { SidebarItemButton, useLiveQuery, type ActionMenuItem, type WebAppRoute } from "@pablozaiden/webapp/web";
+import type { Automation, Chat, SideChatAttentionItem, Workspace } from "@/shared";
+import { apiRequest } from "../../lib/api-client";
+import { SNAPSHOT_REQUEST_TIMEOUT_MS } from "../../lib/request-lifecycle";
+import { formatSidebarRelativeTime } from "../../utils";
 import {
   buildActiveWorkSidebarItems,
   buildChatHistorySidebarItems,
@@ -8,12 +11,12 @@ import {
   type SidebarExecutionHostNode,
   type SidebarWorkspaceGroupNode,
 } from "./shell-types";
-import { getOverviewAttention } from "./overview-activity";
+import { getChatOverviewAttention, getOverviewAttention } from "./overview-activity";
 import { OverviewAutomationRow } from "./overview-automations";
 import { useOverviewWorkItemRenderer } from "./overview-work-item";
 import { ControlRequestRow } from "../control/control-requests";
 import { usePendingControlRequests } from "../control/use-pending-control-requests";
-import { ActivityIcon } from "../common";
+import { ActivityIcon, ChatIcon, StateText, StatusBadge } from "../common";
 import { DestinationIcon, DestinationSection } from "./destination-section";
 import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
 import { useForegroundPresentation } from "../../hooks/useForegroundPresentation";
@@ -40,13 +43,23 @@ export function OverviewWork({
 }) {
   const renderWorkItem = useOverviewWorkItemRenderer({ onNavigate, getChatActions, showPrivateItems });
   const approvals = usePendingControlRequests();
+  const sideChatAttentionQuery = useLiveQuery<SideChatAttentionItem[]>({
+    load: async (signal) => (await apiRequest<{ items: SideChatAttentionItem[] }>("/api/side-chats/attention", {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(SNAPSHOT_REQUEST_TIMEOUT_MS)]),
+      action: "Fetch side chats needing attention",
+      fallbackMessage: "Failed to load side chat attention",
+    })).items,
+    deps: [],
+    realtime: { resources: ["chats"] },
+  });
   const presented = useForegroundPresentation(useMemo(() => ({
     sidebarWorkspaceGroups,
     executionHostNodes,
     automations,
     workspaces,
     approvals: approvals.data,
-  }), [approvals.data, automations, executionHostNodes, sidebarWorkspaceGroups, workspaces]));
+    sideChatAttention: sideChatAttentionQuery.data ?? [],
+  }), [approvals.data, automations, executionHostNodes, sideChatAttentionQuery.data, sidebarWorkspaceGroups, workspaces]));
   const capabilities = getClankyClientCapabilities();
   const visibleHosts = useMemo(
     () => (capabilities.executionHosts
@@ -70,12 +83,23 @@ export function OverviewWork({
     const attention = getOverviewAttention(item);
     return attention ? [{ item, attention }] : [];
   }), [activeItems]);
+  const attentionSideChats = useMemo(
+    () => presented.sideChatAttention.flatMap((entry) => {
+      if (!showPrivateItems && entry.parentIsPrivate) {
+        return [];
+      }
+      const attention = getChatOverviewAttention(entry.chat);
+      return attention ? [{ entry, attention }] : [];
+    }),
+    [presented.sideChatAttention, showPrivateItems],
+  );
   const attentionAutomations = useMemo(
     () => presented.automations.filter((automation) => automation.state.status === "error"),
     [presented.automations],
   );
   const hasAttentionItems = homeDispatchAttentionItems.length > 0
     || attentionItems.length > 0
+    || attentionSideChats.length > 0
     || attentionAutomations.length > 0
     || failedJobs.length > 0
     || Boolean(presented.approvals?.length);
@@ -95,6 +119,43 @@ export function OverviewWork({
             ))}
             {failedJobs}
             {attentionItems.map(({ item, attention }) => renderWorkItem(item, { attention }))}
+            {attentionSideChats.map(({ entry, attention }) => {
+              const timestamp = entry.chat.config.updatedAt;
+              return (
+                <div key={`side-chat-attention:${entry.chat.config.id}`} data-clanky-attention-side-chat={entry.chat.config.id}>
+                  <SidebarItemButton
+                    onClick={() => onNavigate({
+                      view: "chat",
+                      chatId: entry.parentChatId,
+                      sideChatId: entry.chat.config.id,
+                    })}
+                  >
+                    <span className="!flex min-w-0 flex-1 !flex-row items-center gap-3.5 text-(--wapp-text)">
+                      <ChatIcon size="size-[18px]" className="shrink-0 text-(--wapp-primary)" />
+                      <span className="min-w-0 flex-1 text-left">
+                        <span className="flex items-center gap-2">
+                          <span className="truncate text-base font-medium">
+                            <StateText>{entry.chat.config.name}</StateText>
+                          </span>
+                        </span>
+                        <span className="mt-0.5 block truncate text-sm text-(--wapp-muted)">
+                          Side chat · {entry.parentChatName} ·{" "}
+                          <time dateTime={timestamp} title={new Date(timestamp).toLocaleString()}>
+                            {formatSidebarRelativeTime(timestamp)}
+                          </time>
+                        </span>
+                      </span>
+                      <span className="flex max-w-[35%] shrink-0 items-center justify-end gap-1.5 text-sm text-(--wapp-muted)">
+                        <StatusBadge variant={attention.variant}>
+                          <StateText>{attention.label}</StateText>
+                        </StatusBadge>
+                      </span>
+                      <DestinationIcon name="next" />
+                    </span>
+                  </SidebarItemButton>
+                </div>
+              );
+            })}
             {attentionAutomations.map((automation) => (
               <OverviewAutomationRow
                 key={automation.config.id}
