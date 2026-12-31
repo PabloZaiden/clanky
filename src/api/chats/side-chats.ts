@@ -152,6 +152,49 @@ export const chatsSideChatRoutes = defineRoutes({
     },
   },
 
+  "/api/chats/:id/side-chats/:sideChatId/retry": {
+    delegation: workspaceOperation("chat"),
+    auth: "user",
+    sameOrigin: "mutations",
+    description: "Retry initializing a failed or stopped Side chat and dispatch its queued messages.",
+    operations: {
+      POST: {
+        requestSchema: undefined,
+        querySchema: undefined,
+        automation: {
+          policy: "write",
+          completion: "admission",
+        },
+      },
+    },
+    async POST(_req: Request, ctx): Promise<Response> {
+      try {
+        const retried = await chatManager.retrySideChatBootstrap(
+          ctx.params["id"]!,
+          ctx.params["sideChatId"]!,
+        );
+        return successResponse({
+          sideChat: await toLightweightChat(retried),
+        });
+      } catch (error) {
+        const knownErrorResponse = chatActionErrorResponse(error);
+        if (knownErrorResponse) {
+          return knownErrorResponse;
+        }
+        log.error("Failed to retry Side chat bootstrap", {
+          chatId: ctx.params["id"]!,
+          sideChatId: ctx.params["sideChatId"]!,
+          error: String(error),
+        });
+        return internalErrorResponse(error, {
+          error: "retry_side_chat_failed",
+          message: "Failed to retry Side chat",
+          status: 500,
+        }, undefined, "chats");
+      }
+    },
+  },
+
   "/api/chats/:id/queued-messages/:messageId/move-to-side-chat": {
     delegation: workspaceOperation("chat"),
     auth: "user",

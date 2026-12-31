@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { E2EApplication } from "./support/application";
 import { pollUntil } from "./support/polling";
@@ -127,6 +127,7 @@ test("side chats fork natively across all four providers, support atomic Send as
       expect(sideChat.config.directory).toBe(workspaceDir);
       expect(sideChat.state.status).toBe("starting");
       expect(sideChat.state.startupStage).toBe("creating_session");
+      expect(sideChat.state.queuedMessages?.[0]?.content).toBe(`Side question for ${adapter}`);
 
       const completedSideChat = await pollUntil(
         async () => (await application.json<ChatRecord>(`/api/chats/${sideChat.config.id}`)).data,
@@ -276,6 +277,7 @@ test("side chats fork natively across all four providers, support atomic Send as
     expect(moved.sideChat.config.scope).toBe("side_chat");
     expect(moved.sideChat.config.parentChatId).toBe(copilotParent.config.id);
     expect(moved.sideChat.state.status).toBe("starting");
+    expect(moved.sideChat.state.queuedMessages?.[0]?.content).toBe("Quick side check from queue");
 
     await pollUntil(
       async () => (await application.json<ChatRecord>(`/api/chats/${moved.sideChat.config.id}`)).data,
@@ -384,6 +386,138 @@ test("side chats fork natively across all four providers, support atomic Send as
     // Keep unused variables referenced cleanly.
     expect(copilotWorkspaceId.length).toBeGreaterThan(0);
     expect(copilotModel.providerID).toBe("copilot");
+  } finally {
+    await application.cleanup();
+  }
+}, 60_000);
+
+test("side chat retains persisted initial request across fork failure, deduplicates submissionId, and recovers on retry", async () => {
+  const application = await E2EApplication.create();
+  try {
+    await installExternalCodexProvider(application.providerBinDirectory);
+    await application.start();
+
+    const host = (await application.json<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
+      .data.find((entry) => entry.ref["kind"] === "local");
+    if (!host) throw new Error("Local execution host unavailable");
+
+    const workspaceDir = join(application.runDirectory, "ws-side-chat-retry");
+    await mkdir(workspaceDir, { recursive: true });
+    const workspace = (await application.json<{ id: string }>("/api/workspaces", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Workspace side-chat retry",
+        directory: workspaceDir,
+        executionHost: host.ref,
+        workspaceType: "directory",
+        allowWorktrees: false,
+        serverSettings: { agent: { adapter: "codex", provider: "codex" } },
+      }),
+    }, 201)).data;
+
+    const models = (await application.json<Array<{ connected: boolean; providerID: string; modelID: string }>>(
+      `/api/models?workspaceId=${workspace.id}`,
+    )).data;
+    const model = models.find((entry) => entry.connected);
+    if (!model) throw new Error("Connected codex model unavailable");
+    const modelConfig = { providerID: model.providerID, modelID: model.modelID, variant: "" };
+
+    const parent = (await application.json<ChatRecord>("/api/chats", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Parent retry test",
+        workspaceId: workspace.id,
+        useWorktree: false,
+        model: modelConfig,
+      }),
+    }, 201)).data;
+
+    await application.json(`/api/chats/${parent.config.id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message: "Initialize parent for fork failure test" }),
+    });
+    await pollUntil(
+      async () => (await application.json<ChatRecord>(`/api/chats/${parent.config.id}`)).data,
+      (current) => current.state.status === "idle" && Boolean(current.state.session?.id),
+      { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: "parent chat initialized" },
+    );
+
+    // Upload an attachment to verify blob retention across failed bootstrap and retry.
+    const bytes = new TextEncoder().encode("retained-side-chat-payload");
+    const uploadBase = `/api/chats/${encodeURIComponent(parent.config.id)}/attachments/upload`;
+    const { uploadId } = (await application.json<{ uploadId: string }>(uploadBase, {
+      method: "POST",
+      body: JSON.stringify({ filename: "notes.txt", mimeType: "text/plain", size: bytes.byteLength }),
+    }, 201)).data;
+    await application.json(`${uploadBase}/chunk?uploadId=${encodeURIComponent(uploadId)}&offset=0`, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: bytes,
+    });
+    const attachment = (await application.json<{
+      attachment: { id: string; blobId: string; filename: string; mimeType: string; size: number };
+    }>(`${uploadBase}/complete`, {
+      method: "POST",
+      body: JSON.stringify({ uploadId }),
+    })).data.attachment;
+
+    const failForkMarker = join(workspaceDir, ".clanky-fail-fork");
+    await writeFile(failForkMarker, "1");
+
+    const submissionId = crypto.randomUUID();
+    const created = (await application.json<{ sideChat: ChatRecord }>(`/api/chats/${parent.config.id}/side-chats`, {
+      method: "POST",
+      body: JSON.stringify({
+        message: "Persist me across fork failure",
+        attachments: [attachment],
+        submissionId,
+      }),
+    }, 201)).data.sideChat;
+
+    expect(created.state.status).toBe("starting");
+    expect(created.state.queuedMessages).toHaveLength(1);
+    expect(created.state.queuedMessages?.[0]?.content).toBe("Persist me across fork failure");
+
+    // Re-submitting with the same submissionId returns the existing Side chat without duplicating it.
+    const duplicate = (await application.json<{ sideChat: ChatRecord }>(`/api/chats/${parent.config.id}/side-chats`, {
+      method: "POST",
+      body: JSON.stringify({
+        message: "Persist me across fork failure",
+        attachments: [attachment],
+        submissionId,
+      }),
+    }, 201)).data.sideChat;
+    expect(duplicate.config.id).toBe(created.config.id);
+
+    // Wait for background fork to fail; initial queued message must still be persisted.
+    const failed = await pollUntil(
+      async () => (await application.json<ChatRecord>(`/api/chats/${created.config.id}`)).data,
+      (current) => current.state.status === "failed",
+      { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: "side chat failed during fork" },
+    );
+    expect(failed.state.session?.id).toBeUndefined();
+    expect(failed.state.queuedMessages).toHaveLength(1);
+    expect(failed.state.queuedMessages?.[0]?.content).toBe("Persist me across fork failure");
+
+    // Clear fork failure and retry via the dedicated retry endpoint.
+    await rm(failForkMarker, { force: true });
+    const retried = (await application.json<{ sideChat: ChatRecord }>(
+      `/api/chats/${parent.config.id}/side-chats/${created.config.id}/retry`,
+      { method: "POST" },
+    )).data.sideChat;
+    expect(retried.state.status).toBe("starting");
+
+    const recovered = await pollUntil(
+      async () => (await application.json<ChatRecord & { transcript: { messages: Array<{ role: string; content: string }> } }>(
+        `/api/chats/${created.config.id}/snapshot`,
+      )).data,
+      (snap) => snap.state.status === "idle" && Boolean(snap.state.session?.id) && (snap.state.queuedMessages?.length ?? 0) === 0,
+      { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: "retried side chat forked and dispatched initial message" },
+    );
+    expect(recovered.transcript.messages.some(
+      (message) => message.role === "user" && message.content.includes("Persist me across fork failure"),
+    )).toBe(true);
+    expect(recovered.transcript.messages.some((message) => message.role === "assistant")).toBe(true);
   } finally {
     await application.cleanup();
   }

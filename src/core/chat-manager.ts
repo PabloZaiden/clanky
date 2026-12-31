@@ -138,6 +138,15 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
     session,
     questions,
     attachments,
+    assertSideChatRetryable: async (chatId: string) => {
+      await sideChats?.assertCanRetryBootstrap(chatId);
+    },
+    retrySideChatBootstrap: async (chatId: string) => {
+      if (!sideChats) {
+        throw new Error("Side chat service is unavailable.");
+      }
+      return sideChats.retrySideChatBootstrap(chatId);
+    },
   });
   interaction = interactionService;
   conversationService.setPermissionHandler((chat, backend, request) =>
@@ -268,6 +277,10 @@ export class ChatManager {
 
   async deleteSideChat(parentChatId: string, sideChatId: string): Promise<boolean> {
     return this.services.sideChats.deleteSideChat(parentChatId, sideChatId);
+  }
+
+  async retrySideChatBootstrap(parentChatId: string, sideChatId: string): Promise<Chat> {
+    return this.services.sideChats.retrySideChatBootstrap(sideChatId, parentChatId);
   }
 
   async getChat(chatId: string): Promise<Chat | null> {

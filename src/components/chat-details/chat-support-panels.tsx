@@ -397,6 +397,8 @@ export function ChatQueuedMessagesPanel({
   editDisabled = false,
   onMoveToSideChat,
   movingToSideChatId = null,
+  onRetryQueued,
+  retryingQueued = false,
   planningKickoffMessageId,
   transcriptMessageIds,
   harness,
@@ -449,6 +451,21 @@ export function ChatQueuedMessagesPanel({
 
   return (
     <section aria-label="Queued messages" className="clanky-queued-messages">
+      {!readOnly && onRetryQueued && (
+        <div className="mb-1.5 flex items-center justify-end px-1">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            data-clanky-retry-side-chat
+            onClick={onRetryQueued}
+            disabled={retryingQueued}
+            loading={retryingQueued}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
       <div className="clanky-queued-list">
         {visibleMessages.map((queuedMessage, index) => (
           <QueuedMessageCard

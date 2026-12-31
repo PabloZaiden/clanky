@@ -7,7 +7,7 @@
  * be deleted individually or cascaded when the parent is marked done or trashed.
  */
 
-import type { Chat, ModelConfig, SideChatAttentionItem } from "@/shared";
+import type { Chat, ModelConfig, QueuedChatMessage, SideChatAttentionItem } from "@/shared";
 import {
   createInitialChatState,
   getCurrentChatDirectory,
@@ -15,6 +15,7 @@ import {
   isExecutionHostChat,
 } from "@/shared/chat";
 import { createTimestamp } from "@/shared/events";
+import { retainAcceptedSubmissionIds } from "@/shared/harness-control";
 import type { MessageAttachment } from "@/shared/message-attachments";
 import { createLogger } from "@pablozaiden/webapp/server";
 import {
@@ -170,6 +171,17 @@ export class ChatSideChatService {
       if (parent.config.scope === "side_chat") {
         throw new DomainError("side_chat_nesting_not_allowed", "Side chats cannot spawn nested Side chats.");
       }
+      if (options.submissionId) {
+        const existing = (await listSideChatsByParent(parent.config.id)).find(
+          (entry) => entry.state.harness?.acceptedSubmissionIds?.includes(options.submissionId!),
+        );
+        if (existing) {
+          return {
+            sideChat: existing,
+            startBootstrap: () => {},
+          };
+        }
+      }
       const sourceSessionId = parent.state.session?.id;
       if (!sourceSessionId) {
         throw new DomainError(
@@ -228,8 +240,11 @@ export class ChatSideChatService {
 
       await this.state.saveNewChat(sideChat, parentBundle ?? undefined);
 
-      let claimedAttachments: MessageAttachment[] | undefined = options.attachments;
+      const trimmedMessage = options.message?.trim() ?? "";
+      const hasInitialInput = trimmedMessage.length > 0 || (options.attachments?.length ?? 0) > 0;
+      let persistedSideChat = sideChat;
       try {
+        let claimedAttachments: MessageAttachment[] | undefined = options.attachments;
         if (options.attachments?.length) {
           if (options.shareAttachmentsFromChatId) {
             await attachmentUploadService.shareAttachments({
@@ -250,8 +265,33 @@ export class ChatSideChatService {
             claimedAttachments = claimResult.attachments;
           }
         }
+
+        if (hasInitialInput) {
+          const initialQueuedMessage: QueuedChatMessage = {
+            id: `chat-queued-${crypto.randomUUID()}`,
+            content: trimmedMessage,
+            attachments: claimedAttachments && claimedAttachments.length > 0 ? claimedAttachments : undefined,
+            createdAt: now,
+            clientId: options.clientId,
+            ...(options.submissionId ? { submissionId: options.submissionId } : {}),
+          };
+          const acceptedSubmissionIds = options.submissionId
+            ? retainAcceptedSubmissionIds(sideChat.state.harness?.acceptedSubmissionIds, [options.submissionId])
+            : undefined;
+          persistedSideChat = await this.state.updateState(sideChat, {
+            ...sideChat.state,
+            queuedMessages: [initialQueuedMessage],
+            ...(acceptedSubmissionIds ? {
+              harness: {
+                ...sideChat.state.harness,
+                acceptedSubmissionIds,
+              },
+            } : {}),
+            lastActivityAt: now,
+          });
+        }
       } catch (error) {
-        log.warn("Failed to claim or share attachments for Side chat; rolling back", {
+        log.warn("Failed to persist initial request or attachments for Side chat; rolling back", {
           parentChatId,
           sideChatId: id,
           error: String(error),
@@ -267,44 +307,196 @@ export class ChatSideChatService {
         throw error;
       }
 
-      const controller = new AbortController();
-      let resolveRegistered!: () => void;
-      const registered = new Promise<void>((resolve) => {
-        resolveRegistered = resolve;
-      });
-      const runWithContext = <T>(fn: () => Promise<T>): Promise<T> => (
-        executionContext
-          ? runWithWorkspaceExecutionContext(executionContext, fn)
-          : runWithExecutionOwner(executionOwner!, fn)
-      );
-      const bootstrapPromise = registered.then(() => runWithContext(() => this.bootstrapSideChatInBackground({
+      const startBootstrap = this.registerBootstrap({
         parentChatId,
-        sideChat,
+        sideChat: persistedSideChat,
         sourceSessionId,
         directory,
-        message: options.message,
-        attachments: claimedAttachments,
-        clientId: options.clientId,
-        submissionId: options.submissionId,
-        signal: controller.signal,
-      })));
-
-      const entry: PendingSideChatBootstrap = {
-        controller,
-        promise: bootstrapPromise,
-      };
-      this.activeBootstraps.set(id, entry);
-      void bootstrapPromise.finally(() => {
-        if (this.activeBootstraps.get(id) === entry) {
-          this.activeBootstraps.delete(id);
-        }
+        executionContext,
+        executionOwner,
       });
 
-      this.state.emitChatCreated(sideChat, now);
-      return { sideChat, startBootstrap: resolveRegistered };
+      this.state.emitChatCreated(persistedSideChat, now);
+      return { sideChat: persistedSideChat, startBootstrap };
     });
 
     prepared.startBootstrap();
+    return prepared.sideChat;
+  }
+
+  private registerBootstrap(input: {
+    parentChatId: string;
+    sideChat: Chat;
+    sourceSessionId: string;
+    directory: string;
+    executionContext: WorkspaceExecutionContext | null;
+    executionOwner: ReturnType<typeof requireExecutionOwnerUser> | null;
+  }): () => void {
+    const id = input.sideChat.config.id;
+    const controller = new AbortController();
+    let resolveRegistered!: () => void;
+    const registered = new Promise<void>((resolve) => {
+      resolveRegistered = resolve;
+    });
+    const runWithContext = <T>(fn: () => Promise<T>): Promise<T> => (
+      input.executionContext
+        ? runWithWorkspaceExecutionContext(input.executionContext, fn)
+        : runWithExecutionOwner(input.executionOwner!, fn)
+    );
+    const bootstrapPromise = registered.then(() => runWithContext(() => this.bootstrapSideChatInBackground({
+      parentChatId: input.parentChatId,
+      sideChat: input.sideChat,
+      sourceSessionId: input.sourceSessionId,
+      directory: input.directory,
+      signal: controller.signal,
+    })));
+
+    const entry: PendingSideChatBootstrap = {
+      controller,
+      promise: bootstrapPromise,
+    };
+    this.activeBootstraps.set(id, entry);
+    void bootstrapPromise.finally(() => {
+      if (this.activeBootstraps.get(id) === entry) {
+        this.activeBootstraps.delete(id);
+      }
+    });
+    return resolveRegistered;
+  }
+
+  async assertCanRetryBootstrap(sideChatId: string): Promise<void> {
+    if (this.shuttingDown) {
+      throw new DomainError("server_shutting_down", "Server is shutting down.");
+    }
+    const sideChat = await this.state.getChatSummary(sideChatId);
+    if (!sideChat || sideChat.config.deletedAt || sideChat.config.scope !== "side_chat" || !sideChat.config.parentChatId) {
+      throw new DomainError("chat_not_found", "Side chat not found.");
+    }
+    if (sideChat.state.session?.id) {
+      return;
+    }
+    const parent = await this.state.getChatSummary(sideChat.config.parentChatId);
+    if (!parent || parent.config.deletedAt) {
+      throw new DomainError(
+        "side_chat_session_unavailable",
+        "The parent chat is no longer available to initialize this Side chat.",
+      );
+    }
+    if (!parent.state.session?.id) {
+      throw new DomainError(
+        "side_chat_parent_uninitialized",
+        "Send a message in the parent chat before starting a Side chat.",
+      );
+    }
+  }
+
+  async retrySideChatBootstrap(sideChatId: string, expectedParentChatId?: string): Promise<Chat> {
+    if (this.shuttingDown) {
+      throw new DomainError("server_shutting_down", "Server is shutting down.");
+    }
+    const initial = await this.state.getChat(sideChatId);
+    if (
+      !initial
+      || initial.config.deletedAt
+      || initial.config.scope !== "side_chat"
+      || !initial.config.parentChatId
+      || (expectedParentChatId && initial.config.parentChatId !== expectedParentChatId)
+    ) {
+      throw new DomainError("chat_not_found", "Side chat not found.");
+    }
+
+    if (initial.state.session?.id) {
+      if (isChatBusyStatus(initial.state.status) || initial.state.status === "reconnecting") {
+        return initial;
+      }
+      const ready = await this.state.mutateState(sideChatId, (current) => {
+        if (isChatBusyStatus(current.state.status) || current.state.status === "reconnecting") {
+          return undefined;
+        }
+        return {
+          ...current.state,
+          status: "idle",
+          startupStage: undefined,
+          error: undefined,
+          interruptRequested: false,
+          completedAt: undefined,
+          lastActivityAt: createTimestamp(),
+        };
+      });
+      this.state.emitChatUpdated(ready);
+      if ((ready.state.queuedMessages?.length ?? 0) > 0) {
+        this.interaction.scheduleQueuedMessageDrain(sideChatId);
+      }
+      return ready;
+    }
+
+    const parentChatId = initial.config.parentChatId;
+    const ancestors = await listAncestorChatIds(parentChatId);
+    const rootLockId = ancestors.at(-1) ?? parentChatId;
+
+    const prepared = await this.parentLifecycleOperations.run(rootLockId, async () => {
+      const currentSideChat = await this.state.getChat(sideChatId);
+      if (!currentSideChat || currentSideChat.config.deletedAt || currentSideChat.config.scope !== "side_chat") {
+        throw new DomainError("chat_not_found", "Side chat not found.");
+      }
+      if (currentSideChat.state.session?.id) {
+        return { sideChat: currentSideChat, startBootstrap: null as (() => void) | null };
+      }
+      if (this.activeBootstraps.has(sideChatId) || currentSideChat.state.status === "starting") {
+        return { sideChat: currentSideChat, startBootstrap: null as (() => void) | null };
+      }
+
+      const parent = await this.state.getChatSummary(parentChatId);
+      if (!parent || parent.config.deletedAt) {
+        throw new DomainError(
+          "side_chat_session_unavailable",
+          "The parent chat is no longer available to initialize this Side chat.",
+        );
+      }
+      const sourceSessionId = parent.state.session?.id;
+      if (!sourceSessionId) {
+        throw new DomainError(
+          "side_chat_parent_uninitialized",
+          "Send a message in the parent chat before starting a Side chat.",
+        );
+      }
+
+      const directory = isExecutionHostChat(currentSideChat)
+        ? (currentSideChat.config.source?.kind === "execution_host"
+            ? currentSideChat.config.source.directory
+            : currentSideChat.config.directory)
+        : (getCurrentChatDirectory(currentSideChat) ?? currentSideChat.config.directory);
+      if (!directory) {
+        throw new DomainError("chat_context_unavailable", "The Side chat's working directory is unavailable.");
+      }
+
+      const executionContext: WorkspaceExecutionContext | null = currentSideChat.config.workspaceId
+        ? captureWorkspaceExecutionContext(currentSideChat.config.workspaceId)
+        : null;
+      const executionOwner = executionContext ? null : requireExecutionOwnerUser();
+
+      const restarting = await this.state.mutateState(sideChatId, (current) => ({
+        ...current.state,
+        status: "starting",
+        startupStage: "creating_session",
+        error: undefined,
+        interruptRequested: false,
+        completedAt: undefined,
+        lastActivityAt: createTimestamp(),
+      }));
+      const startBootstrap = this.registerBootstrap({
+        parentChatId,
+        sideChat: restarting,
+        sourceSessionId,
+        directory,
+        executionContext,
+        executionOwner,
+      });
+      this.state.emitChatUpdated(restarting);
+      return { sideChat: restarting, startBootstrap };
+    });
+
+    prepared.startBootstrap?.();
     return prepared.sideChat;
   }
 
@@ -319,10 +511,6 @@ export class ChatSideChatService {
     sideChat: Chat;
     sourceSessionId: string;
     directory: string;
-    message?: string;
-    attachments?: MessageAttachment[];
-    clientId?: string;
-    submissionId?: string;
     signal: AbortSignal;
   }): Promise<void> {
     const { sideChat, sourceSessionId, directory, signal } = input;
@@ -351,34 +539,33 @@ export class ChatSideChatService {
         return;
       }
 
-      const hasMessage = typeof input.message === "string" && input.message.trim().length > 0;
-      const hasAttachments = (input.attachments?.length ?? 0) > 0;
-      forked = await this.state.updateState(forked, {
-        ...forked.state,
-        status: "idle",
-        startupStage: undefined,
-        lastActivityAt: createTimestamp(),
-      }, { expectedStatus: "starting" });
-      if (signal.aborted || this.shuttingDown) {
+      let transitioned = false;
+      forked = await this.state.mutateState(sideChatId, (current) => {
+        if (current.state.status !== "starting") {
+          return undefined;
+        }
+        transitioned = true;
+        return {
+          ...current.state,
+          status: "idle",
+          startupStage: undefined,
+          lastActivityAt: createTimestamp(),
+        };
+      });
+      if (!transitioned || signal.aborted || this.shuttingDown) {
         await this.session.disconnectChat(sideChatId).catch(() => undefined);
         return;
       }
       this.state.emitChatUpdated(forked);
 
-      if (!hasMessage && !hasAttachments) {
+      if ((forked.state.queuedMessages?.length ?? 0) === 0) {
         return;
       }
       if (!(await this.isSideChatActive(sideChatId, signal))) {
         return;
       }
 
-      await this.interaction.sendMessage(sideChatId, {
-        message: input.message,
-        attachments: input.attachments,
-        attachmentScopeId: sideChatId,
-        clientId: input.clientId,
-        submissionId: input.submissionId,
-      });
+      await this.interaction.drainQueuedMessages(sideChatId);
     } catch (error) {
       if (signal.aborted || this.shuttingDown) {
         await this.session.disconnectChat(sideChatId).catch(() => undefined);
@@ -394,7 +581,6 @@ export class ChatSideChatService {
         this.conversation.hasActiveStream(sideChatId)
         || (latest.state.harness?.inputs?.some((receipt) => receipt.admission.status !== "rejected") ?? false)
         || latest.state.harness?.deferredTurn !== undefined
-        || (latest.state.queuedMessages?.length ?? 0) > 0
         || (isChatBusyStatus(latest.state.status) && latest.state.status !== "starting")
         || latest.state.status === "reconnecting",
       );
@@ -440,6 +626,7 @@ export class ChatSideChatService {
         attachments: queuedMessage.attachments,
         shareAttachmentsFromChatId: parentChatId,
         clientId: queuedMessage.clientId,
+        submissionId: queuedMessage.submissionId,
       }),
     );
     return { parentChat, sideChat: result };

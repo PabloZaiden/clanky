@@ -94,6 +94,10 @@ function ConversationComposerInner(
     hasContent,
     controlsDisabled,
     attachmentLimitReached,
+    failedSideChatSubmissions,
+    handleRetryFailedSideChatSubmission,
+    handleRestoreFailedSideChatSubmission,
+    handleDismissFailedSideChatSubmission,
     handleSubmit,
     handleSubmitAsSideChat,
     handleInterrupt,
@@ -281,6 +285,52 @@ function ConversationComposerInner(
                   {attachmentError ?? submissionError}
                 </p>
               )}
+              {failedSideChatSubmissions.map((entry) => {
+                const previewText = entry.message.replace(/\s+/g, " ").trim()
+                  || `${entry.attachments.length} attachment${entry.attachments.length === 1 ? "" : "s"}`;
+                return (
+                  <div
+                    key={entry.id}
+                    role="alert"
+                    data-clanky-failed-side-chat={entry.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-700 dark:text-red-300"
+                  >
+                    <span className="min-w-0 flex-1 truncate">
+                      Side chat failed: {previewText}
+                      {entry.error ? ` — ${entry.error}` : ""}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {props.onSubmitAsSideChat && (
+                        <button
+                          type="button"
+                          onClick={() => handleRetryFailedSideChatSubmission(entry.id)}
+                          disabled={controlsDisabled}
+                          className="font-medium underline underline-offset-2 hover:opacity-80 disabled:opacity-50"
+                        >
+                          Retry
+                        </button>
+                      )}
+                      {!hasContent && (
+                        <button
+                          type="button"
+                          onClick={() => handleRestoreFailedSideChatSubmission(entry.id)}
+                          disabled={controlsDisabled}
+                          className="underline underline-offset-2 hover:opacity-80 disabled:opacity-50"
+                        >
+                          Restore
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleDismissFailedSideChatSubmission(entry.id)}
+                        className="underline underline-offset-2 hover:opacity-80"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
               {modelEnabled && selectedModel && !selectedModelEnabled && (
                 <p role="alert" className="text-xs text-red-600 dark:text-red-400">
                   The selected model's provider is not connected. Please select a different model.

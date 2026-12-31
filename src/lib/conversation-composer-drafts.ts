@@ -6,14 +6,28 @@ import {
 } from "@/shared/message-attachments";
 import { createLogger } from "@pablozaiden/webapp/web";
 import { decodeCollaborationResourceReference } from "../shared/collaboration-reference";
-import type { Chat } from "@/shared/chat";
+import type { Chat, ModelConfig } from "@/shared/chat";
 import { isQuestionOpen } from "@/shared/harness-questions";
 
 const log = createLogger("conversationComposerDrafts");
 
 const CONVERSATION_COMPOSER_DRAFT_STORAGE_PREFIX = "clanky.conversationComposerDraft.v1.";
+const SIDE_CHAT_SUBMISSIONS_STORAGE_PREFIX = "clanky.sideChatSubmissions.v1.";
 const CONVERSATION_COMPOSER_DRAFT_VERSION = 1 as const;
 const CONVERSATION_COMPOSER_DRAFT_DEBOUNCE_MS = 400;
+
+export interface StoredSideChatSubmissionData {
+  id: string;
+  message: string;
+  model?: ModelConfig;
+  attachments: MessageAttachment[];
+  error?: string;
+}
+
+interface StoredSideChatSubmissions {
+  version: typeof CONVERSATION_COMPOSER_DRAFT_VERSION;
+  items: StoredSideChatSubmissionData[];
+}
 
 export interface StoredConversationComposerDraftData {
   message: string;
@@ -71,6 +85,133 @@ function resolveStorage(): Storage | null {
 
 function getStorageKey(conversationId: string): string {
   return clientScopedStorageKey(`${CONVERSATION_COMPOSER_DRAFT_STORAGE_PREFIX}${encodeURIComponent(conversationId)}`);
+}
+
+function getSideChatSubmissionsStorageKey(conversationId: string): string {
+  return clientScopedStorageKey(`${SIDE_CHAT_SUBMISSIONS_STORAGE_PREFIX}${encodeURIComponent(conversationId)}`);
+}
+
+function isStoredModelConfig(value: unknown): value is ModelConfig {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate["providerID"] === "string"
+    && candidate["providerID"].length > 0
+    && typeof candidate["modelID"] === "string"
+    && candidate["modelID"].length > 0
+    && (candidate["variant"] === undefined || typeof candidate["variant"] === "string")
+  );
+}
+
+function isStoredSideChatSubmissionData(value: unknown): value is StoredSideChatSubmissionData {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate["id"] === "string"
+    && candidate["id"].length > 0
+    && typeof candidate["message"] === "string"
+    && Array.isArray(candidate["attachments"])
+    && candidate["attachments"].every((attachment) => isStoredMessageAttachment(attachment))
+    && (candidate["model"] === undefined || isStoredModelConfig(candidate["model"]))
+    && (candidate["error"] === undefined || typeof candidate["error"] === "string")
+  );
+}
+
+export function getStoredSideChatSubmissions(
+  conversationId: string,
+): StoredSideChatSubmissionData[] {
+  if (!conversationId.trim() || isSharedConversation(conversationId)) {
+    return [];
+  }
+  const storage = resolveStorage();
+  if (!storage) {
+    return [];
+  }
+  const storageKey = getSideChatSubmissionsStorageKey(conversationId);
+  let raw: string | null;
+  try {
+    raw = storage.getItem(storageKey);
+  } catch (error) {
+    log.warn("Failed to read stored side chat submissions", { storageKey, error: String(error) });
+    return [];
+  }
+  if (!raw) {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (
+      !parsed
+      || typeof parsed !== "object"
+      || (parsed as Record<string, unknown>)["version"] !== CONVERSATION_COMPOSER_DRAFT_VERSION
+      || !Array.isArray((parsed as Record<string, unknown>)["items"])
+    ) {
+      removeStoredDraft(storage, storageKey);
+      return [];
+    }
+    const items = (parsed as StoredSideChatSubmissions).items.filter(
+      (item) => isStoredSideChatSubmissionData(item) && (item.message.trim().length > 0 || item.attachments.length > 0),
+    );
+    if (items.length === 0) {
+      removeStoredDraft(storage, storageKey);
+    }
+    return items;
+  } catch (error) {
+    log.warn("Removing invalid stored side chat submissions", { storageKey, error: String(error) });
+    removeStoredDraft(storage, storageKey);
+    return [];
+  }
+}
+
+export function saveStoredSideChatSubmissions(
+  conversationId: string,
+  entries: readonly StoredSideChatSubmissionData[],
+): void {
+  if (!conversationId.trim() || isSharedConversation(conversationId)) {
+    return;
+  }
+  const storage = resolveStorage();
+  if (!storage) {
+    return;
+  }
+  const storageKey = getSideChatSubmissionsStorageKey(conversationId);
+  const validEntries = entries.filter(
+    (item) => item.message.trim().length > 0 || item.attachments.length > 0,
+  );
+  if (validEntries.length === 0) {
+    removeStoredDraft(storage, storageKey);
+    return;
+  }
+  const payload: StoredSideChatSubmissions = {
+    version: CONVERSATION_COMPOSER_DRAFT_VERSION,
+    items: validEntries,
+  };
+  try {
+    storage.setItem(storageKey, JSON.stringify(payload));
+  } catch (error) {
+    const blobOnlyItems = validEntries
+      .map((item) => ({
+        ...item,
+        attachments: item.attachments.filter((attachment) => isBlobMessageAttachment(attachment)),
+      }))
+      .filter((item) => item.message.trim().length > 0 || item.attachments.length > 0);
+    if (blobOnlyItems.length > 0) {
+      try {
+        storage.setItem(storageKey, JSON.stringify({
+          version: CONVERSATION_COMPOSER_DRAFT_VERSION,
+          items: blobOnlyItems,
+        } satisfies StoredSideChatSubmissions));
+        return;
+      } catch {
+        // Fall through to warning below.
+      }
+    }
+    log.warn("Failed to persist side chat submissions", { storageKey, error: String(error) });
+  }
 }
 
 const ANSWER_PREFIX = "answer-";
