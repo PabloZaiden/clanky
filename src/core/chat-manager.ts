@@ -341,8 +341,12 @@ export class ChatManager {
     return new ChatDirectoryService(this.services.state).getRepositoryContext(chatId, repository);
   }
 
-  resolveGitHubReferences(chatId: string, references: readonly import("@/contracts/schemas/github-references").GitHubReferenceQueryItem[]) {
-    return new ChatDirectoryService(this.services.state).resolveGitHubReferences(chatId, references);
+  resolveGitHubReferences(
+    chatId: string,
+    references: readonly import("@/contracts/schemas/github-references").GitHubReferenceQueryItem[],
+    options?: { forceRefresh?: boolean },
+  ) {
+    return new ChatDirectoryService(this.services.state).resolveGitHubReferences(chatId, references, options);
   }
 
   withCachedPullRequests(chats: Chat[], includePrivate: boolean): Promise<Chat[]> {

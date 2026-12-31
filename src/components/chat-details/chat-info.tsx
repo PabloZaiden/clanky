@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { SelectField } from "@pablozaiden/webapp/web";
 import type { Chat, Workspace } from "@/shared";
 import { useWorkspaceReadOnly } from "../../context/workspace-access-context";
 import { useAvailableModels } from "../../hooks/useAvailableModels";
 import { getChatStatusLabel, StateText, WorkspaceIdentity } from "../common";
+import { RefreshIcon } from "../common/Icons";
 import { formatEffortLabel } from "../effort-control";
+import { githubReferencesStore } from "../log-viewer/github-references-store";
 import { getBaseModelDisplayName, getModelEffortOptions, makeModelKey } from "../ModelSelector";
 import { TokenUsage } from "../token-usage";
 import { ChatRepositorySection } from "./chat-repository-section";
@@ -19,7 +21,13 @@ function ChatInfoValue({ label, value }: { label: string; value: string }) {
   );
 }
 
-function ChatRepositoryInfo({ chat }: { chat: Chat }) {
+function ChatRepositoryInfo({
+  chat,
+  onRegisterRefresh,
+}: {
+  chat: Chat;
+  onRegisterRefresh: (refresh: (() => Promise<void>) | null) => void;
+}) {
   const group = chat.state.worktree?.group;
   const [selected, setSelected] = useState("");
   const repository = group?.repositories.find(({ name }) => name === selected) ?? group?.repositories[0];
@@ -34,7 +42,14 @@ function ChatRepositoryInfo({ chat }: { chat: Chat }) {
         </SelectField>
       )}
       {!group || chat.state.worktree?.worktreePath
-        ? <ChatRepositorySection key={repository?.name} chatId={chat.config.id} selectedRepository={repository?.name} />
+        ? (
+          <ChatRepositorySection
+            key={repository?.name}
+            chatId={chat.config.id}
+            selectedRepository={repository?.name}
+            onRegisterRefresh={onRegisterRefresh}
+          />
+        )
         : <p className="text-sm text-[var(--wapp-muted)]">Worktree unavailable</p>}
       {base && <ChatInfoValue label="Base branch" value={base} />}
     </div>
@@ -53,6 +68,26 @@ export function ChatInfo({ chat, workspace, hostName }: {
     (entry) => entry.providerID === providerID && entry.modelID === modelID,
   );
   const showEffort = Boolean(variant) || getModelEffortOptions(matchedModel?.variants).length >= 2;
+  const repositoryRefreshRef = useRef<(() => Promise<void>) | null>(null);
+  const [refreshingGitHub, setRefreshingGitHub] = useState(false);
+
+  const registerRepositoryRefresh = useCallback((refresh: (() => Promise<void>) | null) => {
+    repositoryRefreshRef.current = refresh;
+  }, []);
+
+  const handleRefreshGitHub = useCallback(async () => {
+    if (refreshingGitHub) return;
+    setRefreshingGitHub(true);
+    try {
+      await Promise.allSettled([
+        repositoryRefreshRef.current?.() ?? Promise.resolve(),
+        githubReferencesStore.refreshChat(chat.config.id),
+      ]);
+    } finally {
+      setRefreshingGitHub(false);
+    }
+  }, [chat.config.id, refreshingGitHub]);
+
   return (
     <div className="px-1">
       <div className="flex min-w-0 items-center gap-2 text-[13px] text-[var(--wapp-muted)]">
@@ -84,8 +119,21 @@ export function ChatInfo({ chat, workspace, hostName }: {
           </div>
         </>
       )}
-      <h3 className="clanky-chat-heading">Repository</h3>
-      <ChatRepositoryInfo chat={chat} />
+      <div className="clanky-chat-heading-row">
+        <h3 className="clanky-chat-heading">Repository</h3>
+        <button
+          type="button"
+          className="clanky-chat-refresh-button"
+          disabled={refreshingGitHub}
+          onClick={() => void handleRefreshGitHub()}
+          aria-label="Refresh GitHub status"
+          title="Refresh GitHub status"
+        >
+          <RefreshIcon size="h-3.5 w-3.5" className={refreshingGitHub ? "clanky-gh-ref-spin" : ""} />
+          <span>{refreshingGitHub ? "Refreshing…" : "Refresh"}</span>
+        </button>
+      </div>
+      <ChatRepositoryInfo chat={chat} onRegisterRefresh={registerRepositoryRefresh} />
       <h3 className="clanky-chat-heading">Usage</h3>
       {chat.state.usage
         ? <TokenUsage usage={chat.state.usage} />
