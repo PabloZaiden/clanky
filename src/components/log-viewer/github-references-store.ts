@@ -25,6 +25,7 @@ const MAX_CLIENT_CACHE_ENTRIES = 1_000;
 interface CachedClientEntry {
   resolution: GitHubReferenceResolution;
   expiresAt: number;
+  seq: number;
 }
 
 interface ChatScopeMeta {
@@ -119,6 +120,7 @@ export class GitHubReferencesClientStore {
   private readonly listeners = new Map<string, Set<() => void>>();
   private periodicTimer: ReturnType<typeof setTimeout> | null = null;
   private visibilityBound = false;
+  private cacheSeq = 0;
 
   private ensureVisibilityListeners(): void {
     if (this.visibilityBound || typeof document === "undefined") {
@@ -187,16 +189,8 @@ export class GitHubReferencesClientStore {
     repository: string | null,
     number: number,
     kind: GitHubReferenceQueryKind,
-    now: number,
   ): string {
-    if (repository) {
-      return globalListenerKey(formatGitHubReferenceKey(repository, number, kind));
-    }
-    const defaultRepo = kind === "issue_or_pr" ? this.getKnownDefaultRepository(chatScopeKey, now) : undefined;
-    if (defaultRepo) {
-      return globalListenerKey(formatGitHubReferenceKey(defaultRepo, number, "issue_or_pr"));
-    }
-    return bareListenerKey(chatScopeKey, formatGitHubReferenceKey(null, number, kind));
+    return `${chatScopeKey}\0${formatGitHubReferenceKey(repository, number, kind)}`;
   }
 
   private setBoundedMapEntry(
@@ -209,7 +203,7 @@ export class GitHubReferencesClientStore {
     if (map.has(key)) {
       map.delete(key);
     }
-    map.set(key, { resolution, expiresAt: now + ttlMs });
+    map.set(key, { resolution, expiresAt: now + ttlMs, seq: ++this.cacheSeq });
     while (map.size > MAX_CLIENT_CACHE_ENTRIES) {
       const oldestKey = map.keys().next().value;
       if (oldestKey === undefined) break;
@@ -228,10 +222,13 @@ export class GitHubReferencesClientStore {
     const refKey = formatGitHubReferenceKey(repository, number, kind);
     if (repository) {
       const found = this.foundCache.get(refKey);
+      const scoped = this.scopedCache.get(scopedEntryKey(explicitScopeKey, refKey));
+      if (scoped && scoped.resolution.status === "not_found" && (!found || scoped.seq >= found.seq)) {
+        return scoped.expiresAt > now ? scoped : null;
+      }
       if (found) {
         return found;
       }
-      const scoped = this.scopedCache.get(scopedEntryKey(explicitScopeKey, refKey));
       if (scoped && (scoped.resolution.status === "found" || scoped.expiresAt > now)) {
         return scoped;
       }
@@ -239,15 +236,18 @@ export class GitHubReferencesClientStore {
     }
 
     const bare = this.scopedCache.get(scopedEntryKey(chatScopeKey, refKey));
-    if (bare && (bare.resolution.status === "found" || bare.expiresAt > now)) {
+    const defaultRepo = kind === "issue_or_pr" ? this.getKnownDefaultRepository(chatScopeKey, now) : undefined;
+    const explicitFound = defaultRepo
+      ? this.foundCache.get(formatGitHubReferenceKey(defaultRepo, number, "issue_or_pr"))
+      : undefined;
+    if (bare && bare.resolution.status === "not_found" && (!explicitFound || bare.seq >= explicitFound.seq)) {
+      return bare.expiresAt > now ? bare : null;
+    }
+    if (bare && bare.resolution.status === "found" && (!explicitFound || bare.seq >= explicitFound.seq)) {
       return bare;
     }
-    const defaultRepo = kind === "issue_or_pr" ? this.getKnownDefaultRepository(chatScopeKey, now) : undefined;
-    if (defaultRepo) {
-      const explicitFound = this.foundCache.get(formatGitHubReferenceKey(defaultRepo, number, "issue_or_pr"));
-      if (explicitFound) {
-        return explicitFound;
-      }
+    if (explicitFound) {
+      return explicitFound;
     }
     return null;
   }
@@ -569,7 +569,7 @@ export class GitHubReferencesClientStore {
       return;
     }
 
-    const flightKey = this.inFlightKeyFor(chatScopeKey, repository, number, kind, now);
+    const flightKey = this.inFlightKeyFor(chatScopeKey, repository, number, kind);
     if (this.inFlight.has(flightKey)) {
       return;
     }
@@ -643,13 +643,14 @@ export class GitHubReferencesClientStore {
 
     for (const [, item] of entries) {
       const kind: GitHubReferenceQueryKind = item.kind ?? "issue_or_pr";
-      const flightKey = this.inFlightKeyFor(
-        chatScopeKey,
-        item.repository ?? null,
-        item.number,
-        kind,
-        nowBefore,
-      );
+      const repository = item.repository ?? null;
+      if (!forceRefresh) {
+        const cached = this.lookupCacheEntry(chatScopeKey, explicitScopeKey, repository, item.number, kind, nowBefore);
+        if (cached && cached.expiresAt > nowBefore) {
+          continue;
+        }
+      }
+      const flightKey = this.inFlightKeyFor(chatScopeKey, repository, item.number, kind);
       if (this.inFlight.has(flightKey)) {
         continue;
       }
@@ -697,10 +698,12 @@ export class GitHubReferencesClientStore {
           const itemKind: GitHubReferenceQueryKind = resolution.item.kind === "run" ? "run" : "issue_or_pr";
           const canonicalExplicitKey = formatGitHubReferenceKey(resolution.item.repository, resolution.item.number, itemKind);
           this.setBoundedMapEntry(this.foundCache, canonicalExplicitKey, resolution, ttl, now);
+          this.scopedCache.delete(scopedEntryKey(explicitScopeKey, canonicalExplicitKey));
           keysToNotify.add(globalListenerKey(canonicalExplicitKey));
 
           if (!isBare && refKey !== canonicalExplicitKey) {
             this.setBoundedMapEntry(this.foundCache, refKey, resolution, ttl, now);
+            this.scopedCache.delete(scopedEntryKey(explicitScopeKey, refKey));
             keysToNotify.add(globalListenerKey(refKey));
           }
 
@@ -745,21 +748,9 @@ export class GitHubReferencesClientStore {
         }
       }
 
-      const failedExplicitKeys = new Set<string>();
-      for (const [, item] of entries) {
-        if (item.repository) {
-          const refKey = formatGitHubReferenceKey(item.repository, item.number, item.kind ?? "issue_or_pr");
-          const resolution = response.results[refKey];
-          if (!resolution || resolution.status === "unavailable") {
-            failedExplicitKeys.add(refKey);
-          }
-        }
-      }
-
       if (hasUnavailableResult) {
         meta.unavailableUntil = Math.max(meta.unavailableUntil, now + UNAVAILABLE_COOLDOWN_MS);
         this.scheduleCooldownRetry(chatScopeKey, now);
-        this.schedulePeerExplicitRetries(chatScopeKey, explicitScopeKey, failedExplicitKeys, now);
       } else {
         const wasInCooldown = meta.unavailableUntil > now;
         meta.unavailableUntil = 0;
@@ -778,13 +769,6 @@ export class GitHubReferencesClientStore {
       const meta = this.getOrCreateChatMeta(chatScopeKey);
       meta.unavailableUntil = Math.max(meta.unavailableUntil, now + UNAVAILABLE_COOLDOWN_MS);
       this.scheduleCooldownRetry(chatScopeKey, now);
-      const failedExplicitKeys = new Set<string>();
-      for (const [, item] of entries) {
-        if (item.repository) {
-          failedExplicitKeys.add(formatGitHubReferenceKey(item.repository, item.number, item.kind ?? "issue_or_pr"));
-        }
-      }
-      this.schedulePeerExplicitRetries(chatScopeKey, explicitScopeKey, failedExplicitKeys, now);
     } finally {
       for (const key of trackedKeys) {
         this.inFlight.delete(key);
@@ -807,30 +791,6 @@ export class GitHubReferencesClientStore {
         demand.kind,
         now,
       );
-    }
-  }
-
-  private schedulePeerExplicitRetries(
-    sourceChatScopeKey: string,
-    explicitScopeKey: string,
-    failedExplicitKeys: ReadonlySet<string>,
-    now: number,
-  ): void {
-    if (failedExplicitKeys.size === 0) return;
-    for (const [peerChatScopeKey, demands] of this.activeDemands.entries()) {
-      if (peerChatScopeKey === sourceChatScopeKey) continue;
-      let matched = false;
-      for (const refKey of failedExplicitKeys) {
-        const demand = demands.get(refKey);
-        if (demand && demand.explicitScopeKey === explicitScopeKey) {
-          matched = true;
-          break;
-        }
-      }
-      if (!matched) continue;
-      const peerMeta = this.getOrCreateChatMeta(peerChatScopeKey);
-      peerMeta.unavailableUntil = Math.max(peerMeta.unavailableUntil, now + UNAVAILABLE_COOLDOWN_MS);
-      this.scheduleCooldownRetry(peerChatScopeKey, now);
     }
   }
 }

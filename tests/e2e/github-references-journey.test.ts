@@ -35,6 +35,7 @@ interface MockGitHubState {
   runStatus: string;
   runConclusion: string | null;
   runEtag: string;
+  runNotFound?: boolean;
 }
 
 interface MockGitHubCall {
@@ -141,6 +142,10 @@ if (args[0] === "api") {
   if (endpoint) {
     appendFileSync(logPath, JSON.stringify({ kind: "run", args, ifNoneMatch }) + "\\n");
     const runId = Number(endpoint.split("/").pop());
+    if (state.runNotFound) {
+      process.stdout.write("HTTP/2.0 404 Not Found\\r\\nContent-Type: application/json\\r\\n\\r\\n{\\"message\\":\\"Not Found\\"}");
+      process.exit(1);
+    }
     if (ifNoneMatch && ifNoneMatch === state.runEtag) {
       process.stdout.write(\`HTTP/2.0 304 Not Modified\\r\\nETag: \${state.runEtag}\\r\\n\\r\\n\`);
       process.exit(0);
@@ -403,6 +408,67 @@ describe("GitHub references unified GraphQL, caching, and Actions runs journey",
       expect(runCalls[0]?.ifNoneMatch).toBeUndefined();
       expect(runCalls[1]?.ifNoneMatch).toBe('"run-etag-v1"');
       expect(runCalls[2]?.ifNoneMatch).toBe('"run-etag-v1"');
+
+      // Completed action_required run maps to terminal "failure" (not active "queued").
+      await writeState({
+        prState: "MERGED",
+        prDraft: false,
+        issueState: "CLOSED",
+        runStatus: "completed",
+        runConclusion: "action_required",
+        runEtag: '"run-etag-v3"',
+      });
+      const runActionRequired = await app.json<ResolveChatGitHubReferencesResponse>(
+        `/api/chats/${otherChat.id}/github-references`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            forceRefresh: true,
+            references: [{ kind: "run", repository: "acme/demo", number: 99001 }],
+          }),
+        },
+      );
+      expect(runActionRequired.data.results["acme/demo#run:99001"]).toMatchObject({
+        status: "found",
+        item: { kind: "run", state: "failure" },
+      });
+
+      // Deleted run (404 on force-refresh) supersedes the previous positive cache on subsequent normal reads.
+      await writeState({
+        prState: "MERGED",
+        prDraft: false,
+        issueState: "CLOSED",
+        runStatus: "completed",
+        runConclusion: "action_required",
+        runEtag: '"run-etag-v3"',
+        runNotFound: true,
+      });
+      const runDeleted = await app.json<ResolveChatGitHubReferencesResponse>(
+        `/api/chats/${otherChat.id}/github-references`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            forceRefresh: true,
+            references: [{ kind: "run", repository: "acme/demo", number: 99001 }],
+          }),
+        },
+      );
+      expect(runDeleted.data.results["acme/demo#run:99001"]).toEqual({ status: "not_found" });
+
+      const runCallsAfterDelete = (await readMockCalls(logPath)).filter((c) => c.kind === "run");
+      expect(runCallsAfterDelete).toHaveLength(5);
+
+      const runAfterDeleteNormal = await app.json<ResolveChatGitHubReferencesResponse>(
+        `/api/chats/${otherChat.id}/github-references`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            references: [{ kind: "run", repository: "acme/demo", number: 99001 }],
+          }),
+        },
+      );
+      expect(runAfterDeleteNormal.data.results["acme/demo#run:99001"]).toEqual({ status: "not_found" });
+      expect((await readMockCalls(logPath)).filter((c) => c.kind === "run")).toHaveLength(5);
     } finally {
       await app.cleanup();
     }

@@ -42,7 +42,10 @@ const MAX_CONCURRENT_PER_HOST = 2;
 interface CacheEntry<T> {
   value: T;
   expiresAt: number;
+  seq: number;
 }
+
+let nextCacheSeq = 0;
 
 interface FoundCacheValue {
   resolution: Extract<GitHubReferenceResolution, { status: "found" }>;
@@ -75,7 +78,7 @@ function setBoundedCacheEntry<T>(
   if (map.has(key)) {
     map.delete(key);
   }
-  map.set(key, { value, expiresAt: Date.now() + ttlMs });
+  map.set(key, { value, expiresAt: Date.now() + ttlMs, seq: ++nextCacheSeq });
   while (map.size > maxEntries) {
     const oldestKey = map.keys().next().value;
     if (oldestKey === undefined) break;
@@ -87,12 +90,12 @@ function getCacheEntryWithFreshness<T>(
   map: Map<string, CacheEntry<T>>,
   key: string,
   now: number,
-): { value: T; fresh: boolean } | undefined {
+): { value: T; fresh: boolean; seq: number } | undefined {
   const entry = map.get(key);
   if (!entry) return undefined;
   map.delete(key);
   map.set(key, entry);
-  return { value: entry.value, fresh: entry.expiresAt > now };
+  return { value: entry.value, fresh: entry.expiresAt > now, seq: entry.seq };
 }
 
 function getFreshCacheEntry<T>(map: Map<string, CacheEntry<T>>, key: string, now: number): T | undefined {
@@ -268,11 +271,10 @@ function mapWorkflowRunState(status: unknown, conclusion: unknown): GitHubRefere
     case "failure":
     case "timed_out":
     case "startup_failure":
+    case "action_required":
       return "failure";
     case "cancelled":
       return "cancelled";
-    case "action_required":
-      return "queued";
     case "skipped":
     case "neutral":
     case "stale":
@@ -540,6 +542,19 @@ class GitHubReferenceResolver {
     return resolution;
   }
 
+  private storeNotFoundResolution(
+    ownerId: string,
+    hostKey: string,
+    kind: GitHubReferenceQueryKind,
+    repoLower: string,
+    number: number,
+  ): void {
+    const notFoundKey = this.notFoundCacheKey(ownerId, hostKey, kind, repoLower, number);
+    setBoundedCacheEntry(this.notFoundCache, notFoundKey, true, NOT_FOUND_REFERENCE_TTL_MS, MAX_CACHED_NOT_FOUND);
+    const hostFoundKey = this.foundCacheKey(ownerId, hostKey, kind, repoLower, number, false);
+    this.foundCache.delete(hostFoundKey);
+  }
+
   private lookupFoundCache(
     ownerId: string,
     hostKey: string,
@@ -548,7 +563,7 @@ class GitHubReferenceResolver {
     number: number,
     shareAcrossUserHosts: boolean,
     now: number,
-  ): { value: FoundCacheValue; fresh: boolean } | undefined {
+  ): { value: FoundCacheValue; fresh: boolean; seq: number } | undefined {
     const primaryKey = this.foundCacheKey(ownerId, hostKey, kind, repoLower, number, shareAcrossUserHosts);
     const direct = getCacheEntryWithFreshness(this.foundCache, primaryKey, now);
     if (direct) return direct;
@@ -776,22 +791,25 @@ class GitHubReferenceResolver {
         shareAcrossUserHosts,
         now,
       );
-      if (!forceRefresh && foundEntry?.fresh) {
-        results[responseKey] = foundEntry.value.resolution;
-        continue;
-      }
+      const notFoundKey = this.notFoundCacheKey(context.ownerId, context.hostKey, kind, repoLower, ref.number);
+      const notFoundEntry = getCacheEntryWithFreshness(this.notFoundCache, notFoundKey, now);
+      const notFoundSupersedes = Boolean(notFoundEntry && (!foundEntry || notFoundEntry.seq >= foundEntry.seq));
 
       if (!forceRefresh) {
-        const notFoundKey = this.notFoundCacheKey(context.ownerId, context.hostKey, kind, repoLower, ref.number);
-        if (getFreshCacheEntry(this.notFoundCache, notFoundKey, now)) {
-          results[responseKey] = { status: "not_found" };
+        if (notFoundSupersedes) {
+          if (notFoundEntry?.fresh) {
+            results[responseKey] = { status: "not_found" };
+            continue;
+          }
+        } else if (foundEntry?.fresh) {
+          results[responseKey] = foundEntry.value.resolution;
           continue;
         }
       }
 
-      const inFlightKey = shareAcrossUserHosts
-        ? JSON.stringify(["user", context.ownerId, kind, repoLower, ref.number])
-        : JSON.stringify(["host", context.ownerId, context.hostKey, kind, repoLower, ref.number]);
+      // Keep in-flight lookups host-scoped so an unauthenticated or failing host
+      // cannot suppress a concurrent lookup on another host with repository access.
+      const inFlightKey = JSON.stringify(["host", context.ownerId, context.hostKey, kind, repoLower, ref.number]);
       const existingInFlight = this.inFlightRefs.get(inFlightKey);
       if (existingInFlight) {
         pendingPromises.push({ responseKey, promise: existingInFlight });
@@ -808,7 +826,7 @@ class GitHubReferenceResolver {
       pendingPromises.push({ responseKey, promise: deferred.promise });
 
       if (kind === "run") {
-        const previousFound = foundEntry?.value;
+        const previousFound = notFoundSupersedes ? undefined : foundEntry?.value;
         runFetchTasks.push(async () => {
           const resolution = await this.executeWorkflowRunLookup(
             context,
@@ -929,8 +947,7 @@ class GitHubReferenceResolver {
 
       if (statusCode === 404) {
         this.hostUnavailableUntil.delete(hostScopeKey);
-        const notFoundKey = this.notFoundCacheKey(context.ownerId, context.hostKey, "run", repository.toLowerCase(), runId);
-        setBoundedCacheEntry(this.notFoundCache, notFoundKey, true, NOT_FOUND_REFERENCE_TTL_MS, MAX_CACHED_NOT_FOUND);
+        this.storeNotFoundResolution(context.ownerId, context.hostKey, "run", repository.toLowerCase(), runId);
         return { status: "not_found" };
       }
 
@@ -1159,14 +1176,13 @@ class GitHubReferenceResolver {
       for (const [key, entry] of batch.refItems) {
         const resolution = resolvedRefs.get(key) ?? { status: "unavailable" };
         if (resolution.status === "not_found") {
-          const notFoundKey = this.notFoundCacheKey(
+          this.storeNotFoundResolution(
             entry.ownerId,
             entry.hostKey,
             "issue_or_pr",
             entry.repository.toLowerCase(),
             entry.number,
           );
-          setBoundedCacheEntry(this.notFoundCache, notFoundKey, true, NOT_FOUND_REFERENCE_TTL_MS, MAX_CACHED_NOT_FOUND);
         }
         this.inFlightRefs.delete(key);
         entry.deferred.resolve(resolution);

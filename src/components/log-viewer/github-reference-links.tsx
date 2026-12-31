@@ -275,7 +275,7 @@ export function GitHubReferenceLink({
       target="_blank"
       rel="noopener noreferrer"
       title={fullLabel}
-      aria-label={fullLabel}
+      aria-label={customLabel !== undefined ? undefined : fullLabel}
       data-github-reference-kind={item.kind}
       data-github-reference-state={item.state}
       className="clanky-gh-ref"
