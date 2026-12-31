@@ -65,6 +65,25 @@ export interface CodexLoginCompletedNotification {
   error: string | null;
 }
 
+export interface CodexThreadForkParams {
+  threadId: string;
+  lastTurnId?: string | null;
+  cwd?: string | null;
+  model?: string | null;
+  ephemeral?: boolean | null;
+  excludeTurns?: boolean | null;
+  approvalPolicy?: P.ThreadStartParams["approvalPolicy"];
+  sandbox?: P.ThreadStartParams["sandbox"];
+  config?: P.ThreadStartParams["config"];
+  developerInstructions?: string | null;
+}
+
+export interface CodexThreadForkResponse {
+  thread: P.ThreadStartResponse["thread"];
+  model?: string;
+  reasoningEffort?: P.ThreadStartResponse["reasoningEffort"];
+}
+
 export interface CodexMethods {
   "initialize": [P.InitializeParams, P.InitializeResponse];
   "skills/extraRoots/set": [{ extraRoots: string[] }, Record<string, never>];
@@ -76,6 +95,7 @@ export interface CodexMethods {
   "configRequirements/read": [undefined, P.ConfigRequirementsReadResponse];
   "account/rateLimits/read": [CodexAccountRateLimitsParams | undefined, CodexAccountRateLimitsResponse];
   "thread/start": [P.ThreadStartParams, P.ThreadStartResponse];
+  "thread/fork": [CodexThreadForkParams, CodexThreadForkResponse];
   "thread/resume": [P.ThreadResumeParams, P.ThreadResumeResponse];
   "thread/read": [P.ThreadReadParams, P.ThreadReadResponse];
   "thread/list": [P.ThreadListParams, P.ThreadListResponse];

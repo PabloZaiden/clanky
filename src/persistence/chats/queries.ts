@@ -37,7 +37,7 @@ export async function listRecoverableChats(): Promise<Chat[]> {
   const rows = await db.all<Record<string, unknown>>(`
     SELECT ${chatMetadataColumns(db)} FROM chats
     WHERE user_id = $1 AND (CAST($2 AS TEXT) IS NULL OR workspace_id = $3)
-      AND scope IN ('workspace', 'subagent') AND deleted_at IS NULL AND status <> 'idle'
+      AND scope IN ('workspace', 'subagent', 'side_chat') AND deleted_at IS NULL AND status <> 'idle'
     ORDER BY updated_at DESC
   `, [await requireResourcePersistenceUserId("chat"), ...workspacePersistenceParameters()]);
   return rows.map(rowToChat);

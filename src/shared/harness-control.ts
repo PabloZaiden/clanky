@@ -89,6 +89,7 @@ export interface HarnessCapabilities {
   subscriptionLimits?: 1;
   remoteContinuity?: 1;
   customInstructions?: 1;
+  sessionFork?: 1;
 }
 
 export interface HarnessActivity {

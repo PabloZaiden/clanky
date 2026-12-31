@@ -139,6 +139,8 @@ function QueuedMessageCard({
   isEditing,
   hasEditingInFlight,
   editDisabled,
+  isMovingToSideChat,
+  hasMoveToSideChatInFlight,
   isInTranscript,
   isPlanningKickoff,
   questionTargets,
@@ -147,6 +149,7 @@ function QueuedMessageCard({
   hasAnswerSubmitting,
   onUseAsQuestionAnswer,
   onEdit,
+  onMoveToSideChat,
   onRemove,
   onRefresh,
   onChatSnapshot,
@@ -162,6 +165,8 @@ function QueuedMessageCard({
   isEditing: boolean;
   hasEditingInFlight: boolean;
   editDisabled: boolean;
+  isMovingToSideChat: boolean;
+  hasMoveToSideChatInFlight: boolean;
   isInTranscript: boolean;
   isPlanningKickoff: boolean;
   questionTargets: readonly QueuedQuestionAnswerTarget[];
@@ -170,6 +175,7 @@ function QueuedMessageCard({
   hasAnswerSubmitting: boolean;
   onUseAsQuestionAnswer?: (queuedMessage: QueuedChatMessage, target: QueuedQuestionAnswerTarget) => void;
   onEdit?: (queuedMessageId: string) => void;
+  onMoveToSideChat?: (queuedMessageId: string) => void;
   onRemove: (queuedMessageId: string) => void;
   onRefresh: () => Promise<void>;
   onChatSnapshot: (nextChat: Chat) => void;
@@ -194,6 +200,12 @@ function QueuedMessageCard({
     && !isInTranscript
     && !isPlanningKickoff
     && onEdit !== undefined;
+  const canMoveToSideChat = !readOnly
+    && !claimed
+    && !queuedMessage.transcriptMessage?.question
+    && !isInTranscript
+    && !isPlanningKickoff
+    && onMoveToSideChat !== undefined;
   const canUseAsAnswer = !readOnly
     && onUseAsQuestionAnswer !== undefined
     && questionTargets.length > 0
@@ -202,7 +214,7 @@ function QueuedMessageCard({
       isInTranscript,
       isPlanningKickoff,
     });
-  const answerActionDisabled = isRemoving || isEditing || hasEditingInFlight || hasAnswerSubmitting;
+  const answerActionDisabled = isRemoving || isEditing || hasEditingInFlight || hasAnswerSubmitting || hasMoveToSideChatInFlight;
 
   useEffect(() => {
     if (!canUseAsAnswer || questionTargets.length <= 1) {
@@ -327,11 +339,22 @@ function QueuedMessageCard({
             </button>
           )
         )}
+        {canMoveToSideChat && (
+          <button
+            type="button"
+            data-clanky-move-to-side-chat={queuedMessage.id}
+            onClick={() => onMoveToSideChat(queuedMessage.id)}
+            disabled={isRemoving || isEditing || hasEditingInFlight || hasMoveToSideChatInFlight || hasAnswerSubmitting}
+            aria-label={isMovingToSideChat ? `Sending queued message #${index + 1} as side chat` : `Send queued message #${index + 1} as side chat`}
+          >
+            {isMovingToSideChat ? "Sending" : "Send as side chat"}
+          </button>
+        )}
         {canEdit && (
           <button
             type="button"
             onClick={() => onEdit(queuedMessage.id)}
-            disabled={isRemoving || isEditing || hasEditingInFlight || editDisabled || hasAnswerSubmitting}
+            disabled={isRemoving || isEditing || hasEditingInFlight || editDisabled || hasAnswerSubmitting || hasMoveToSideChatInFlight}
             aria-label={isEditing ? `Editing queued message #${index + 1}` : `Edit queued message #${index + 1}`}
           >
             {isEditing ? "Editing" : "Edit"}
@@ -372,6 +395,8 @@ export function ChatQueuedMessagesPanel({
   onEdit,
   editingId = null,
   editDisabled = false,
+  onMoveToSideChat,
+  movingToSideChatId = null,
   planningKickoffMessageId,
   transcriptMessageIds,
   harness,
@@ -439,6 +464,8 @@ export function ChatQueuedMessagesPanel({
             isEditing={editingId === queuedMessage.id}
             hasEditingInFlight={editingId !== null}
             editDisabled={editDisabled}
+            isMovingToSideChat={movingToSideChatId === queuedMessage.id}
+            hasMoveToSideChatInFlight={movingToSideChatId !== null}
             isInTranscript={Boolean(
               queuedMessage.transcriptMessage && transcriptMessageIds?.has(queuedMessage.transcriptMessage.id),
             )}
@@ -455,6 +482,7 @@ export function ChatQueuedMessagesPanel({
             hasAnswerSubmitting={submittingAnswerMessageId !== null}
             onUseAsQuestionAnswer={onUseAsQuestionAnswer}
             onEdit={onEdit}
+            onMoveToSideChat={onMoveToSideChat}
             onRemove={(id) => void handleRemove(id)}
             onRefresh={onRefresh}
             onChatSnapshot={onChatSnapshot}

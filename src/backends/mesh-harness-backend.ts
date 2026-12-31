@@ -3,7 +3,7 @@
  */
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import type { Backend, BackendConnectionConfig, AgentSession, AgentResponse, CreateSessionOptions, ResumeSessionOptions, ConfigOption, PromptInput } from "./types";
+import type { Backend, BackendConnectionConfig, AgentSession, AgentResponse, CreateSessionOptions, ForkSessionOptions, ResumeSessionOptions, ConfigOption, PromptInput } from "./types";
 import type { HarnessAdapter } from "@/shared/settings";
 import type { MeshPeerRoute } from "@/shared/mesh";
 import type { HarnessControl, HarnessCapabilities, HarnessConversationBinding, HarnessActivitySnapshot, HarnessActivityStopResult, HarnessInputAdmission, HarnessSteerRequest, HarnessInputRecoveryRequest, HarnessCleanupResult } from "@/shared/harness-control";
@@ -275,6 +275,24 @@ export class MeshHarnessBackend implements Backend {
     }));
     return await this.adopt(session);
   }
+  async forkSession(sourceSessionId: string, options: ForkSessionOptions): Promise<AgentSession> {
+    this.requireSessionFork();
+    if (!options.ownership) throw new HarnessError("harness_session_not_owned", "Native Mesh sessions require Clanky ownership.");
+    this.requireQuestionPolicy(options.ownership.questionPolicy);
+    this.requireCustomInstructions(options.customInstructions);
+    const { customInstructions, isolateInstructions, ...rest } = options;
+    const session = Session.parse(await this.rpc({
+      operation: "fork",
+      sourceSessionId,
+      options: {
+        ...rest,
+        ownership: options.ownership,
+        ...(customInstructions ? { customInstructions } : {}),
+        ...(isolateInstructions ? { isolateInstructions: true } : {}),
+      },
+    }));
+    return await this.adopt(session);
+  }
   async resumeSession(binding: HarnessConversationBinding, options?: ResumeSessionOptions): Promise<AgentSession> {
     this.requireQuestionPolicy(binding.questionPolicy);
     this.requireCustomInstructions(options?.customInstructions);
@@ -297,6 +315,12 @@ export class MeshHarnessBackend implements Backend {
   private requireCustomInstructions(customInstructions: string | undefined): void {
     if (customInstructions && this.capabilities.customInstructions !== 1) {
       throw new HarnessError("harness_unsupported_feature", "Update the Mesh worker to support custom agent instructions.");
+    }
+  }
+
+  private requireSessionFork(): void {
+    if (this.capabilities.sessionFork !== 1) {
+      throw new HarnessError("harness_unsupported_feature", "Update the Mesh worker to support Side chat session forking.");
     }
   }
 

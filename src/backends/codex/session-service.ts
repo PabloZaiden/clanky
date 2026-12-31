@@ -2,7 +2,7 @@
  * Owns created roots, descendant lineage, turn identity and native listeners.
  */
 
-import type { AgentSession, ConfigOption, CreateSessionOptions, PromptInput, ResumeSessionOptions } from "../types";
+import type { AgentSession, ConfigOption, CreateSessionOptions, ForkSessionOptions, PromptInput, ResumeSessionOptions } from "../types";
 import { MAX_NATIVE_ACTIVITIES, type HarnessConversationBinding } from "@/shared/harness-control";
 import type { HarnessEventScope } from "@/shared/harness-events";
 import type { Thread } from "./generated/v2/Thread";
@@ -24,7 +24,9 @@ import { requireMatchingHarnessBinding } from "../harness-binding";
 import { CodexEventTranslator } from "./event-translator";
 import { toCodexInput } from "./prompt";
 import { codexQuestionConfig } from "./question-policy";
-import { ClankyControlToolService } from "../clanky-control-tools";
+import { ClankyControlToolService, type ClankyControlToolDefinition } from "../clanky-control-tools";
+import { CodexControlMcpServer } from "./control-mcp-server";
+import { SIDE_CHAT_PARENT_TOOL_NAME } from "../../core/side-chat-parent-tool";
 import type { ControlToolConnection } from "../../core/control-tool-transport";
 import { listSecretsToolDefinition, SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
 import { LIST_SECRETS_TOOL_NAME, SECRET_TOOL_NAME, type WorkspaceSecretResolver } from "@/shared/harness-secrets";
@@ -91,6 +93,7 @@ export class CodexSessionService {
   private rateLimitsUnsupported = false;
   private closing = false;
   private controlTools?: ClankyControlToolService;
+  private readonly sideChatMcpServers = new Map<string, CodexControlMcpServer>();
   private readonly stagedSkills = new Map<string, PreparedChatSkills>();
   private customExtraRootsActive = false;
   readonly secrets: SecretCoordinator;
@@ -122,13 +125,83 @@ export class CodexSessionService {
     return this.runOperation(() => this.createNative(options));
   }
 
+  fork(sourceSessionId: string, options: ForkSessionOptions): Promise<AgentSession> {
+    return this.runOperation(() => this.forkNative(sourceSessionId, options));
+  }
+
+  private async forkNative(sourceSessionId: string, options: ForkSessionOptions): Promise<AgentSession> {
+    if (!options.ownership || options.directory !== this.dependencies.runtime.directory) {
+      throw new HarnessError("harness_session_not_owned", "Native threads require a matching Clanky ownership binding.");
+    }
+    const [, controlInventory] = await Promise.all([
+      options.model ? this.dependencies.catalog.requireModel(options.model) : Promise.resolve(undefined),
+      options.ownership.controlTools ? this.nativeControlInventory(options.ownership.controlChatId) : Promise.resolve({ tools: [], definitions: [], scoped: undefined, skills: undefined }),
+    ]);
+    const scoped = controlInventory.scoped;
+    if (options.ownership.controlTools) {
+      await this.syncExtraSkillRoots(options.ownership.controlChatId ?? options.directory, controlInventory.skills);
+    }
+    const dynamicToolNames = [
+      ...controlInventory.tools.map((tool) => tool.name),
+      ...(permitsSecretTool(options.ownership.secretFiles === 1, secretToolDefinition.name, scoped) ? [secretToolDefinition.name] : []),
+      ...(permitsSecretTool(options.ownership.secretFiles === 1, listSecretsToolDefinition.name, scoped) ? [listSecretsToolDefinition.name] : []),
+    ];
+    const sideChatMcpKey = options.ownership.controlChatId ?? `fork:${sourceSessionId}`;
+    const sideChatMcp = this.ensureSideChatControlMcp(sideChatMcpKey, controlInventory.definitions);
+    const threadConfig = await this.buildThreadConfig(
+      options.ownership.questionPolicy,
+      scoped,
+      dynamicToolNames,
+      sideChatMcp,
+    );
+    const developerInstructions = await this.instructions({
+      ...options.ownership,
+      htmlArtifacts: dynamicToolNames.includes("clanky_html_render") ? 1 : undefined,
+    }, dynamicToolNames.includes("clanky_list_operations"), options.customInstructions, controlInventory.skills?.inheritBase !== false, options.isolateInstructions === true);
+    const sourceTracked = this.threads.get(sourceSessionId);
+    const lastTurnId = sourceTracked?.turnId && sourceTracked.completedTurnId
+      ? sourceTracked.completedTurnId
+      : undefined;
+    let result;
+    try {
+      result = await this.dependencies.runtime.rpc.request("thread/fork", {
+        threadId: sourceSessionId,
+        ...(lastTurnId ? { lastTurnId } : {}),
+        cwd: options.directory,
+        ...(options.model ? { model: options.model } : {}),
+        ephemeral: false,
+        excludeTurns: true,
+        approvalPolicy: "never",
+        sandbox: "danger-full-access",
+        config: threadConfig,
+        developerInstructions,
+      });
+    } catch (error) {
+      this.stopSideChatControlMcp(sideChatMcpKey);
+      throw error;
+    }
+    const binding: HarnessConversationBinding = {
+      ...options.ownership, adapter: "codex", nativeId: result.thread.id, directory: options.directory,
+      ...(dynamicToolNames.includes("clanky_html_render") ? { htmlArtifacts: 1 as const } : {}),
+    };
+    try {
+      return await this.attach(result.thread, binding, options.title, scoped);
+    } catch (error) {
+      this.stopSideChatControlMcp(sideChatMcpKey);
+      try { await this.dependencies.runtime.rpc.request("thread/delete", { threadId: result.thread.id }); } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], "Native root fork and rollback failed.");
+      }
+      throw error;
+    }
+  }
+
   private async createNative(options: CreateSessionOptions): Promise<AgentSession> {
     if (!options.ownership || options.directory !== this.dependencies.runtime.directory) {
       throw new HarnessError("harness_session_not_owned", "Native threads require a matching Clanky ownership binding.");
     }
     const [, controlInventory] = await Promise.all([
       options.model ? this.dependencies.catalog.requireModel(options.model) : Promise.resolve(undefined),
-      options.ownership.controlTools ? this.nativeControlInventory(options.ownership.controlChatId) : Promise.resolve({ tools: [], scoped: undefined, skills: undefined }),
+      options.ownership.controlTools ? this.nativeControlInventory(options.ownership.controlChatId) : Promise.resolve({ tools: [], definitions: [], scoped: undefined, skills: undefined }),
     ]);
     const scoped = controlInventory.scoped;
     if (options.ownership.controlTools) {
@@ -196,7 +269,7 @@ export class CodexSessionService {
   private async resumeNative(binding: HarnessConversationBinding, options?: ResumeSessionOptions): Promise<AgentSession> {
     const controlInventory = binding.controlTools
       ? await this.nativeControlInventory(binding.controlChatId)
-      : { tools: [], scoped: undefined, skills: undefined };
+      : { tools: [], definitions: [], scoped: undefined, skills: undefined };
     const scoped = controlInventory.scoped;
     if (binding.controlTools) {
       await this.syncExtraSkillRoots(binding.controlChatId ?? binding.nativeId, controlInventory.skills);
@@ -206,8 +279,10 @@ export class CodexSessionService {
       ...(permitsSecretTool(binding.secretFiles === 1, secretToolDefinition.name, scoped) ? [secretToolDefinition.name] : []),
       ...(permitsSecretTool(binding.secretFiles === 1, listSecretsToolDefinition.name, scoped) ? [listSecretsToolDefinition.name] : []),
     ];
+    const sideChatMcpKey = binding.controlChatId ?? binding.nativeId;
+    const sideChatMcp = this.ensureSideChatControlMcp(sideChatMcpKey, controlInventory.definitions);
     // Core supplies only its persisted owned binding; no native directory/session import.
-    const threadConfig = await this.buildThreadConfig(binding.questionPolicy, scoped, dynamicToolNames);
+    const threadConfig = await this.buildThreadConfig(binding.questionPolicy, scoped, dynamicToolNames, sideChatMcp);
     const result = await this.dependencies.runtime.rpc.request("thread/resume", {
       threadId: binding.nativeId, excludeTurns: true, cwd: binding.directory,
       approvalPolicy: "never", sandbox: "danger-full-access",
@@ -231,14 +306,21 @@ export class CodexSessionService {
     questionPolicy: HarnessConversationBinding["questionPolicy"],
     scoped?: AutomationProviderTools,
     dynamicToolNames: readonly string[] = [],
+    sideChatMcp?: { url: string; headers: Record<string, string>; toolNames: string[] },
   ) {
     const mcpServers = this.dependencies.mcpServers ?? [];
     if (scoped) validateWorkspaceMcpReferences(scoped, mcpServers);
     const selectedMcp = selectWorkspaceMcpServers(mcpServers, scoped);
+    const effectiveDynamicToolNames = sideChatMcp
+      ? [
+          ...dynamicToolNames,
+          ...sideChatMcp.toolNames.map((tool) => `mcp__clanky_side_chat__${tool}`),
+        ]
+      : dynamicToolNames;
     const { config: base, globalMcpServerKeys } = await codexQuestionConfig(
       this.dependencies.runtime,
       questionPolicy,
-      { scoped, dynamicToolNames, selectedMcp, allMcpServers: mcpServers },
+      { scoped, dynamicToolNames: effectiveDynamicToolNames, selectedMcp, allMcpServers: mcpServers },
     );
     const selectedKeys = new Set(selectedMcp.map((entry) => entry.endpoint.serverKey));
     const excludedWorkspaceKeys = new Set(
@@ -251,7 +333,7 @@ export class CodexSessionService {
       : scoped
         ? globalMcpServerKeys.filter((key) => excludedWorkspaceKeys.has(key))
         : [];
-    if (selectedMcp.length === 0 && disabledGlobal.length === 0) {
+    if (selectedMcp.length === 0 && disabledGlobal.length === 0 && !sideChatMcp) {
       return base;
     }
     const mcpConfig: Record<
@@ -280,6 +362,13 @@ export class CodexSessionService {
           ...toolSelection,
         };
       }
+    }
+    if (sideChatMcp) {
+      mcpConfig["clanky_side_chat"] = {
+        url: sideChatMcp.url,
+        http_headers: sideChatMcp.headers,
+        enabled_tools: sideChatMcp.toolNames,
+      };
     }
     return {
       ...base,
@@ -562,13 +651,18 @@ export class CodexSessionService {
   }
 
   forget(id: string): void {
-    this.endControlTurn(this.get(id));
+    const conversation = this.get(id);
+    this.endControlTurn(conversation);
+    const sideChatMcpKey = conversation.info.binding?.controlChatId ?? id;
+    this.stopSideChatControlMcp(sideChatMcpKey);
     for (const [threadId, entry] of this.threads) if (entry.rootId === id) this.threads.delete(threadId);
     this.conversations.delete(id);
     this.dependencies.events.closeSession(id);
   }
   close(): void {
     this.controlTools?.close();
+    for (const mcp of this.sideChatMcpServers.values()) mcp.stop();
+    this.sideChatMcpServers.clear();
     for (const conversation of this.conversations.values()) this.endControlTurn(conversation);
     for (const staged of this.stagedSkills.values()) void staged.cleanup();
     this.stagedSkills.clear();
@@ -744,6 +838,7 @@ export class CodexSessionService {
 
   private async nativeControlInventory(chatId?: string): Promise<{
     tools: DynamicToolSpec[];
+    definitions: ClankyControlToolDefinition[];
     scoped?: AutomationProviderTools;
     skills?: AgentSkillInventory;
   }> {
@@ -755,9 +850,56 @@ export class CodexSessionService {
         description: definition.description,
         inputSchema: definition.inputSchema,
       })),
+      definitions: [...inventory.tools],
       scoped: inventory.providerTools,
       skills: inventory.skills,
     };
+  }
+
+  private ensureSideChatControlMcp(
+    key: string,
+    definitions: readonly ClankyControlToolDefinition[],
+  ): { url: string; headers: Record<string, string>; toolNames: string[] } | undefined {
+    const sideChatTools = definitions.filter((tool) => tool.name === SIDE_CHAT_PARENT_TOOL_NAME);
+    if (sideChatTools.length === 0) {
+      return undefined;
+    }
+    let server = this.sideChatMcpServers.get(key);
+    if (!server) {
+      server = new CodexControlMcpServer(sideChatTools, async (name, input) => {
+        const conversation = [...this.conversations.values()].find(
+          (entry) => (entry.info.binding?.controlChatId ?? entry.info.id) === key,
+        );
+        const active = conversation?.activeControlTurn;
+        if (!conversation?.info.binding?.controlTools || !active) {
+          return {
+            ok: false,
+            error: {
+              code: "control_context_unavailable",
+              message: "This Clanky tool call is not correlated with an active owned turn.",
+            },
+          };
+        }
+        return await this.getControlToolService().invoke(
+          name,
+          input,
+          active.context,
+          active.abort.signal,
+        );
+      });
+      server.start();
+      this.sideChatMcpServers.set(key, server);
+    } else {
+      server.updateDefinitions(sideChatTools);
+    }
+    return server.getEndpoint();
+  }
+
+  private stopSideChatControlMcp(key: string): void {
+    const server = this.sideChatMcpServers.get(key);
+    if (!server) return;
+    server.stop();
+    this.sideChatMcpServers.delete(key);
   }
 
   private async syncExtraSkillRoots(key: string, skills?: AgentSkillInventory): Promise<void> {

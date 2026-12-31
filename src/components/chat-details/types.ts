@@ -98,6 +98,8 @@ export interface ChatQueuedMessagesPanelProps {
   onEdit?: (queuedMessageId: string) => void;
   editingId?: string | null;
   editDisabled?: boolean;
+  onMoveToSideChat?: (queuedMessageId: string) => void;
+  movingToSideChatId?: string | null;
   planningKickoffMessageId?: string;
   transcriptMessageIds?: ReadonlySet<string>;
   harness?: Chat["state"]["harness"];

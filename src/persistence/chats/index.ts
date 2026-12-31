@@ -15,6 +15,8 @@ export {
   listAllChatsByWorkspace,
   listAuthorizedDescendantChatSummaries,
   listChildChatSummaries,
+  listSideChatsByParent,
+  listAttentionSideChats,
   listDescendantChats,
   listAncestorChatIds,
   createChatListSnapshot,

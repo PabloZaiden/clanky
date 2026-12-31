@@ -45,6 +45,24 @@ import type { HarnessAdapter } from "@/shared/harness-events";
 import type { ChatRepositoryBaseSelection } from "@/shared/repository-group";
 import type { ChatAgentBundle, ChatAgentConfigInput, ChatAgentProfile } from "@/shared/agent-profile";
 
+import { DomainError } from "../domain/domain-error";
+
+export class SideChatUncertainAdmissionError extends DomainError {
+  readonly sideChatId: string;
+
+  constructor(sideChatId: string, cause: unknown) {
+    const message = cause instanceof Error
+      ? cause.message
+      : "The Side chat's initial message admission is uncertain.";
+    super("side_chat_uncertain_admission", message);
+    this.name = "SideChatUncertainAdmissionError";
+    this.sideChatId = sideChatId;
+    if (cause !== undefined) {
+      (this as Error & { cause?: unknown }).cause = cause;
+    }
+  }
+}
+
 export type ChatPullRequestRefreshTrigger =
   | boolean
   | { immediate?: boolean; requestedAt?: number; ifUnresolvedSince?: number };
@@ -129,6 +147,7 @@ export type ChatConfigUpdates = Partial<
 export interface ChatMessageOptions {
   message?: string;
   attachments?: MessageAttachment[];
+  attachmentScopeId?: string;
   transcriptMessage?: MessageData;
   clientId?: string;
   submissionId?: string;
@@ -295,6 +314,15 @@ export interface ChatSessionPort {
       signal?: AbortSignal;
     },
   ): Promise<Chat>;
+  forkSession(
+    chat: Chat,
+    sourceSessionId: string,
+    backend: Backend,
+    options: {
+      directory: string;
+      signal?: AbortSignal;
+    },
+  ): Promise<Chat>;
   configureSessionModel(
     backend: Backend,
     sessionId: string,
@@ -351,8 +379,14 @@ export interface ChatInteractionPort {
   reconcileQueuedMessage(chatId: string, queuedMessageId: string): Promise<{ chat: Chat; admission: HarnessInputAdmission }>;
   steerQueuedMessage(chatId: string, queuedMessageId: string): Promise<{ chat: Chat; admission: HarnessInputAdmission }>;
   sendMessage(chatId: string, options: ChatMessageOptions): Promise<Chat>;
+  enqueueMessageOnly(chatId: string, options: ChatMessageOptions): Promise<Chat>;
   editQueuedMessage(chatId: string, queuedMessageId: string): Promise<{ chat: Chat; queuedMessage: QueuedChatMessage } | null>;
   removeQueuedMessage(chatId: string, queuedMessageId: string): Promise<Chat | null>;
+  moveQueuedMessageToSideChat<T>(
+    chatId: string,
+    queuedMessageId: string,
+    createSideChat: (queuedMessage: QueuedChatMessage) => Promise<T>,
+  ): Promise<{ parentChat: Chat; result: T }>;
   replyToPermission(
     chatId: string,
     requestId: string,
@@ -369,6 +403,10 @@ export interface ChatLifecyclePort {
   updateChat(chatId: string, updates: ChatConfigUpdates): Promise<Chat | null>;
   markChatDone(chatId: string): Promise<Chat | null>;
   deleteChat(chatId: string): Promise<boolean>;
+  deleteChatWithParentLifecycleLockHeld(
+    chatId: string,
+    options?: { emitDeleted?: boolean },
+  ): Promise<boolean>;
   deleteWorkspaceSubagentChats(workspaceId: string): Promise<void>;
 }
 
@@ -383,6 +421,7 @@ export interface ChatServiceBundle {
   trash: ChatTrashService;
   state: ChatStatePort;
   lifecycle: ChatLifecyclePort;
+  sideChats: import("./chat-side-chat-service").ChatSideChatService;
   worktree: ChatWorktreePort;
   session: ChatSessionPort;
   conversation: ChatConversationPort;

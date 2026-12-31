@@ -658,6 +658,26 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
       result = { sessionId: session.id, capabilities: {} };
       break;
     }
+    case "sessions.fork": {
+      const sourceId = typeof params["sessionId"] === "string" ? params["sessionId"] : "";
+      const source = await loadSession(sourceId);
+      if (!source) throw new Error("Copilot session unavailable.");
+      const forkedId = crypto.randomUUID();
+      const forked: Session = {
+        ...structuredClone(source),
+        id: forkedId,
+        processing: false,
+        prompt: "",
+        metadata: {
+          ...source.metadata,
+          ...(typeof params["name"] === "string" ? { summary: params["name"] } : {}),
+        },
+      };
+      sessions.set(forkedId, forked);
+      await Bun.write(sessionPath(forkedId), JSON.stringify(forked));
+      result = { sessionId: forkedId };
+      break;
+    }
     case "session.list": {
       const all = await loadAllSessions();
       const filter = params["filter"] && typeof params["filter"] === "object"

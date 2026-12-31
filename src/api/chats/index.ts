@@ -5,6 +5,7 @@ import { chatsMessagingRoutes } from "./messaging";
 import { chatsTranscriptRoutes } from "./transcripts";
 import { chatsActivityRoutes } from "./activity";
 import { chatsDirectoryRoutes } from "./directory";
+import { chatsSideChatRoutes } from "./side-chats";
 import { createSubagentRoutes } from "../subagents";
 import { chatAttachmentUploadRoutes } from "../attachment-upload-routes";
 import { chatsHtmlRenderRoutes } from "./html-renders";
@@ -18,5 +19,6 @@ export const chatsRoutes = defineRoutes({
   ...chatsHtmlRenderRoutes,
   ...chatsActivityRoutes,
   ...chatsDirectoryRoutes,
+  ...chatsSideChatRoutes,
   ...createSubagentRoutes("chat"),
 });

@@ -16,6 +16,8 @@ import { chatEventEmitter, SimpleEventEmitter } from "./event-emitter";
 import { KeyedOperationQueue } from "../utils/keyed-operation-queue";
 import { ChatStateService } from "./chat-state-service";
 import { ChatLifecycleService } from "./chat-lifecycle-service";
+import { ChatSideChatService, type CreateSideChatOptions } from "./chat-side-chat-service";
+import { registerSideChatParentMessageSender } from "./side-chat-parent-tool";
 import { ChatTrashService } from "./chat-trash-service";
 import type { ChatTrashQuery } from "@/contracts/schemas/chat-trash";
 import type { ChatTotalsQuery, StatsQuery } from "@/contracts/schemas/stats";
@@ -161,10 +163,20 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
     historyExport,
   });
 
+  const sideChats = new ChatSideChatService({
+    state,
+    session,
+    lifecycle,
+    interaction: interactionService,
+    conversation: conversationService,
+    parentLifecycleOperations,
+  });
+
   return {
     trash: new ChatTrashService(state, lifecycle, conversationService, parentLifecycleOperations),
     state,
     lifecycle,
+    sideChats,
     worktree,
     session,
     conversation: conversationService,
@@ -176,6 +188,13 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
 
 export class ChatManager {
   private readonly services: ChatServiceBundle = createChatServices(chatEventEmitter);
+
+  constructor() {
+    registerSideChatParentMessageSender(async (parentChatId, message) => {
+      const updated = await this.enqueueMessageOnly(parentChatId, { message });
+      return { parentChatId, parentStatus: updated.state.status };
+    });
+  }
 
   emitPublishedHtmlRender(chatId: string, scope: Chat["config"]["scope"], log: ConversationLogEntry): void {
     this.services.conversation.emitPublishedHtmlRender(chatId, scope, log);
@@ -218,6 +237,26 @@ export class ChatManager {
 
   async createExecutionHostChat(options: CreateExecutionHostChatOptions): Promise<Chat> {
     return this.services.lifecycle.createExecutionHostChat(options);
+  }
+
+  async listSideChats(parentChatId: string): Promise<Chat[]> {
+    return this.services.sideChats.listSideChats(parentChatId);
+  }
+
+  async listAttentionSideChats() {
+    return this.services.sideChats.listAttentionSideChats();
+  }
+
+  async createSideChat(parentChatId: string, options: CreateSideChatOptions): Promise<Chat> {
+    return this.services.sideChats.createSideChat(parentChatId, options);
+  }
+
+  async moveQueuedMessageToSideChat(parentChatId: string, queuedMessageId: string) {
+    return this.services.sideChats.moveQueuedMessageToSideChat(parentChatId, queuedMessageId);
+  }
+
+  async deleteSideChat(parentChatId: string, sideChatId: string): Promise<boolean> {
+    return this.services.sideChats.deleteSideChat(parentChatId, sideChatId);
   }
 
   async getChat(chatId: string): Promise<Chat | null> {
@@ -419,6 +458,10 @@ export class ChatManager {
 
   async sendMessage(chatId: string, options: ChatMessageOptions): Promise<Chat> {
     return this.services.interaction.sendMessage(chatId, options);
+  }
+
+  async enqueueMessageOnly(chatId: string, options: ChatMessageOptions): Promise<Chat> {
+    return this.services.interaction.enqueueMessageOnly(chatId, options);
   }
 
   async editQueuedMessage(chatId: string, queuedMessageId: string) {

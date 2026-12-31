@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { ModelInfo } from "@/contracts";
-import { DEFAULT_CHAT_INTERRUPT_REASON, formatAttachmentSize } from "@/shared";
+import { DEFAULT_CHAT_INTERRUPT_REASON, formatAttachmentSize, isSideChat } from "@/shared";
 import type { Chat } from "@/shared";
 import { CHAT_STARTUP_STAGE_LABELS } from "@/shared/chat";
 import { createAgentSettings, isAgentProvider } from "@/shared/settings";
@@ -167,6 +167,7 @@ export function useChatComposerAdapter({
     }
   }, [chatId, onChatSnapshot]);
 
+  const allowModelSelection = !isEmbedded || Boolean(chat && isSideChat(chat));
   const hostSource = chat?.config.source?.kind === "execution_host"
     ? chat.config.source
     : undefined;
@@ -177,7 +178,7 @@ export function useChatComposerAdapter({
         ? createAgentSettings(hostSource.adapter).provider
         : (chat && isAgentProvider(chat.config.model.providerID) ? chat.config.model.providerID : undefined))
     : undefined;
-  const hostModelCatalogKey = !isEmbedded && hostSource && hostProviderID && hostDirectory
+  const hostModelCatalogKey = allowModelSelection && hostSource && hostProviderID && hostDirectory
     ? `execution-host:${hostSource.executionHost.targetKey}:${hostProviderID}:${hostDirectory}`
     : undefined;
   const loadHostModels = useMemo(() => {
@@ -215,12 +216,12 @@ export function useChatComposerAdapter({
     draftId: `chat:${chatId}`,
     attachmentPreviewChatId: chatId,
     currentModel: chat.config.model,
-    modelWorkspaceId: isEmbedded || chat.config.source?.kind === "execution_host"
+    modelWorkspaceId: !allowModelSelection || chat.config.source?.kind === "execution_host"
       ? undefined
       : chat.config.workspaceId,
     modelCatalogKey: hostModelCatalogKey,
     loadModels: loadHostModels,
-    modelEnabled: !isEmbedded,
+    modelEnabled: allowModelSelection,
     active: isActive,
     externallyBusy: isExternallyBusy || pendingSubmission?.status === "submitting",
     status,

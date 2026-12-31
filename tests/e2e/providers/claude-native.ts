@@ -46,12 +46,38 @@ const disallowedTools = new Set(
   allArguments("--disallowedTools").flatMap((entry) => entry.split(",").map((name) => name.trim()).filter(Boolean)),
 );
 
-const sessionId = argument("--session-id") ?? argument("--resume") ?? crypto.randomUUID();
+const resumeSessionId = argument("--resume");
+const forkSession = process.argv.includes("--fork-session");
+const sessionId = forkSession
+  ? (argument("--session-id") ?? crypto.randomUUID())
+  : (argument("--session-id") ?? resumeSessionId ?? crypto.randomUUID());
 const directory = process.cwd();
 const project = join(process.env["CLAUDE_CONFIG_DIR"] ?? join(process.env["HOME"]!, ".claude"),
   "projects", directory.replace(/[^a-zA-Z0-9-]/g, "-"));
 const path = join(project, `${sessionId}.jsonl`);
 const persistent = !process.argv.includes("--no-session-persistence");
+if (forkSession && resumeSessionId && persistent) {
+  const sourceFile = Bun.file(join(project, `${resumeSessionId}.jsonl`));
+  if (await sourceFile.exists()) {
+    await mkdir(project, { recursive: true });
+    const raw = await sourceFile.text();
+    const rewritten = raw
+      .split("\n")
+      .filter((line) => line.trim().length > 0)
+      .map((line) => {
+        try {
+          const parsed = JSON.parse(line) as Record<string, unknown>;
+          return JSON.stringify({ ...parsed, sessionId, session_id: sessionId });
+        } catch {
+          return line;
+        }
+      })
+      .join("\n");
+    if (rewritten.length > 0) {
+      await appendFile(path, `${rewritten}\n`);
+    }
+  }
+}
 const model = argument("--model") ?? "claude-sanity";
 let appendedSystemPrompt: string | null = argument("--append-system-prompt") ?? null;
 const pending = new Map<string, ReturnType<typeof Promise.withResolvers<Record<string, unknown>>>>();

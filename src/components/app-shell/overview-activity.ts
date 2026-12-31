@@ -1,3 +1,4 @@
+import type { Chat } from "@/shared/chat";
 import { isQuestionOpen } from "@/shared/harness-questions";
 import { providerLimitLabel } from "@/shared/provider-limit";
 import type { BadgeVariant } from "../common";
@@ -14,16 +15,13 @@ const ATTENTION = {
   error: { label: "Error", variant: "error" },
 } satisfies Record<string, OverviewAttention>;
 
-export function getOverviewAttention(item: SidebarActiveWorkItem): OverviewAttention | null {
-  if (item.kind === "terminal-session" || item.kind === "execution-host-terminal") {
-    return item.sessionNode.session.state.status === "failed" ? ATTENTION.error : null;
-  }
-  const state = item.chatNode.chat.state;
+export function getChatOverviewAttention(chat: Chat): OverviewAttention | null {
+  const state = chat.state;
   const hasQuestion = state.harness?.questions?.some((question) => (
     isQuestionOpen(question) && question.status !== "queued" && question.status !== "submitting"
   ));
   if (hasQuestion) return ATTENTION.question;
-  if (item.chatNode.chat.state.pendingPermissionRequests?.some((request) => request.status === "pending")) {
+  if (state.pendingPermissionRequests?.some((request) => request.status === "pending")) {
     return ATTENTION.permission;
   }
   if (state.status === "blocked") {
@@ -32,4 +30,11 @@ export function getOverviewAttention(item: SidebarActiveWorkItem): OverviewAtten
   }
   if (state.status === "failed" || state.error) return ATTENTION.error;
   return null;
+}
+
+export function getOverviewAttention(item: SidebarActiveWorkItem): OverviewAttention | null {
+  if (item.kind === "terminal-session" || item.kind === "execution-host-terminal") {
+    return item.sessionNode.session.state.status === "failed" ? ATTENTION.error : null;
+  }
+  return getChatOverviewAttention(item.chatNode.chat);
 }

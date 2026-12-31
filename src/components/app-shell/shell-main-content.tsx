@@ -506,6 +506,8 @@ function renderMainContent(props: ShellMainContentProps) {
     }
 
     const workspaceId = isWorkspaceChat(selectedChat) ? getChatWorkspaceId(selectedChat) : undefined;
+    const initialSideChatId = getRouteString(route, "sideChatId")
+      ?? (props.chatInspection?.chatId === chatId ? props.chatInspection.sideChatId : undefined);
     const back = automationBackRoute(route);
     return (
       <>
@@ -515,11 +517,12 @@ function renderMainContent(props: ShellMainContentProps) {
         <ChatDetails
           key={`chat:${chatId}`}
           chatId={chatId}
+          initialSideChatId={initialSideChatId}
           workspaces={workspaces}
           previewWorkspace={workspaces.find(({ id }) => id === workspaceId)}
           executionHosts={executionHosts}
           inspectionView={props.chatInspection?.chatId === chatId ? props.chatInspection.view : undefined}
-          onOpenInspection={(view) => props.openChatInspection({ chatId, view })}
+          onOpenInspection={(view, sideChatId) => props.openChatInspection({ chatId, view, ...(sideChatId ? { sideChatId } : {}) })}
           onCloseInspection={props.closeChatInspection}
           isDeleting={props.deletingChatId === chatId}
           onMissingEntity={() => {

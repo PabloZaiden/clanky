@@ -802,15 +802,29 @@ export class ChatLifecycleService implements ChatLifecyclePort {
   async deleteChat(chatId: string): Promise<boolean> {
     const snapshot = await this.state.getChatSummary(chatId);
     if (!snapshot) return false;
-    return await this.runWithParentLifecycleLock(chatId, async () => {
-      const current = await this.state.getChatSummary(chatId);
-      if (!current) return false;
-      const descendants = await listDescendantChats(chatId, { includeTrashed: true });
-      return await this.withPermanentChatRemoval([...descendants, current], async () => {
-        for (const descendant of descendants) {
-          await this.deleteSingleChat(descendant, { groupLockAlreadyHeld: true });
-        }
-        return await this.deleteSingleChat(current, { groupLockAlreadyHeld: true });
+    return await this.runWithParentLifecycleLock(
+      chatId,
+      () => this.deleteChatWithParentLifecycleLockHeld(chatId),
+    );
+  }
+
+  async deleteChatWithParentLifecycleLockHeld(
+    chatId: string,
+    options: { emitDeleted?: boolean } = {},
+  ): Promise<boolean> {
+    const current = await this.state.getChatSummary(chatId);
+    if (!current) return false;
+    const descendants = await listDescendantChats(chatId, { includeTrashed: true });
+    return await this.withPermanentChatRemoval([...descendants, current], async () => {
+      for (const descendant of descendants) {
+        await this.deleteSingleChat(descendant, {
+          groupLockAlreadyHeld: true,
+          emitDeleted: options.emitDeleted,
+        });
+      }
+      return await this.deleteSingleChat(current, {
+        groupLockAlreadyHeld: true,
+        emitDeleted: options.emitDeleted,
       });
     });
   }
@@ -849,7 +863,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
 
   private async deleteSingleChat(
     snapshot: Chat,
-    internalOptions: { groupLockAlreadyHeld?: boolean } = {},
+    internalOptions: { groupLockAlreadyHeld?: boolean; emitDeleted?: boolean } = {},
   ): Promise<boolean> {
     const chatId = snapshot.config.id;
     const group = snapshot.state.worktree?.group;
@@ -875,7 +889,9 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       const deleted = chat.config.deletedAt
         ? await deleteTrashedChat(chatId, chat.config.deletedAt, { allowSubagent: true })
         : await this.state.deletePersistedChat(chatId);
-      if (deleted) this.state.emitChatDeleted(chat, createTimestamp());
+      if (deleted && internalOptions.emitDeleted !== false) {
+        this.state.emitChatDeleted(chat, createTimestamp());
+      }
       return deleted;
     };
     return internalOptions.groupLockAlreadyHeld

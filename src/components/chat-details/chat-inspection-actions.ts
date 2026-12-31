@@ -3,8 +3,8 @@ import type { ActionMenuItem } from "@pablozaiden/webapp/web";
 import { getChatWorkspaceId, isWorkspaceChat, type Chat } from "@/shared";
 import { InfoIcon } from "../common";
 
-export type ChatInspectionView = "info" | "activity" | "plan" | "diff";
-export type ChatInspection = { chatId: string; view: ChatInspectionView };
+export type ChatInspectionView = "info" | "activity" | "side_chat" | "plan" | "diff";
+export type ChatInspection = { chatId: string; view: ChatInspectionView; sideChatId?: string };
 
 export function getChatInspectionWorkspaceId(chat: Chat | null): string | undefined {
   return chat && isWorkspaceChat(chat) ? getChatWorkspaceId(chat) : undefined;

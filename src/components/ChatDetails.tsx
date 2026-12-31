@@ -3,6 +3,7 @@ import { type TranscriptFileLinkContext, type TranscriptFileLinkTarget } from ".
 import {
   getChatWorkspaceId,
   getExecutionHostSourceId,
+  isSideChat,
   isWorkspaceChat,
   type Chat,
   type ExecutionHostDescriptor,
@@ -10,19 +11,24 @@ import {
   type Workspace,
 } from "@/shared";
 import { apiRequest } from "../lib/api-client";
+import { SNAPSHOT_REQUEST_TIMEOUT_MS } from "../lib/request-lifecycle";
 import { saveStoredConversationComposerDraft } from "../lib/conversation-composer-drafts";
 import {
   createRestoredComposerAttachments,
   revokeComposerAttachments,
+  uploadComposerAttachments,
 } from "../lib/image-attachments";
 import { appAbsoluteUrl } from "../lib/public-path";
-import { ConfirmDialog, LoadingState, Modal, Tabs, replaceWebAppRoute, routeToHash, useHeaderActions, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
+import { ConfirmDialog, LoadingState, Modal, Tabs, replaceWebAppRoute, routeToHash, useHeaderActions, useLiveQuery, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
 import { getChatErrorMessage, useChatLifecycle } from "./chat-details/chat-lifecycle";
 import {
   ConversationComposer,
   useConversationVoice,
   type ConversationComposerHandle,
+  type ConversationComposerSubmission,
 } from "./conversation-composer";
+import { SideChatDirectory } from "./chat-details/side-chat-directory";
+import { SideChatSurface, type SideChatPanelView } from "./chat-details/side-chat-surface";
 import { useChatComposerAdapter } from "./chat-details/chat-composer-adapter";
 import {
   ChatPermissionPanel,
@@ -83,12 +89,23 @@ export function ChatLoadingState({ routePending }: { routePending: boolean }) {
   );
 }
 
+function ChatHeaderActionsBridge({
+  actions,
+}: {
+  actions: Parameters<typeof useHeaderActions>[0];
+}) {
+  useHeaderActions(actions);
+  return null;
+}
+
 export function ChatDetails({
   chatId,
+  initialSideChatId,
   inspectionView,
   onOpenInspection,
   onCloseInspection,
   embedded: isEmbedded = false,
+  suppressHeaderActions = false,
   isExternallyBusy = false,
   onSendMessage,
   isDeleting = false,
@@ -98,10 +115,12 @@ export function ChatDetails({
   executionHosts = [],
 }: {
   chatId: string;
+  initialSideChatId?: string;
   inspectionView?: ChatInspectionView;
-  onOpenInspection?: (view: ChatInspectionView) => void;
+  onOpenInspection?: (view: ChatInspectionView, sideChatId?: string) => void;
   onCloseInspection?: () => void;
   embedded?: boolean;
+  suppressHeaderActions?: boolean;
   isExternallyBusy?: boolean;
   onSendMessage?: ChatSendMessageHandler;
   isDeleting?: boolean;
@@ -117,8 +136,16 @@ export function ChatDetails({
   const inspection = isEmbedded ? embeddedInspectionView : inspectionView;
   const contentView = inspection === "plan" || inspection === "diff" ? inspection : "conversation";
   const activityVisible = inspection === "activity";
-  const sheetOpen = inspection === "info" || inspection === "activity";
-  const sheetTab = inspection === "activity" ? "activity" : "info";
+  const [sideChatView, setSideChatView] = useState<SideChatPanelView>(() => (
+    !isEmbedded && initialSideChatId
+      ? { mode: "chat", sideChatId: initialSideChatId }
+      : { mode: "list" }
+  ));
+  const handledInitialSideChatIdRef = useRef<string | undefined>(undefined);
+  const [creatingSideChat, setCreatingSideChat] = useState(false);
+  const [movingToSideChatId, setMovingToSideChatId] = useState<string | null>(null);
+  const [deletingSideChatId, setDeletingSideChatId] = useState<string | null>(null);
+  const [pendingDeleteSideChat, setPendingDeleteSideChat] = useState<Chat | null>(null);
   const [visitedViews, setVisitedViews] = useState({ plan: false, diff: false });
   useEffect(() => {
     if (contentView !== "conversation") {
@@ -209,14 +236,26 @@ export function ChatDetails({
       onMissingEntity?.();
     }
   }, [isDeleting, isEmbedded, notFound, onMissingEntity]);
-  const openInspection = useCallback((view: ChatInspectionView) => {
+  const openInspection = useCallback((view: ChatInspectionView, sideChatId?: string) => {
     if (isEmbedded) setEmbeddedInspectionView(view);
-    else onOpenInspection?.(view);
+    else onOpenInspection?.(view, sideChatId);
   }, [isEmbedded, onOpenInspection]);
   const closeInspection = useCallback(() => {
     if (isEmbedded) setEmbeddedInspectionView(undefined);
     else onCloseInspection?.();
   }, [isEmbedded, onCloseInspection]);
+  const handleCloseSheet = useCallback(() => {
+    setSideChatView({ mode: "list" });
+    closeInspection();
+  }, [closeInspection]);
+  useEffect(() => {
+    if (isEmbedded || !initialSideChatId || handledInitialSideChatIdRef.current === initialSideChatId) {
+      return;
+    }
+    handledInitialSideChatIdRef.current = initialSideChatId;
+    setSideChatView({ mode: "chat", sideChatId: initialSideChatId });
+    openInspection("side_chat", initialSideChatId);
+  }, [initialSideChatId, isEmbedded, openInspection]);
   const embeddedWorkspaceId = isEmbedded ? getChatInspectionWorkspaceId(chat) : undefined;
   const chatCapabilities = chat?.state.harness?.capabilities;
   const nativeActivityAvailable = Boolean(chatCapabilities && chatCapabilities.activity !== "unavailable");
@@ -224,9 +263,34 @@ export function ChatDetails({
   const saved = useSavedSubagents("chat", chatId, {
     enabled: Boolean(chat && (!nativeActivityAvailable || activityVisible)),
   });
+  const sideChatsEnabled = !isEmbedded && Boolean(chat && !isSideChat(chat));
+  const canCreateSideChat = Boolean(sideChatsEnabled && !readOnly && chat?.state.session?.id);
+  const sideChatsQuery = useLiveQuery<Chat[]>({
+    enabled: sideChatsEnabled,
+    load: async (signal) => (await apiRequest<{ sideChats: Chat[] }>(`/api/chats/${encodeURIComponent(chatId)}/side-chats`, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(SNAPSHOT_REQUEST_TIMEOUT_MS)]),
+      action: "Fetch side chats",
+      fallbackMessage: "Failed to load side chats",
+    })).sideChats,
+    deps: [chatId],
+    realtime: { resources: ["chats"] },
+  });
+  const sideChats = sideChatsQuery.data ?? [];
+  const sheetOpen = inspection === "info"
+    || inspection === "activity"
+    || (sideChatsEnabled && inspection === "side_chat");
+  const sheetTab: "info" | "activity" | "side_chat" = inspection === "activity"
+    ? "activity"
+    : sideChatsEnabled && inspection === "side_chat"
+      ? "side_chat"
+      : "info";
   const hasSubagentChats = saved.childChats.length > 0 || saved.items.length > 0;
-  const showSheetTabs = nativeActivityAvailable || hasSubagentChats || sheetTab === "activity";
-  const sheetTitle = sheetTab === "activity" ? "Activity" : "Info";
+  const showSheetTabs = sideChatsEnabled || nativeActivityAvailable || hasSubagentChats || sheetTab === "activity";
+  const sheetTitle = sheetTab === "activity"
+    ? "Activity"
+    : sheetTab === "side_chat"
+      ? "Side chat"
+      : "Info";
   const headerActions = useMemo(() => {
     const activity = harnessActivityActions({
       capabilities: chatCapabilities,
@@ -258,7 +322,6 @@ export function ChatDetails({
     nativeActivityAvailable,
     openInspection,
   ]);
-  useHeaderActions(headerActions);
   const voice = useConversationVoice();
   const liveVoiceBusy = useLiveVoiceBusy();
   const voicePlayback = useVoicePlayback();
@@ -511,6 +574,105 @@ export function ChatDetails({
     }
     void performEditQueuedMessage(queuedMessageId);
   }, [performEditQueuedMessage, readOnly]);
+
+  const handleCreateSideChat = useCallback(async (
+    submission: ConversationComposerSubmission,
+  ): Promise<boolean> => {
+    if (!canCreateSideChat || creatingSideChat) {
+      return false;
+    }
+    setCreatingSideChat(true);
+    try {
+      const uploadedAttachments = submission.attachments.length > 0
+        ? await uploadComposerAttachments(
+            `/api/chats/${encodeURIComponent(chatId)}`,
+            submission.attachments,
+          )
+        : [];
+      const { sideChat: created } = await apiRequest<{ sideChat: Chat }>(`/api/chats/${encodeURIComponent(chatId)}/side-chats`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(submission.message ? { message: submission.message } : {}),
+          ...(submission.model ? { model: submission.model } : {}),
+          ...(uploadedAttachments.length > 0 ? { attachments: uploadedAttachments } : {}),
+        }),
+        action: "Create side chat",
+        fallbackMessage: "Failed to create side chat",
+      });
+      await sideChatsQuery.refresh();
+      setSideChatView({ mode: "chat", sideChatId: created.config.id });
+      openInspection("side_chat");
+      return true;
+    } catch (createError) {
+      notifyError(getChatErrorMessage(createError));
+      return false;
+    } finally {
+      setCreatingSideChat(false);
+    }
+  }, [canCreateSideChat, chatId, creatingSideChat, notifyError, openInspection, sideChatsQuery]);
+
+  const handleMoveQueuedToSideChat = useCallback(async (queuedMessageId: string): Promise<void> => {
+    if (!canCreateSideChat || movingToSideChatId !== null || editingQueuedMessageRef.current) {
+      return;
+    }
+    setMovingToSideChatId(queuedMessageId);
+    try {
+      const response = await apiRequest<{ sideChat: Chat; parentChat: Chat }>(
+        `/api/chats/${encodeURIComponent(chatId)}/queued-messages/${encodeURIComponent(queuedMessageId)}/move-to-side-chat`,
+        {
+          method: "POST",
+          action: "Move queued message to side chat",
+          fallbackMessage: "Failed to move queued message to side chat",
+        },
+      );
+      applyChatSnapshot(response.parentChat);
+      await sideChatsQuery.refresh();
+      setSideChatView({ mode: "chat", sideChatId: response.sideChat.config.id });
+      openInspection("side_chat");
+    } catch (moveError) {
+      notifyError(getChatErrorMessage(moveError));
+      void refreshChat();
+    } finally {
+      setMovingToSideChatId((current) => (current === queuedMessageId ? null : current));
+    }
+  }, [
+    applyChatSnapshot,
+    canCreateSideChat,
+    chatId,
+    movingToSideChatId,
+    notifyError,
+    openInspection,
+    refreshChat,
+    sideChatsQuery,
+  ]);
+
+  const handleConfirmDeleteSideChat = useCallback(async (): Promise<void> => {
+    const target = pendingDeleteSideChat;
+    if (!target || readOnly || deletingSideChatId !== null) {
+      return;
+    }
+    const targetId = target.config.id;
+    setDeletingSideChatId(targetId);
+    try {
+      await apiRequest(`/api/chats/${encodeURIComponent(chatId)}/side-chats/${encodeURIComponent(targetId)}`, {
+        method: "DELETE",
+        action: "Delete side chat",
+        fallbackMessage: "Failed to delete side chat",
+      });
+      setPendingDeleteSideChat(null);
+      setSideChatView((current) => (
+        current.mode === "chat" && current.sideChatId === targetId
+          ? { mode: "list" }
+          : current
+      ));
+      await sideChatsQuery.refresh();
+    } catch (deleteError) {
+      notifyError(getChatErrorMessage(deleteError));
+    } finally {
+      setDeletingSideChatId((current) => (current === targetId ? null : current));
+    }
+  }, [chatId, deletingSideChatId, notifyError, pendingDeleteSideChat, readOnly, sideChatsQuery]);
   const chatWorkingDirectory = chat?.state.worktree?.worktreePath
     ?? (chat?.state.worktree?.group ? "" : chat?.config.directory ?? "");
   const linkedChatId = chat?.config.id;
@@ -627,136 +789,205 @@ export function ChatDetails({
   })();
 
   return (
-    <HarnessEntityView
-      entityId={chatId}
-      saved={saved}
-      snapshot={chat.state.harness?.activity}
-      inputs={chat.state.harness?.inputs}
-      onInputUpdated={refreshChat}
-      footer={<>
-        <fieldset disabled={readOnly} className="min-w-0 shrink-0">
-          {authBannerTarget ? (
-            <div className="px-4 py-2">
-              <div className="mx-auto max-w-4xl">
-                <ProviderAuthBanner
-                  host={authBannerTarget.host}
-                  hostName={authBannerTarget.hostName}
-                  providerID={authBannerTarget.providerID}
-                  forceVisible
+    <>
+      {!suppressHeaderActions && <ChatHeaderActionsBridge actions={headerActions} />}
+      <HarnessEntityView
+        entityId={chatId}
+        saved={saved}
+        snapshot={chat.state.harness?.activity}
+        inputs={chat.state.harness?.inputs}
+        onInputUpdated={refreshChat}
+        footer={<>
+              <fieldset disabled={readOnly} className="min-w-0 shrink-0">
+                {authBannerTarget ? (
+                  <div className="px-4 py-2">
+                    <div className="mx-auto max-w-4xl">
+                      <ProviderAuthBanner
+                        host={authBannerTarget.host}
+                        hostName={authBannerTarget.hostName}
+                        providerID={authBannerTarget.providerID}
+                        forceVisible
+                        readOnly={readOnly}
+                        onAuthenticated={() => void refreshChat()}
+                      />
+                    </div>
+                  </div>
+                ) : null}
+                <ChatMcpAuthBanner
+                  workspaceId={isWorkspaceChat(chat) ? getChatWorkspaceId(chat) : null}
                   readOnly={readOnly}
-                  onAuthenticated={() => void refreshChat()}
                 />
+                <ChatPermissionPanel
+                  chatId={chatId}
+                  requests={chat.state.pendingPermissionRequests ?? []}
+                  onChatSnapshot={applyChatSnapshot}
+                />
+              </fieldset>
+              <ChatQueuedMessagesPanel
+                chatId={chatId}
+                messages={chat.state.queuedMessages ?? []}
+                harness={chat.state.harness}
+                canSteer={!readOnly && chat.state.status === "streaming"}
+                onEdit={!readOnly && composerProps ? handleRequestEditQueuedMessage : undefined}
+                editingId={editingQueuedMessageId}
+                editDisabled={voice.composer.status !== "idle"}
+                onMoveToSideChat={canCreateSideChat ? (id) => void handleMoveQueuedToSideChat(id) : undefined}
+                movingToSideChatId={movingToSideChatId}
+                planningKickoffMessageId={chat.config.planningKickoffMessageId}
+                transcriptMessageIds={transcriptMessageIds}
+                questionTargets={questionTargets}
+                linkedQuestionTargets={linkedQuestionTargets}
+                submittingAnswerMessageId={submittingQueuedAnswer?.queuedMessageId ?? null}
+                onUseAsQuestionAnswer={!readOnly ? handleUseQueuedMessageAsAnswer : undefined}
+                onRefresh={refreshChat}
+                onChatSnapshot={applyChatSnapshot}
+                readOnly={readOnly}
+              />
+              {!readOnly && composerProps && (
+                <ConversationComposer
+                  ref={composerRef}
+                  {...composerProps}
+                  onSubmitAsSideChat={canCreateSideChat ? handleCreateSideChat : undefined}
+                  disabled={Boolean(composerProps.disabled) || editingQueuedMessageId !== null || creatingSideChat}
+                  questionAnswerInputFocused={conversationVisible && questionAnswerInputFocused}
+                />
+              )}
+              <ConfirmDialog
+                open={pendingEditQueuedMessageId !== null}
+                title="Replace current draft?"
+                message="Your current composer draft will be discarded."
+                confirmLabel="Replace"
+                loading={editingQueuedMessageId !== null}
+                onCancel={() => setPendingEditQueuedMessageId(null)}
+                onConfirm={() => {
+                  const targetId = pendingEditQueuedMessageId;
+                  setPendingEditQueuedMessageId(null);
+                  if (targetId) {
+                    void performEditQueuedMessage(targetId);
+                  }
+                }}
+              />
+              <ConfirmDialog
+                open={pendingDeleteSideChat !== null}
+                title="Delete side chat?"
+                message={pendingDeleteSideChat ? `Delete "${pendingDeleteSideChat.config.name}"?` : ""}
+                confirmLabel="Delete"
+                danger
+                loading={deletingSideChatId !== null}
+                onCancel={() => setPendingDeleteSideChat(null)}
+                onConfirm={() => void handleConfirmDeleteSideChat()}
+              />
+              <VoicePlaybackOverlay
+                recovery={voicePlayback.playbackRecovery}
+                onPlay={voicePlayback.retryPlayback}
+                onCancel={voicePlayback.stop}
+              />
+            </>}
+          >
+            <Modal
+              isOpen={sheetOpen}
+              title={sheetTitle}
+              titleContent={showSheetTabs ? (
+                <Tabs
+                  className="clanky-chat-sheet-tabs"
+                  ariaLabel="Chat panel"
+                  panelIdPrefix={sheetPanelIdPrefix}
+                  value={sheetTab}
+                  onChange={(nextTab) => {
+                    if (nextTab === "info" || nextTab === "activity" || nextTab === "side_chat") {
+                      openInspection(nextTab);
+                    }
+                  }}
+                  tabs={[
+                    { id: "info", label: "Info" },
+                    ...(nativeActivityAvailable || hasSubagentChats || sheetTab === "activity"
+                      ? [{ id: "activity", label: "Activity" }]
+                      : []),
+                    ...(sideChatsEnabled ? [{ id: "side_chat", label: "Side chat" }] : []),
+                  ]}
+                />
+              ) : undefined}
+              className="clanky-chat-sheet"
+              onClose={handleCloseSheet}
+            >
+              <div
+                id={showSheetTabs ? `${sheetPanelIdPrefix}-${sheetTab}` : undefined}
+                role={showSheetTabs ? "tabpanel" : undefined}
+                aria-label={showSheetTabs ? sheetTitle : undefined}
+                className={sheetTab === "activity" || sheetTab === "side_chat" ? "h-full min-h-0" : undefined}
+              >
+                {sheetTab === "activity" ? (
+                  <HarnessActivityPage
+                    key={`chat:${chatId}`}
+                    kind="chat"
+                    entityId={chatId}
+                    saved={saved}
+                    workspaces={workspaces}
+                    snapshot={chat.state.harness?.activity}
+                    capabilities={chat.state.harness?.capabilities}
+                    inputs={chat.state.harness?.inputs}
+                    binding={chat.state.session?.binding}
+                    fileLinkContext={fileLinkContext}
+                    onInputUpdated={refreshChat}
+                  />
+                ) : sheetTab === "side_chat" ? (
+                  sideChatView.mode === "list" ? (
+                    <SideChatDirectory
+                      sideChats={sideChats}
+                      loading={sideChatsQuery.loading}
+                      activeSideChatId={null}
+                      canCreate={canCreateSideChat}
+                      readOnly={readOnly}
+                      deletingSideChatId={deletingSideChatId}
+                      onSelectSideChat={(sideChatId) => {
+                        setSideChatView({ mode: "chat", sideChatId });
+                      }}
+                      onStartNewSideChat={() => {
+                        setSideChatView({ mode: "draft" });
+                      }}
+                      onRequestDeleteSideChat={(target) => setPendingDeleteSideChat(target)}
+                    />
+                  ) : (
+                    <SideChatSurface
+                      parentChat={chat}
+                      sideChats={sideChats}
+                      surfaceState={sideChatView}
+                      canCreate={canCreateSideChat}
+                      readOnly={readOnly}
+                      creatingSideChat={creatingSideChat}
+                      deletingSideChatId={deletingSideChatId}
+                      modelWorkspaceId={composerProps?.modelWorkspaceId}
+                      modelCatalogKey={composerProps?.modelCatalogKey}
+                      loadModels={composerProps?.loadModels}
+                      onBackToList={() => {
+                        setSideChatView({ mode: "list" });
+                        openInspection("side_chat");
+                      }}
+                      onStartNewDraft={() => setSideChatView({ mode: "draft" })}
+                      onSubmitDraft={handleCreateSideChat}
+                      onRequestDeleteSideChat={(target) => setPendingDeleteSideChat(target)}
+                      renderSideChat={(sideChatId) => (
+                        <ChatDetails
+                          key={`side-chat:${sideChatId}`}
+                          chatId={sideChatId}
+                          embedded
+                          suppressHeaderActions
+                          workspaces={workspaces}
+                          previewWorkspace={previewWorkspace}
+                          executionHosts={executionHosts}
+                        />
+                      )}
+                    />
+                  )
+                ) : (
+                  <ChatInfo
+                    chat={chat}
+                    workspace={previewWorkspace}
+                    hostName={executionHosts.find((entry) => executionHost && executionHostRefsEqual(entry.ref, executionHost))?.name}
+                  />
+                )}
               </div>
-            </div>
-          ) : null}
-          <ChatMcpAuthBanner
-            workspaceId={isWorkspaceChat(chat) ? getChatWorkspaceId(chat) : null}
-            readOnly={readOnly}
-          />
-          <ChatPermissionPanel
-            chatId={chatId}
-            requests={chat.state.pendingPermissionRequests ?? []}
-            onChatSnapshot={applyChatSnapshot}
-          />
-        </fieldset>
-        <ChatQueuedMessagesPanel
-          chatId={chatId}
-          messages={chat.state.queuedMessages ?? []}
-          harness={chat.state.harness}
-          canSteer={!readOnly && chat.state.status === "streaming"}
-          onEdit={!readOnly && composerProps ? handleRequestEditQueuedMessage : undefined}
-          editingId={editingQueuedMessageId}
-          editDisabled={voice.composer.status !== "idle"}
-          planningKickoffMessageId={chat.config.planningKickoffMessageId}
-          transcriptMessageIds={transcriptMessageIds}
-          questionTargets={questionTargets}
-          linkedQuestionTargets={linkedQuestionTargets}
-          submittingAnswerMessageId={submittingQueuedAnswer?.queuedMessageId ?? null}
-          onUseAsQuestionAnswer={!readOnly ? handleUseQueuedMessageAsAnswer : undefined}
-          onRefresh={refreshChat}
-          onChatSnapshot={applyChatSnapshot}
-          readOnly={readOnly}
-        />
-        {!readOnly && composerProps && (
-          <ConversationComposer
-            ref={composerRef}
-            {...composerProps}
-            disabled={Boolean(composerProps.disabled) || editingQueuedMessageId !== null}
-            questionAnswerInputFocused={conversationVisible && questionAnswerInputFocused}
-          />
-        )}
-        <ConfirmDialog
-          open={pendingEditQueuedMessageId !== null}
-          title="Replace current draft?"
-          message="Your current composer draft will be discarded."
-          confirmLabel="Replace"
-          loading={editingQueuedMessageId !== null}
-          onCancel={() => setPendingEditQueuedMessageId(null)}
-          onConfirm={() => {
-            const targetId = pendingEditQueuedMessageId;
-            setPendingEditQueuedMessageId(null);
-            if (targetId) {
-              void performEditQueuedMessage(targetId);
-            }
-          }}
-        />
-        <VoicePlaybackOverlay
-          recovery={voicePlayback.playbackRecovery}
-          onPlay={voicePlayback.retryPlayback}
-          onCancel={voicePlayback.stop}
-        />
-      </>}
-    >
-      <Modal
-        isOpen={sheetOpen}
-        title={sheetTitle}
-        titleContent={showSheetTabs ? (
-          <Tabs
-            className="clanky-chat-sheet-tabs"
-            ariaLabel="Chat panel"
-            panelIdPrefix={sheetPanelIdPrefix}
-            value={sheetTab}
-            onChange={(nextTab) => {
-              if (nextTab === "info" || nextTab === "activity") openInspection(nextTab);
-            }}
-            tabs={[
-              { id: "info", label: "Info" },
-              { id: "activity", label: "Activity" },
-            ]}
-          />
-        ) : undefined}
-        className="clanky-chat-sheet"
-        onClose={closeInspection}
-      >
-        <div
-          id={showSheetTabs ? `${sheetPanelIdPrefix}-${sheetTab}` : undefined}
-          role={showSheetTabs ? "tabpanel" : undefined}
-          aria-label={showSheetTabs ? sheetTitle : undefined}
-          className={sheetTab === "activity" ? "h-full min-h-0" : undefined}
-        >
-          {sheetTab === "activity" ? (
-            <HarnessActivityPage
-              key={`chat:${chatId}`}
-              kind="chat"
-              entityId={chatId}
-              saved={saved}
-              workspaces={workspaces}
-              snapshot={chat.state.harness?.activity}
-              capabilities={chat.state.harness?.capabilities}
-              inputs={chat.state.harness?.inputs}
-              binding={chat.state.session?.binding}
-              fileLinkContext={fileLinkContext}
-              onInputUpdated={refreshChat}
-            />
-          ) : (
-            <ChatInfo
-              chat={chat}
-              workspace={previewWorkspace}
-              hostName={executionHosts.find((entry) => executionHost && executionHostRefsEqual(entry.ref, executionHost))?.name}
-            />
-          )}
-        </div>
-      </Modal>
+            </Modal>
       {contentView !== "conversation" ? (
         <BackBar
           label="Back to chat"
@@ -838,6 +1069,7 @@ export function ChatDetails({
           </div>
         ) : null}
       </div>
-    </HarnessEntityView>
+          </HarnessEntityView>
+    </>
   );
 }

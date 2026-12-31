@@ -223,6 +223,36 @@ export class CodexFixtureStore {
     return thread;
   }
 
+  async forkThread(params: Record<string, unknown>): Promise<PersistedThread> {
+    const source = this.getThread(params);
+    const now = Date.now() / 1000;
+    const lastTurnId = typeof params["lastTurnId"] === "string" ? params["lastTurnId"] : undefined;
+    let turns = structuredClone(source.turns);
+    if (lastTurnId) {
+      const idx = turns.findIndex((turn) => turn.id === lastTurnId);
+      if (idx >= 0) {
+        turns = turns.slice(0, idx + 1);
+      }
+    }
+    const forked: PersistedThread = {
+      ...structuredClone(source),
+      id: randomUUID(),
+      createdAt: now,
+      updatedAt: now,
+      status: "idle",
+      turns,
+      cwd: typeof params["cwd"] === "string" ? params["cwd"] : source.cwd,
+      model: typeof params["model"] === "string" ? params["model"] : source.model,
+      ...(isRecord(params["config"]) ? { config: params["config"] } : {}),
+      developerInstructions: typeof params["developerInstructions"] === "string"
+        ? params["developerInstructions"]
+        : source.developerInstructions,
+    };
+    this.state.threads[forked.id] = forked;
+    await this.persist();
+    return forked;
+  }
+
   resumeThread(params: Record<string, unknown>): PersistedThread {
     const thread = this.getThread(params);
     if (thread.status === "active") thread.status = "idle";

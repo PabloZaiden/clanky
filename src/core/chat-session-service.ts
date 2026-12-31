@@ -32,7 +32,7 @@ import { MeshHarnessBackend } from "../backends/mesh-harness-backend";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { requireExecutionOwnerUser, requireExecutionOwnerUserId, runWithExecutionOwner } from "../context/user-context";
 import type { CurrentUser } from "@/platform/contracts";
-import { createOwnedHarnessSession, resumeOwnedHarnessSession } from "./harness-session";
+import { createOwnedHarnessSession, forkOwnedHarnessSession, resumeOwnedHarnessSession } from "./harness-session";
 import { requireMatchingHarnessBinding } from "../backends/harness-binding";
 import { HarnessError } from "../backends/harness-errors";
 import { logHarnessFailure, runHarnessOperation } from "../backends/harness-diagnostics";
@@ -52,6 +52,10 @@ import {
   getHomeDispatchInstructions,
   getLiveVoiceInstructions,
 } from "./automation-agent-tools";
+import {
+  createDirectHostSideChatControlConnection,
+  SIDE_CHAT_INSTRUCTIONS,
+} from "./side-chat-parent-tool";
 import { preferencesManager } from "./preferences-manager";
 import type {
   ChatSessionPort,
@@ -1018,6 +1022,47 @@ export class ChatSessionService implements ChatSessionPort {
     return await this.state.getChat(chat.config.id) ?? created;
   }
 
+  async forkSession(
+    chat: Chat,
+    sourceSessionId: string,
+    backend: Backend,
+    options: {
+      directory: string;
+      signal?: AbortSignal;
+    },
+  ): Promise<Chat> {
+    throwIfAborted(options.signal);
+    const context = await this.sessionContext(chat, backend);
+    const customInstructions = await this.resolveCustomInstructions(chat);
+    const sessionPromise = runHarnessOperation(
+      { adapter: backend.harness.capabilities.adapter, operation: "create", chatId: chat.config.id },
+      () => forkOwnedHarnessSession(backend, sourceSessionId, {
+        title: `Clanky Side chat: ${chat.config.name}`,
+        directory: options.directory,
+        model: chat.config.model.modelID,
+        providerID: chat.config.model.providerID,
+        ...(chat.config.model.variant ? { variant: chat.config.model.variant } : {}),
+        ...(customInstructions ? { customInstructions } : {}),
+      }, context),
+    );
+    const session = await raceWithAbort(sessionPromise, options.signal);
+    throwIfAborted(options.signal);
+
+    const forked = await this.state.updateState(chat, {
+      ...chat.state,
+      session: {
+        id: session.id,
+        binding: session.binding,
+      },
+      startedAt: chat.state.startedAt ?? createTimestamp(),
+      lastActivityAt: createTimestamp(),
+      error: undefined,
+    });
+    this.rememberSessionCustomInstructions(backend, session.id, customInstructions);
+    if (session.binding) await this.observe(chat.config.id, session.binding, backend);
+    return await this.state.getChat(chat.config.id) ?? forked;
+  }
+
   async reconnectSession(chat: Chat, options: ReconnectChatOptions = {}): Promise<Chat> {
     let reconnectingChat = chat;
     const restoreDoneOnLimit = chat.state.status === "done"
@@ -1367,29 +1412,36 @@ export class ChatSessionService implements ChatSessionPort {
         "The saved agent configuration bundle for this chat is missing. Recreate the chat to continue.",
       );
     }
+    const appendSideChatInstructions = (base: string | undefined): string | undefined => {
+      if (chat.config.scope !== "side_chat") return base;
+      return base ? `${base}\n\n${SIDE_CHAT_INSTRUCTIONS}` : SIDE_CHAT_INSTRUCTIONS;
+    };
     if (isExecutionHostChat(chat)) {
-      if (!agentBundle) return undefined;
-      return composeCustomAgentInstructions({
-        agentProfile: chat.config.agentProfile,
-        agentBundle,
-      });
+      const base = agentBundle
+        ? composeCustomAgentInstructions({
+            agentProfile: chat.config.agentProfile,
+            agentBundle,
+          })
+        : undefined;
+      return appendSideChatInstructions(base);
     }
     const workspace = await this.state.getWorkspace(getChatWorkspaceId(chat));
     if (!workspace) {
-      return agentBundle
+      const base = agentBundle
         ? composeCustomAgentInstructions({ agentProfile: chat.config.agentProfile, agentBundle })
         : undefined;
+      return appendSideChatInstructions(base);
     }
     const userInstructions = workspace.includeUserInstructions
       ? await preferencesManager.getAgentInstructions(requireExecutionOwnerUserId())
       : undefined;
-    return composeCustomAgentInstructions({
+    return appendSideChatInstructions(composeCustomAgentInstructions({
       userInstructions,
       workspaceInstructions: workspace.agentInstructions,
       automationContext: chat.config.automationContext,
       agentProfile: chat.config.agentProfile,
       agentBundle,
-    });
+    }));
   }
 
   private async sessionContext(chat: Chat, backend: Backend): Promise<Omit<HarnessConversationBinding, "adapter" | "nativeId">> {
@@ -1491,9 +1543,12 @@ export class ChatSessionService implements ChatSessionPort {
         "The saved agent configuration bundle for this chat is missing. Recreate the chat to continue.",
       );
     }
-    const scopedControl = agentBundle
+    const baseScopedControl = agentBundle
       ? createDirectHostAgentControlConnection(chat, agentBundle)
       : undefined;
+    const scopedControl = chat.config.scope === "side_chat"
+      ? createDirectHostSideChatControlConnection(chat, baseScopedControl)
+      : baseScopedControl;
     const controlTools = Boolean(scopedControl);
     this.directChatBackends.set(chat.config.id, backend);
     await runHarnessOperation({ adapter: backend.harness.capabilities.adapter, operation: "connect", chatId: chat.config.id }, async () => backend.connect({

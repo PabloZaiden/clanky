@@ -91,6 +91,12 @@ export const MeshHarnessOperationSchema = z.discriminatedUnion("operation", [
     customInstructions: z.string().max(COMBINED_CUSTOM_AGENT_INSTRUCTIONS_MAX_LENGTH).optional(),
     isolateInstructions: z.boolean().optional(),
   }) }),
+  z.object({ operation: z.literal("fork"), sourceSessionId: Id, options: z.object({
+    directory: Path, title: z.string().max(1000).optional(), model: Id.optional(), providerID: Id.optional(),
+    ownership: HarnessConversationBindingSchema.omit({ adapter: true, nativeId: true, directory: true }),
+    customInstructions: z.string().max(COMBINED_CUSTOM_AGENT_INSTRUCTIONS_MAX_LENGTH).optional(),
+    isolateInstructions: z.boolean().optional(),
+  }) }),
   z.object({
     operation: z.literal("resume"),
     binding: HarnessConversationBindingSchema,

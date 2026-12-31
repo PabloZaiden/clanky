@@ -20,6 +20,7 @@ import {
   CreateExecutionHostChatRequestSchema,
   InterruptChatRequestSchema,
   SendChatMessageRequestSchema,
+  CreateSideChatRequestSchema,
   UpdateChatRequestSchema,
   StartWorkerUpdatesResponseSchema,
   WorkerUpdateJobsResponseSchema,
@@ -153,6 +154,7 @@ export type CreateExecutionHostChatRequest = z.infer<typeof CreateExecutionHostC
 
 export type UpdateChatRequest = z.infer<typeof UpdateChatRequestSchema>;
 export type SendChatMessageRequest = z.infer<typeof SendChatMessageRequestSchema>;
+export type CreateSideChatRequest = z.infer<typeof CreateSideChatRequestSchema>;
 export type InterruptChatRequest = z.infer<typeof InterruptChatRequestSchema>;
 export type ReplyToChatQuestionRequest = z.infer<typeof ReplyToChatQuestionRequestSchema>;
 export type {

@@ -65,5 +65,6 @@ export interface ConversationComposerProps {
   questionAnswerInputFocused?: boolean;
   voice: ConversationComposerVoice;
   onSubmit: (submission: ConversationComposerSubmission) => Promise<boolean | void>;
+  onSubmitAsSideChat?: (submission: ConversationComposerSubmission) => Promise<boolean | void>;
   onInterrupt: () => Promise<boolean | void>;
 }

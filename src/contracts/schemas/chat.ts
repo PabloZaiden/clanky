@@ -127,6 +127,25 @@ export const SendChatMessageRequestSchema = z.object({
   }
 });
 
+export const CreateSideChatRequestSchema = z.object({
+  name: z.string().trim().max(100, "name cannot exceed 100 characters").optional(),
+  model: ModelConfigSchema.optional(),
+  message: z.string().nullable().optional().transform((value) => value ?? null),
+  attachments: MessageAttachmentsSchema.default([]),
+  clientId: z.string().uuid().optional(),
+  submissionId: z.string().uuid().optional(),
+}).strict().superRefine((value, ctx) => {
+  const hasMessage = typeof value.message === "string" && value.message.trim().length > 0;
+  const hasAttachments = Array.isArray(value.attachments) && value.attachments.length > 0;
+  if (!hasMessage && !hasAttachments) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "message or attachments are required",
+      path: ["message"],
+    });
+  }
+});
+
 export const InterruptChatRequestSchema = z.object({
   reason: z.string().trim().min(1, "reason is required").default(DEFAULT_CHAT_INTERRUPT_REASON),
 });

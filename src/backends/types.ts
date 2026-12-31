@@ -60,6 +60,8 @@ export interface CreateSessionOptions {
   isolateInstructions?: boolean;
 }
 
+export type ForkSessionOptions = CreateSessionOptions;
+
 /**
  * Optional settings supplied when resuming an owned harness session.
  */
@@ -176,6 +178,7 @@ export interface Backend {
   isConnected(): boolean;
 
   createSession(options: CreateSessionOptions): Promise<AgentSession>;
+  forkSession?(sourceSessionId: string, options: ForkSessionOptions): Promise<AgentSession>;
   resumeSession(binding: HarnessConversationBinding, options?: ResumeSessionOptions): Promise<AgentSession>;
 
   /** Send a prompt synchronously and wait for response */

@@ -97,6 +97,17 @@ export class CodexMethodDispatcher {
       }
       case "thread/start":
         return { result: { thread: buildThread(await this.store.createThread(params, MODEL_ID)) } };
+      case "thread/fork": {
+        const forked = await this.store.forkThread(params);
+        return {
+          result: {
+            thread: buildThread(forked, true),
+            model: forked.model,
+            modelProvider: "openai",
+            serviceTier: null,
+          },
+        };
+      }
       case "thread/resume":
         return { result: this.resumeThread(params) };
       case "thread/read":
