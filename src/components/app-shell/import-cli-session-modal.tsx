@@ -731,10 +731,12 @@ export function ImportCliSessionModal({
     if (!targetWorkspace) {
       resetModels();
       resetBranches();
+      setTargetWorkspaceAdapterState(null);
       setSelectedModel("");
       setBaseBranch("");
       return;
     }
+    setTargetWorkspaceAdapterState(null);
     setSelectedModel("");
     setBaseBranch("");
     setUseChatNameAsBranch(false);

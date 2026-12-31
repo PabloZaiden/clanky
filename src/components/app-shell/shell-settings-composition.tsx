@@ -90,14 +90,24 @@ export function buildShellSettingsSections({
   const quickChatWorkspaceAgents = selectedQuickChatWorkspace
     ? getWorkspaceAgents(selectedQuickChatWorkspace.serverSettings)
     : [];
+  const savedQuickChatAdapterDisabled = Boolean(
+    selectedQuickChatWorkspace
+    && quickChatSettings.settings.adapter
+    && !quickChatWorkspaceAgents.some((agent) => agent.adapter === quickChatSettings.settings.adapter),
+  );
   const effectiveQuickChatAdapter: HarnessAdapter | "" = selectedQuickChatWorkspace
     ? (
-        quickChatSettings.settings.adapter
-        && quickChatWorkspaceAgents.some((agent) => agent.adapter === quickChatSettings.settings.adapter)
+        quickChatSettings.settings.adapter && !savedQuickChatAdapterDisabled
           ? quickChatSettings.settings.adapter
           : selectedQuickChatWorkspace.serverSettings.agent.adapter
       )
     : "";
+  const saveableQuickChatAdapter: HarnessAdapter | null = selectedQuickChatWorkspace
+    ? (effectiveQuickChatAdapter || null)
+    : null;
+  const saveableQuickChatModel = savedQuickChatAdapterDisabled
+    ? null
+    : quickChatSettings.settings.model;
   const translationBusy = !translationSettings.data
     || translationSettings.loading
     || translationSettings.saveStatus === "saving";
@@ -364,8 +374,8 @@ export function buildShellSettingsSections({
               }
               onChange={(event) => void quickChatSettings.updateSettings({
                 workspaceId: quickChatSettings.settings.workspaceId,
-                adapter: quickChatSettings.settings.adapter ?? null,
-                model: quickChatSettings.settings.model,
+                adapter: saveableQuickChatAdapter,
+                model: saveableQuickChatModel,
                 useWorktree: event.currentTarget.checked,
                 homeRoutingGuidance: quickChatSettings.settings.homeRoutingGuidance,
               })}
@@ -389,7 +399,11 @@ export function buildShellSettingsSections({
               settings={quickChatSettings.settings}
               disabled={quickChatSettings.loading}
               saving={quickChatSettings.saving}
-              onUpdate={quickChatSettings.updateSettings}
+              onUpdate={(next) => quickChatSettings.updateSettings({
+                ...next,
+                adapter: saveableQuickChatAdapter,
+                model: saveableQuickChatModel,
+              })}
             />
           ),
         },

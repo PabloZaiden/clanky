@@ -88,7 +88,7 @@ export function QuickChatModelRowContent({
     const parsedModel = parseModelKey(modelKey);
     await onUpdate({
       workspaceId: workspace?.id ?? "",
-      adapter: settings.adapter ?? null,
+      adapter: workspace ? (effectiveAdapter ?? null) : null,
       model: workspace ? parsedModel : null,
       useWorktree: workspace?.workspaceType === "git" && workspace.allowWorktrees !== false
         ? settings.useWorktree

@@ -166,6 +166,7 @@ function useWorkspaceStandaloneSubscriptionLimits(
   const scopeKey = `${workspace.id}:${workspace.executionHostBinding.targetKey}:${enabledAdaptersKey}:${workspace.directory}`;
   const activeScopeKeyRef = useRef(scopeKey);
   activeScopeKeyRef.current = scopeKey;
+  const initialLoadSeqRef = useRef(0);
   const requestSeqRef = useRef(0);
   const adapterRequestSeqRef = useRef<Partial<Record<HarnessAdapter, number>>>({});
 
@@ -179,7 +180,7 @@ function useWorkspaceStandaloneSubscriptionLimits(
   >({});
 
   useEffect(() => {
-    const requestSeq = ++requestSeqRef.current;
+    const loadSeq = ++initialLoadSeqRef.current;
     adapterRequestSeqRef.current = {};
     setState({ key: scopeKey, limitsByAdapter: {}, checkedEmptyByAdapter: {} });
     setRefreshingByAdapter({});
@@ -199,20 +200,33 @@ function useWorkspaceStandaloneSubscriptionLimits(
         if (
           !controller.signal.aborted
           && activeScopeKeyRef.current === scopeKey
-          && requestSeqRef.current === requestSeq
+          && initialLoadSeqRef.current === loadSeq
         ) {
-          const limitsByAdapter: Partial<Record<HarnessAdapter, SubscriptionLimitsSnapshot | null>> = {};
+          const cachedByAdapter: Partial<Record<HarnessAdapter, SubscriptionLimitsSnapshot | null>> = {};
           if (response.providers && response.providers.length > 0) {
             for (const entry of response.providers) {
-              limitsByAdapter[entry.adapter] = entry.limits;
+              cachedByAdapter[entry.adapter] = entry.limits;
             }
           } else {
-            limitsByAdapter[workspace.serverSettings.agent.adapter] = response.limits;
+            cachedByAdapter[workspace.serverSettings.agent.adapter] = response.limits;
           }
-          setState({
-            key: scopeKey,
-            limitsByAdapter,
-            checkedEmptyByAdapter: {},
+          setState((current) => {
+            const base = current.key === scopeKey
+              ? current
+              : { key: scopeKey, limitsByAdapter: {}, checkedEmptyByAdapter: {} };
+            const mergedLimits = { ...base.limitsByAdapter };
+            for (const [adapterKey, limits] of Object.entries(cachedByAdapter) as Array<
+              [HarnessAdapter, SubscriptionLimitsSnapshot | null]
+            >) {
+              if (adapterRequestSeqRef.current[adapterKey] === undefined) {
+                mergedLimits[adapterKey] = limits;
+              }
+            }
+            return {
+              key: scopeKey,
+              limitsByAdapter: mergedLimits,
+              checkedEmptyByAdapter: base.checkedEmptyByAdapter,
+            };
           });
         }
       } catch {

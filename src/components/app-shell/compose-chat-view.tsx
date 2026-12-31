@@ -197,6 +197,7 @@ export function ComposeChatView({
   useEffect(() => {
     loadedWorkspaceRef.current = null;
     setWorkspaceSelectionId(composeWorkspace?.id ?? "");
+    setSelectedAdapterState(null);
     setSelectedModel("");
   }, [composeWorkspace?.id]);
 
@@ -204,6 +205,7 @@ export function ComposeChatView({
     if (!selectedWorkspace) {
       loadedWorkspaceRef.current = null;
       resetCreateModalState();
+      setSelectedAdapterState(null);
       setSelectedModel("");
       setBaseBranch("");
       return;
@@ -213,6 +215,7 @@ export function ComposeChatView({
       return;
     }
     loadedWorkspaceRef.current = workspaceKey;
+    setSelectedAdapterState(null);
     setSelectedModel("");
     setUseChatNameAsBranch(false);
     setUseSelectedBranchForWorktree(false);

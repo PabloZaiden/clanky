@@ -1,5 +1,6 @@
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { Automation, AutomationConfig } from "@/shared/automation";
+import { resolveChatAdapter } from "@/shared/chat";
 import type { Workspace } from "@/shared/workspace";
 import type { AutomationContext, AutomationPackage } from "@/contracts/schemas/automation";
 import { isManualSource } from "@/shared/automation-workflow";
@@ -94,7 +95,14 @@ async function readContext(workspace: Workspace, request: AutomationContext) {
     throw new DomainError("automation_source_unavailable", "Select a chat in this workspace.");
   }
   const listings: AutomationSourceListing[] = [];
-  const model = chat?.config.model ?? (await chatManager.getMostRecentWorkspaceChatModel(workspace.id))?.model;
+  const executionAdapter = workspace.serverSettings.agent.adapter;
+  const chatModel = chat && resolveChatAdapter(chat, workspace) === executionAdapter
+    ? chat.config.model
+    : undefined;
+  const model = chatModel ?? (await chatManager.getMostRecentWorkspaceChatModel(workspace.id, {
+    adapter: executionAdapter,
+    includeLegacyDefault: true,
+  }))?.model;
   await readAutomationSources(workspace, async listing => { listings.push(listing); },
     "branch" in request ? request : { chat: chat! });
   async function build(listing: AutomationSourceListing, pkg: AutomationSourceListing["packages"][number]) {
@@ -195,7 +203,12 @@ async function applySource(workspace: Workspace, source: AutomationSourceListing
   const invalid = new Map<string, string>();
   const duplicates = new Set<string>();
   const packages = new Map<string, ReturnType<typeof compile>>();
-  const recent = source.packages.length ? await chatManager.getMostRecentWorkspaceChatModel(workspace.id) : null;
+  const recent = source.packages.length
+    ? await chatManager.getMostRecentWorkspaceChatModel(workspace.id, {
+      adapter: workspace.serverSettings.agent.adapter,
+      includeLegacyDefault: true,
+    })
+    : null;
   for (const pkg of source.packages) {
     try {
       const entry = compile(workspace, source, pkg, recent?.model);

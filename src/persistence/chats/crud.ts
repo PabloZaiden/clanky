@@ -15,6 +15,7 @@ import { createLogger } from "@pablozaiden/webapp/server";
 import { DomainError } from "../../domain/domain-error";
 import { getSqlConnection } from "../database";
 import type { SqlExecutor, SqlParameter } from "../sql-connection";
+import { parseStoredHarnessBinding } from "../harness-binding";
 import { chatToRow, hasMessageContent, rowToChat, validateChatColumnNames } from "./helpers";
 import { requireResourcePersistenceUserId, workspacePersistenceParameters } from "../ownership";
 import {
@@ -479,6 +480,7 @@ interface RecentChatModelRow {
   id: string;
   created_at: string;
   harness_adapter: string | null;
+  session_binding_json: string | null;
   model_provider_id: string;
   model_model_id: string;
   model_variant: string | null;
@@ -486,12 +488,10 @@ interface RecentChatModelRow {
 
 function recentChatModelSql(
   source: "workspace" | "execution_host",
-  options?: { adapter?: HarnessAdapter; includeLegacyDefault?: boolean },
+  options?: { adapter?: HarnessAdapter; limit?: number },
 ): string {
   const adapterClause = source === "workspace" && options?.adapter
-    ? (options.includeLegacyDefault
-      ? "\n      AND (chats.harness_adapter = $3 OR chats.harness_adapter IS NULL)"
-      : "\n      AND chats.harness_adapter = $3")
+    ? "\n      AND (chats.harness_adapter = $3 OR chats.harness_adapter IS NULL)"
     : "";
   const sourceClause = source === "workspace" ? `
       WHERE chats.workspace_id = $1
@@ -503,11 +503,13 @@ function recentChatModelSql(
       WHERE chats.user_id = $1
         AND chats.source_kind = 'execution_host'
         AND host.target_key = $2`;
+  const limitClause = options?.limit !== undefined ? `\n    LIMIT ${options.limit}` : "";
   return `
     SELECT
       chats.id,
       chats.created_at,
       chats.harness_adapter,
+      chats.session_binding_json,
       chats.model_provider_id,
       chats.model_model_id,
       chats.model_variant
@@ -517,9 +519,19 @@ function recentChatModelSql(
       AND chats.model_provider_id <> ''
       AND chats.model_model_id IS NOT NULL
       AND chats.model_model_id <> ''
-    ORDER BY chats.created_at DESC, chats.id DESC
-    LIMIT 1
+    ORDER BY chats.created_at DESC, chats.id DESC${limitClause}
   `;
+}
+
+function resolveRecentRowAdapter(row: RecentChatModelRow): HarnessAdapter | null {
+  if (row.harness_adapter && HARNESS_ADAPTER_IDS.includes(row.harness_adapter as HarnessAdapter)) {
+    return row.harness_adapter as HarnessAdapter;
+  }
+  const bindingAdapter = parseStoredHarnessBinding(row.session_binding_json, row.id)?.adapter;
+  if (bindingAdapter && HARNESS_ADAPTER_IDS.includes(bindingAdapter)) {
+    return bindingAdapter;
+  }
+  return null;
 }
 
 function mapRecentChatModel(row: RecentChatModelRow): RecentWorkspaceChatModel {
@@ -544,11 +556,27 @@ export async function getMostRecentWorkspaceChatModel(
 ): Promise<RecentWorkspaceChatModel | null> {
   const db = getSqlConnection();
   const userId = await requireResourcePersistenceUserId("chat", undefined, workspaceId, db);
-  const params: SqlParameter[] = options?.adapter
-    ? [workspaceId, userId, options.adapter]
-    : [workspaceId, userId];
-  const row = await db.get<RecentChatModelRow>(recentChatModelSql("workspace", options), params);
-  return row ? mapRecentChatModel(row) : null;
+  if (!options?.adapter) {
+    const row = await db.get<RecentChatModelRow>(
+      recentChatModelSql("workspace", { limit: 1 }),
+      [workspaceId, userId],
+    );
+    return row ? mapRecentChatModel(row) : null;
+  }
+  const rows = await db.all<RecentChatModelRow>(
+    recentChatModelSql("workspace", { adapter: options.adapter }),
+    [workspaceId, userId, options.adapter],
+  );
+  for (const row of rows) {
+    const resolvedAdapter = resolveRecentRowAdapter(row);
+    if (resolvedAdapter === options.adapter) {
+      return mapRecentChatModel(row);
+    }
+    if (resolvedAdapter === null && options.includeLegacyDefault) {
+      return mapRecentChatModel(row);
+    }
+  }
+  return null;
 }
 
 /**
@@ -560,7 +588,10 @@ export async function getMostRecentExecutionHostChatModel(
 ): Promise<RecentExecutionHostChatModel | null> {
   const db = getSqlConnection();
   const userId = await requireResourcePersistenceUserId("chat", undefined, null, db);
-  const row = await db.get<RecentChatModelRow>(recentChatModelSql("execution_host"), [userId, targetKey]);
+  const row = await db.get<RecentChatModelRow>(
+    recentChatModelSql("execution_host", { limit: 1 }),
+    [userId, targetKey],
+  );
 
   if (!row || !row.harness_adapter || !HARNESS_ADAPTER_IDS.includes(row.harness_adapter as HarnessAdapter)) {
     return null;
