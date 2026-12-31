@@ -149,6 +149,18 @@ export class ChatInteractionService implements ChatInteractionPort {
     }
   }
 
+  private assertSideChatSessionReady(chat: Chat): void {
+    if (chat.config.scope === "side_chat" && !chat.state.session?.id) {
+      const initializing = chat.state.status === "starting";
+      throw new DomainError(
+        initializing ? "side_chat_initializing" : "side_chat_session_unavailable",
+        initializing
+          ? "This Side chat is still initializing its forked session."
+          : "This Side chat does not have a forked session. Delete it and start a new Side chat.",
+      );
+    }
+  }
+
   enqueueMessageOnly(chatId: string, options: ChatMessageOptions): Promise<Chat> {
     return this.serializeInput(chatId, () => this.enqueueMessageOnlyUnlocked(chatId, options));
   }
@@ -161,9 +173,7 @@ export class ChatInteractionService implements ChatInteractionPort {
     if (chat.state.harness?.integrity === "invalid") {
       throw new HarnessError("harness_request_failed", "Input admission history is corrupt.");
     }
-    if (chat.config.scope === "side_chat" && !chat.state.session?.id) {
-      throw new DomainError("side_chat_initializing", "This Side chat is still initializing its forked session.");
-    }
+    this.assertSideChatSessionReady(chat);
 
     const rawInput = this.normalizeMessageInput(options);
     if (rawInput.submissionId && hasAcceptedChatSubmission(chat, rawInput.submissionId)) {
@@ -196,9 +206,7 @@ export class ChatInteractionService implements ChatInteractionPort {
       throw new Error(`Chat not found: ${chatId}`);
     }
     if (chat.state.harness?.integrity === "invalid") throw new HarnessError("harness_request_failed", "Input admission history is corrupt.");
-    if (chat.config.scope === "side_chat" && !chat.state.session?.id) {
-      throw new DomainError("side_chat_initializing", "This Side chat is still initializing its forked session.");
-    }
+    this.assertSideChatSessionReady(chat);
 
     const rawInput = this.normalizeMessageInput(options);
     if (rawInput.submissionId && hasAcceptedChatSubmission(chat, rawInput.submissionId)) {

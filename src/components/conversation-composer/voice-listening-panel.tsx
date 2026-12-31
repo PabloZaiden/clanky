@@ -2,6 +2,7 @@ import { useEffect, useRef, type KeyboardEvent } from "react";
 import { CloseIcon } from "../common";
 import { ArrowUpIcon } from "../common/Icons";
 import { VOICE_MAX_RECORDING_MS, type UseVoiceRecorderResult } from "../../hooks/useVoiceRecorder";
+import { ComposerSendButton } from "./composer-send-button";
 
 function formatElapsed(milliseconds: number): string {
   const seconds = Math.floor(milliseconds / 1_000);
@@ -126,12 +127,14 @@ export interface VoiceListeningPanelProps {
   voice: UseVoiceRecorderResult;
   sendLabel?: string;
   sendDisabled?: boolean;
+  onSendAsSideChat?: () => void;
 }
 
 export function VoiceListeningPanel({
   voice,
   sendLabel = "Send",
   sendDisabled = false,
+  onSendAsSideChat,
 }: VoiceListeningPanelProps) {
   const { status, elapsedMs, stream, error, canRetryTranscription } = voice;
   const panelRef = useRef<HTMLElement>(null);
@@ -148,6 +151,17 @@ export function VoiceListeningPanel({
     if (event.key === "Escape") {
       event.preventDefault();
       cancel();
+    } else if (
+      listening
+      && !sendDisabled
+      && event.altKey
+      && !event.ctrlKey
+      && !event.metaKey
+      && event.key === "Enter"
+      && onSendAsSideChat
+    ) {
+      event.preventDefault();
+      onSendAsSideChat();
     } else if (listening && !sendDisabled && (event.ctrlKey || event.metaKey) && event.key === "Enter") {
       event.preventDefault();
       voice.stopAndSend();
@@ -195,17 +209,15 @@ export function VoiceListeningPanel({
                 </svg>
               </span>
             </button>
-            <button
-              type="button"
-              aria-label={sendLabel}
-              title={sendLabel}
+            <ComposerSendButton
               disabled={sendDisabled}
-              onClick={voice.stopAndSend}
+              empty={false}
+              label={sendLabel}
+              onPress={voice.stopAndSend}
+              onSendAsSideChat={onSendAsSideChat}
             >
-              <span className="clanky-composer-submit" aria-hidden="true">
-                <ArrowUpIcon size="h-5 w-5" />
-              </span>
-            </button>
+              <ArrowUpIcon size="h-5 w-5" />
+            </ComposerSendButton>
           </div>
         )}
         {failed && (

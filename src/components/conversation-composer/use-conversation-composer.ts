@@ -543,6 +543,8 @@ export function useConversationComposer({
 
   const submitMessageRef = useRef(submitMessage);
   submitMessageRef.current = submitMessage;
+  const submitAsSideChatRef = useRef(submitAsSideChat);
+  submitAsSideChatRef.current = submitAsSideChat;
 
   const { registerDraft, cancel: cancelVoice } = voice;
   useEffect(() => registerDraft((text, action) => {
@@ -551,6 +553,8 @@ export function useConversationComposer({
     setMessage(current.trim() ? `${current}${separator}${text}` : text);
     if (action === "send") {
       void submitMessageRef.current();
+    } else if (action === "send_as_side_chat") {
+      submitAsSideChatRef.current({ fromVoice: true });
     }
   }), [setMessage, registerDraft]);
 
@@ -561,49 +565,60 @@ export function useConversationComposer({
     await submitMessage();
   }
 
-  async function handleSubmitAsSideChat(): Promise<void> {
-    if (!onSubmitAsSideChat || isSubmitting || externallyBusy || disabled || isVoiceActive) {
+  function submitAsSideChat(options?: { fromVoice?: boolean }): void {
+    if (!onSubmitAsSideChat || isSubmitting || externallyBusy || disabled || (!options?.fromVoice && isVoiceActive)) {
       return;
     }
 
-    const trimmedMessage = messageRef.current.trim();
+    const rawMessage = messageRef.current;
+    const trimmedMessage = rawMessage.trim();
     const currentAttachments = attachmentsRef.current;
     if (trimmedMessage.length === 0 && currentAttachments.length === 0) {
       return;
     }
+    const nextModel = hasModelChange && selectedModelEnabled ? parsedModel : null;
 
-    setIsSubmitting(true);
+    pendingSubmissionIdRef.current = null;
+    draftPersistence.clear();
+    messageRef.current = "";
+    attachmentsRef.current = [];
+    setMessageState("");
+    setSelectedTemplate("");
+    if (!active) {
+      setSelectedModel("");
+    }
+    setAttachmentsState([]);
+    setAttachmentError(null);
     setSubmissionError(null);
     onDraftChange?.();
-    try {
-      const succeeded = await onSubmitAsSideChat({
-        message: trimmedMessage.length > 0 ? trimmedMessage : null,
-        model: hasModelChange && selectedModelEnabled ? parsedModel : null,
-        attachments: currentAttachments,
-      });
-      if (!mountedRef.current || succeeded === false) {
+
+    void Promise.resolve(onSubmitAsSideChat({
+      message: trimmedMessage.length > 0 ? trimmedMessage : null,
+      model: nextModel,
+      attachments: currentAttachments,
+    })).then((succeeded) => {
+      if (succeeded === false && mountedRef.current && !hasDraft()) {
+        restoreDraft({
+          message: rawMessage,
+          attachments: currentAttachments,
+        });
+      }
+    }).catch((error) => {
+      if (!mountedRef.current || isAbortError(error)) {
         return;
       }
-      pendingSubmissionIdRef.current = null;
-      draftPersistence.clear();
-      messageRef.current = "";
-      attachmentsRef.current = [];
-      setMessageState("");
-      setSelectedTemplate("");
-      if (!active) {
-        setSelectedModel("");
+      if (!hasDraft()) {
+        restoreDraft({
+          message: rawMessage,
+          attachments: currentAttachments,
+        });
       }
-      setAttachmentsState([]);
-      setAttachmentError(null);
-    } catch (error) {
-      if (mountedRef.current && !isAbortError(error)) {
-        setSubmissionError(error instanceof Error ? error.message : String(error));
-      }
-    } finally {
-      if (mountedRef.current) {
-        setIsSubmitting(false);
-      }
-    }
+      setSubmissionError(error instanceof Error ? error.message : String(error));
+    });
+  }
+
+  function handleSubmitAsSideChat(): void {
+    submitAsSideChat();
   }
 
   async function handleInterrupt(): Promise<void> {
@@ -631,7 +646,7 @@ export function useConversationComposer({
   function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
     if (event.altKey && !event.ctrlKey && !event.metaKey && event.key === "Enter" && onSubmitAsSideChat && hasContent && !controlsDisabled) {
       event.preventDefault();
-      void handleSubmitAsSideChat();
+      handleSubmitAsSideChat();
       return;
     }
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {

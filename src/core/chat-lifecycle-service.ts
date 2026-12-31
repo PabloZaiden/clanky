@@ -75,6 +75,7 @@ export interface ChatLifecycleServiceDependencies {
   historyExport: Pick<ChatHistoryExportService, "cleanup">;
   repositoryGroupOperations: KeyedOperationQueue;
   parentLifecycleOperations: KeyedOperationQueue;
+  cancelSideChatBootstrap?: (chatId: string) => Promise<void>;
 }
 
 function createChatState(id: string, options: CreateChatOptions | CreateExecutionHostChatOptions): Chat["state"] {
@@ -138,6 +139,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
   private readonly session: ChatSessionPort;
   private readonly conversation: ChatConversationPort;
   private readonly historyExport: Pick<ChatHistoryExportService, "cleanup">;
+  private readonly cancelSideChatBootstrap: (chatId: string) => Promise<void>;
 
   constructor(dependencies: ChatLifecycleServiceDependencies) {
     this.state = dependencies.state;
@@ -147,6 +149,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     this.historyExport = dependencies.historyExport;
     this.repositoryGroupOperations = dependencies.repositoryGroupOperations;
     this.parentLifecycleOperations = dependencies.parentLifecycleOperations;
+    this.cancelSideChatBootstrap = dependencies.cancelSideChatBootstrap ?? (async () => {});
   }
 
   private async runWithParentLifecycleLock<T>(chatId: string, operation: () => Promise<T>): Promise<T> {
@@ -877,6 +880,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
           log.warn("Failed to interrupt chat before deletion", { chatId, error: String(error) });
         }
       }
+      await this.cancelSideChatBootstrap(chatId);
       if (group) await this.worktree.waitForPreparation(chatId);
 
       const complete = await this.cleanupChatRuntime(chat, {
@@ -1034,6 +1038,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     chat: Chat,
     options: { preserveWorktree?: boolean } = {},
   ): Promise<boolean> {
+    await this.cancelSideChatBootstrap(chat.config.id);
     // A failed cancellation must not release the Trash lock while disconnect is still running.
     const [runtime, stop] = await Promise.allSettled([
       this.cleanupChatRuntime(chat, { ...options, continueOnError: true }),

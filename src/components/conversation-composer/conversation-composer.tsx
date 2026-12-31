@@ -243,6 +243,7 @@ function ConversationComposerInner(
           voice={voice}
           sendLabel={sendLabel}
           sendDisabled={sendDisabled}
+          onSendAsSideChat={props.onSubmitAsSideChat ? voice.stopAndSendAsSideChat : undefined}
         />
       ) : (
         <form

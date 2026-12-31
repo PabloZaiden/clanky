@@ -17,7 +17,7 @@ interface RecordedCallRequest {
     input: Array<{ role: string; content: Array<{ text: string }> }>;
     delegation: {
       type: string;
-      responses?: { model: string; tools: Array<{ name: string }> };
+      responses?: { model: string; tools: Array<{ name: string; description?: string }> };
     };
   };
 }
@@ -40,6 +40,7 @@ interface Chat {
     workspaceId?: string;
     directory?: string;
     scope?: string;
+    parentChatId?: string;
     model: { providerID: string; modelID: string; variant?: string };
   };
   state: {
@@ -640,6 +641,7 @@ test("Live Voice runs chat-bound and Quick Chat-backed ephemeral global sessions
     expect(globalDelegation.responses?.tools.map((tool) => tool.name)).toEqual(
       expect.arrayContaining(["send_to_chat", "keep_in_voice"]),
     );
+    expect(globalDelegation.responses?.tools.map((tool) => tool.name)).not.toContain("send_as_side_chat");
     expect(createdGlobalCall.session.audio).toBeUndefined();
 
     await fakeLive.waitForSideband(createdGlobalCall.callId);
@@ -925,8 +927,10 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
     expect(delegation.type).toBe("responses");
     expect(delegation.responses?.model).toBe("gpt-5.4-mini");
     expect(delegation.responses?.tools.map((tool) => tool.name)).toEqual(
-      expect.arrayContaining(["send_to_chat", "keep_in_voice"]),
+      expect.arrayContaining(["send_to_chat", "send_as_side_chat", "keep_in_voice"]),
     );
+    const sideChatTool = delegation.responses?.tools.find((tool) => tool.name === "send_as_side_chat");
+    expect(sideChatTool?.description).toMatch(/ONLY use this tool when the user explicitly asks/i);
 
     await fakeLive.waitForSideband(providerCallId);
 
@@ -934,7 +938,7 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
       delegationId: string;
       responseId: string;
       toolCallId: string;
-      name: "keep_in_voice" | "send_to_chat";
+      name: "keep_in_voice" | "send_to_chat" | "send_as_side_chat";
       args: Record<string, unknown>;
     }) {
       fakeLive.sendToSideband(providerCallId, {
@@ -1030,6 +1034,24 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
     const snapshotAfterKeep = (await application.json<Snapshot>(`/api/chats/${chatId}/snapshot?full=1`)).data;
     expect(snapshotAfterKeep.transcript.messages.length).toBe(0);
 
+    // send_as_side_chat before the parent chat has an initialized session returns a structured failure without dropping the call.
+    const uninitSideStart = fakeLive.sidebandEvents.length;
+    sendToolCall({
+      delegationId: "del-red-side-uninit", responseId: "resp-side-uninit-1", toolCallId: "call-side-uninit-1",
+      name: "send_as_side_chat",
+      args: {
+        message: "Quick side check before session exists",
+        intention: "Sending side chat",
+        includeVisualSnapshot: false,
+      },
+    });
+    expect(await waitForContinuation(uninitSideStart, "call-side-uninit-1")).toMatchObject({
+      ok: false,
+      status: "failed",
+      message: expect.stringContaining("Send a message in the parent chat"),
+    });
+    sendContinuation("del-red-side-uninit", "resp-side-uninit-2");
+
     {
       await using snapshots = subscribeSnapshots(application, clientId, chatSession.call.id);
       await snapshots.ready();
@@ -1118,6 +1140,43 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
       expect(commentary[0]?.delegation_id).toBeNull();
       expect(commentary[0]?.content).toContain(workspace.id);
       expect(delivered.some((event) => event.content?.includes(JPEG_IMAGE_RECEIPT))).toBe(true);
+
+      // send_as_side_chat creates a forked Side chat in the background once the parent session exists.
+      const sideStart = fakeLive.sidebandEvents.length;
+      const sideIntent = "Explain what branch we are on without touching the main thread.";
+      sendToolCall({
+        delegationId: "del-red-side-1", responseId: "resp-side-1", toolCallId: "call-side-1",
+        name: "send_as_side_chat",
+        args: {
+          message: sideIntent,
+          intention: "Checking branch in side chat",
+          includeVisualSnapshot: false,
+        },
+      });
+      const sideResult = await waitForContinuation(sideStart, "call-side-1") as {
+        ok: boolean;
+        status: string;
+        sideChatId: string;
+        sideChatName: string;
+      };
+      expect(sideResult).toMatchObject({
+        ok: true,
+        status: "sent_as_side_chat",
+      });
+      expect(sideResult.sideChatId).toBeTruthy();
+      sendContinuation("del-red-side-1", "resp-side-2");
+
+      const completedSideChat = await pollUntil(
+        async () => (await application.json<Chat>(`/api/chats/${sideResult.sideChatId}`)).data,
+        (current) => current.state.status === "idle",
+        { description: "live voice side chat completed", timeoutMs: LIFECYCLE_TIMEOUT_MS },
+      );
+      expect(completedSideChat.config.scope).toBe("side_chat");
+      expect(completedSideChat.config.parentChatId).toBe(chatId);
+      const sideSnapshot = (await application.json<Snapshot>(`/api/chats/${sideResult.sideChatId}/snapshot?full=1`)).data;
+      expect(sideSnapshot.transcript.messages.some(
+        (message) => message.role === "user" && message.content === sideIntent,
+      )).toBe(true);
     }
 
     await closeLiveSession(application, chatSession.call.id, clientId);

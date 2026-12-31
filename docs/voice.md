@@ -103,11 +103,12 @@ replies are delivered back to GPT-Live via `session.thinking.append` and
 `session.commentary.append`.
 
 - When a shared text generation model (`models.text`) is configured, Live uses
-  `responses` delegation with a lightweight intent redactor (`send_to_chat` and
-  `keep_in_voice`). Voice acts as a conversational companion that strips filler,
-  self-corrections, and verbal/visual trigger rules before sending a clean,
-  self-contained request to the chat agent, while keeping brainstorming and
-  deferred rules in voice.
+  `responses` delegation with a lightweight intent redactor (`send_to_chat`,
+  `send_as_side_chat` in chat-bound calls when explicitly requested by the user,
+  and `keep_in_voice`). Voice acts as a conversational companion that strips
+  filler, self-corrections, and verbal/visual trigger rules before sending a
+  clean, self-contained request to the chat agent or a new background Side chat,
+  while keeping brainstorming and deferred rules in voice.
 - When `models.text` is blank, Live falls back automatically to `client`
   delegation and forwards spoken turns directly to the backing chat without
   requiring a separate text model.
@@ -223,9 +224,9 @@ audio-only Live models hide the video button and keep working normally.
   fly.
 - **Delegation with video active:** With a text redactor model configured, the
   model decides whether to attach a fresh JPEG snapshot (preserving higher
-  resolution for shared screens) via `send_to_chat`'s `includeVisualSnapshot`
-  parameter; when no text redactor model is configured, Clanky attaches a
-  current frame automatically on each delegated turn.
+  resolution for shared screens) via `send_to_chat` or `send_as_side_chat`'s
+  `includeVisualSnapshot` parameter; when no text redactor model is configured,
+  Clanky attaches a current frame automatically on each delegated turn.
 
 Active Live calls in **Clanky Desktop for macOS** (macOS 14.2+) also expose a
 **System audio** toggle next to mute to let Clanky listen to audio playing on

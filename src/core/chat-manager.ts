@@ -79,11 +79,12 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
 
   let conversation: ChatConversationService | undefined;
   let interaction: ChatInteractionService | undefined;
+  let sideChats: ChatSideChatService | undefined;
   const session = new ChatSessionService({
     state,
     worktree,
     hasActiveStream: (chatId: string) => conversation?.hasActiveStream(chatId) ?? false,
-    hasPendingStartup: (chatId: string) => conversation?.hasPendingStartup(chatId) ?? false,
+    hasPendingStartup: (chatId: string) => (conversation?.hasPendingStartup(chatId) ?? false) || (sideChats?.hasPendingBootstrap(chatId) ?? false),
     isLiveObservedSession: (chatId, backend, binding) =>
       conversation?.isLiveObservedSession(chatId, backend, binding) ?? false,
     onNativeSession: async (chat, backend, binding, recover, signal) => {
@@ -109,6 +110,10 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
         throw new Error("Chat interaction service is not initialized");
       }
       interaction.scheduleQueuedMessageDrain(chatId);
+    },
+    hasSideChatBootstrap: (chatId: string) => sideChats?.hasPendingBootstrap(chatId) ?? false,
+    cancelSideChatBootstrap: async (chatId: string) => {
+      await sideChats?.cancelBootstrap(chatId);
     },
   });
   conversation = conversationService;
@@ -147,6 +152,9 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
     historyExport,
     repositoryGroupOperations,
     parentLifecycleOperations,
+    cancelSideChatBootstrap: async (chatId: string) => {
+      await sideChats?.cancelBootstrap(chatId);
+    },
   });
   const historyRecovery = new ChatHistoryRecoveryService({
     state,
@@ -163,7 +171,7 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
     historyExport,
   });
 
-  const sideChats = new ChatSideChatService({
+  const sideChatService = new ChatSideChatService({
     state,
     session,
     lifecycle,
@@ -171,12 +179,13 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
     conversation: conversationService,
     parentLifecycleOperations,
   });
+  sideChats = sideChatService;
 
   return {
     trash: new ChatTrashService(state, lifecycle, conversationService, parentLifecycleOperations),
     state,
     lifecycle,
-    sideChats,
+    sideChats: sideChatService,
     worktree,
     session,
     conversation: conversationService,
@@ -200,6 +209,7 @@ export class ChatManager {
     this.services.conversation.emitPublishedHtmlRender(chatId, scope, log);
   }
   beginShutdown(): void {
+    this.services.sideChats.beginShutdown();
     this.services.trash.beginShutdown();
     this.services.interaction.beginShutdown();
     this.services.conversation.beginShutdown();
@@ -209,6 +219,7 @@ export class ChatManager {
     this.beginShutdown();
     const failures: unknown[] = [];
     for (const shutdown of [
+      () => this.services.sideChats.shutdown(),
       () => this.services.interaction.shutdown(),
       () => this.services.trash.drain(),
       () => this.services.conversation.shutdown(),

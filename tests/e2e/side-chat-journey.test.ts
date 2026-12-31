@@ -20,6 +20,7 @@ interface ChatRecord {
   };
   state: {
     status: string;
+    startupStage?: string;
     session?: { id: string };
     queuedMessages?: Array<{ id: string; content: string }>;
     harness?: {
@@ -116,7 +117,7 @@ test("side chats fork natively across all four providers, support atomic Send as
         { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: `${adapter} parent chat idle with native session` },
       );
 
-      // Fork a Side chat natively from the parent.
+      // Fork a Side chat natively from the parent — returns immediately in starting state while forking in background.
       const sideChat = (await application.json<{ sideChat: ChatRecord }>(`/api/chats/${parent.config.id}/side-chats`, {
         method: "POST",
         body: JSON.stringify({ message: `Side question for ${adapter}` }),
@@ -124,6 +125,8 @@ test("side chats fork natively across all four providers, support atomic Send as
       expect(sideChat.config.scope).toBe("side_chat");
       expect(sideChat.config.parentChatId).toBe(parent.config.id);
       expect(sideChat.config.directory).toBe(workspaceDir);
+      expect(sideChat.state.status).toBe("starting");
+      expect(sideChat.state.startupStage).toBe("creating_session");
 
       const completedSideChat = await pollUntil(
         async () => (await application.json<ChatRecord>(`/api/chats/${sideChat.config.id}`)).data,
@@ -272,12 +275,27 @@ test("side chats fork natively across all four providers, support atomic Send as
     expect(moved.parentChat.state.queuedMessages?.length).toBe(1);
     expect(moved.sideChat.config.scope).toBe("side_chat");
     expect(moved.sideChat.config.parentChatId).toBe(copilotParent.config.id);
+    expect(moved.sideChat.state.status).toBe("starting");
 
     await pollUntil(
       async () => (await application.json<ChatRecord>(`/api/chats/${moved.sideChat.config.id}`)).data,
       (current) => current.state.status === "idle",
       { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: "moved side chat completed turn while parent still streaming" },
     );
+
+    // Deleting a Side chat immediately while its background bootstrap is still running cancels cleanly without leaving an orphan.
+    const cancelledSideChat = (await application.json<{ sideChat: ChatRecord }>(`/api/chats/${copilotParent.config.id}/side-chats`, {
+      method: "POST",
+      body: JSON.stringify({ message: "Cancel while bootstrapping" }),
+    }, 201)).data.sideChat;
+    expect(cancelledSideChat.state.status).toBe("starting");
+    await application.json(`/api/chats/${copilotParent.config.id}/side-chats/${cancelledSideChat.config.id}`, {
+      method: "DELETE",
+    });
+    const afterImmediateDelete = (await application.json<{ sideChats: ChatRecord[] }>(
+      `/api/chats/${copilotParent.config.id}/side-chats`,
+    )).data.sideChats;
+    expect(afterImmediateDelete.some((entry) => entry.config.id === cancelledSideChat.config.id)).toBe(false);
 
     // Pre-admission initial-message failure must roll back the Side chat without leaving an orphan.
     const sideChatsBeforeInvalid = (await application.json<{ sideChats: ChatRecord[] }>(
