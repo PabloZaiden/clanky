@@ -1,0 +1,267 @@
+import { clientScopedStorageKey, getClientStorageScope } from "@/platform/web/client-session";
+import { getDemoStorage } from "@/client-sdk/demo/storage";
+import { createLogger } from "@pablozaiden/webapp/web";
+import { decodeCollaborationResourceReference } from "../shared/collaboration-reference";
+
+const log = createLogger("homeComposerDrafts");
+
+const HOME_COMPOSER_DRAFT_STORAGE_KEY = "clanky.homeComposerDraft.v1";
+const HOME_COMPOSER_DRAFT_VERSION = 1 as const;
+const HOME_COMPOSER_DRAFT_DEBOUNCE_MS = 400;
+
+export interface HomeComposerDraftData {
+  message: string;
+  workspaceId: string | null;
+}
+
+interface StoredHomeComposerDraft {
+  version: typeof HOME_COMPOSER_DRAFT_VERSION;
+  message: string;
+  workspaceId?: string;
+}
+
+export interface HomeComposerDraftPersistence {
+  schedule(draft: HomeComposerDraftData): void;
+  saveNow(draft: HomeComposerDraftData): void;
+  flush(): void;
+  clear(): void;
+}
+
+// Keep shared-workspace drafts in memory only so reloading discards them and localStorage never stores shared data.
+let sharedWorkspaceMemoryDraft: { scope: string; draft: HomeComposerDraftData } | null = null;
+
+function normalizeDraft(input: HomeComposerDraftData): HomeComposerDraftData {
+  const workspaceId = input.workspaceId?.trim() ? input.workspaceId.trim() : null;
+  return {
+    message: input.message,
+    workspaceId,
+  };
+}
+
+function isDraftEmpty(draft: HomeComposerDraftData): boolean {
+  return draft.message.trim().length === 0 && draft.workspaceId === null;
+}
+
+function isSharedWorkspace(workspaceId: string | null): boolean {
+  return workspaceId !== null && Boolean(decodeCollaborationResourceReference(workspaceId));
+}
+
+function resolveStorage(): Storage | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+
+  try {
+    return getDemoStorage() ?? window.localStorage;
+  } catch (error) {
+    log.warn("Home composer draft storage is unavailable", {
+      error: String(error),
+    });
+    return null;
+  }
+}
+
+function getStorageKey(): string {
+  return clientScopedStorageKey(HOME_COMPOSER_DRAFT_STORAGE_KEY);
+}
+
+function removeStoredDraft(storage: Storage, storageKey: string): void {
+  try {
+    storage.removeItem(storageKey);
+  } catch (error) {
+    log.warn("Failed to clear home composer draft", {
+      storageKey,
+      error: String(error),
+    });
+  }
+}
+
+function isStoredHomeComposerDraft(value: unknown): value is StoredHomeComposerDraft {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+
+  const candidate = value as Record<string, unknown>;
+  if (
+    candidate["version"] !== HOME_COMPOSER_DRAFT_VERSION
+    || typeof candidate["message"] !== "string"
+  ) {
+    return false;
+  }
+  if (
+    candidate["workspaceId"] !== undefined
+    && (typeof candidate["workspaceId"] !== "string" || candidate["workspaceId"].trim().length === 0)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function getStoredHomeComposerDraft(): HomeComposerDraftData | null {
+  const scope = getClientStorageScope();
+  if (sharedWorkspaceMemoryDraft?.scope === scope) {
+    return { ...sharedWorkspaceMemoryDraft.draft };
+  }
+
+  const storage = resolveStorage();
+  if (!storage) {
+    return null;
+  }
+
+  const storageKey = getStorageKey();
+  let raw: string | null;
+  try {
+    raw = storage.getItem(storageKey);
+  } catch (error) {
+    log.warn("Failed to read home composer draft", {
+      storageKey,
+      error: String(error),
+    });
+    return null;
+  }
+
+  if (!raw) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!isStoredHomeComposerDraft(parsed)) {
+      log.warn("Removing invalid home composer draft", { storageKey });
+      removeStoredDraft(storage, storageKey);
+      return null;
+    }
+
+    const normalized = normalizeDraft({
+      message: parsed.message,
+      workspaceId: parsed.workspaceId ?? null,
+    });
+    if (isSharedWorkspace(normalized.workspaceId) || isDraftEmpty(normalized)) {
+      removeStoredDraft(storage, storageKey);
+      return null;
+    }
+
+    return normalized;
+  } catch (error) {
+    log.warn("Removing invalid home composer draft", {
+      storageKey,
+      error: String(error),
+    });
+    removeStoredDraft(storage, storageKey);
+    return null;
+  }
+}
+
+export function saveStoredHomeComposerDraft(input: HomeComposerDraftData): void {
+  const normalized = normalizeDraft(input);
+  const scope = getClientStorageScope();
+  const storage = resolveStorage();
+
+  if (isDraftEmpty(normalized)) {
+    if (sharedWorkspaceMemoryDraft?.scope === scope) {
+      sharedWorkspaceMemoryDraft = null;
+    }
+    if (storage) {
+      removeStoredDraft(storage, getStorageKey());
+    }
+    return;
+  }
+
+  if (isSharedWorkspace(normalized.workspaceId)) {
+    sharedWorkspaceMemoryDraft = { scope, draft: normalized };
+    if (storage) {
+      removeStoredDraft(storage, getStorageKey());
+    }
+    return;
+  }
+
+  if (sharedWorkspaceMemoryDraft?.scope === scope) {
+    sharedWorkspaceMemoryDraft = null;
+  }
+
+  if (!storage) {
+    return;
+  }
+
+  const draft: StoredHomeComposerDraft = {
+    version: HOME_COMPOSER_DRAFT_VERSION,
+    message: normalized.message,
+    ...(normalized.workspaceId ? { workspaceId: normalized.workspaceId } : {}),
+  };
+
+  try {
+    storage.setItem(getStorageKey(), JSON.stringify(draft));
+  } catch (error) {
+    log.warn("Failed to persist home composer draft", {
+      storageKey: getStorageKey(),
+      error: String(error),
+    });
+  }
+}
+
+export function clearStoredHomeComposerDraft(): void {
+  const scope = getClientStorageScope();
+  if (sharedWorkspaceMemoryDraft?.scope === scope) {
+    sharedWorkspaceMemoryDraft = null;
+  }
+
+  const storage = resolveStorage();
+  if (!storage) {
+    return;
+  }
+
+  removeStoredDraft(storage, getStorageKey());
+}
+
+export function createHomeComposerDraftPersistence(): HomeComposerDraftPersistence {
+  const scope = getClientStorageScope();
+  let latestDraft: HomeComposerDraftData = { message: "", workspaceId: null };
+  let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+  let dirty = false;
+
+  function cancelScheduledWrite(): void {
+    if (timeoutHandle === null) {
+      return;
+    }
+    clearTimeout(timeoutHandle);
+    timeoutHandle = null;
+  }
+
+  function flush(): void {
+    cancelScheduledWrite();
+    if (scope !== getClientStorageScope()) return;
+    if (!dirty) {
+      return;
+    }
+
+    dirty = false;
+    saveStoredHomeComposerDraft(latestDraft);
+  }
+
+  return {
+    schedule(draft: HomeComposerDraftData): void {
+      latestDraft = normalizeDraft(draft);
+      dirty = true;
+      cancelScheduledWrite();
+      timeoutHandle = setTimeout(() => {
+        timeoutHandle = null;
+        flush();
+      }, HOME_COMPOSER_DRAFT_DEBOUNCE_MS);
+    },
+    saveNow(draft: HomeComposerDraftData): void {
+      cancelScheduledWrite();
+      dirty = false;
+      latestDraft = normalizeDraft(draft);
+      if (scope !== getClientStorageScope()) return;
+      saveStoredHomeComposerDraft(latestDraft);
+    },
+    flush,
+    clear(): void {
+      cancelScheduledWrite();
+      dirty = false;
+      latestDraft = { message: "", workspaceId: null };
+      if (scope !== getClientStorageScope()) return;
+      clearStoredHomeComposerDraft();
+    },
+  };
+}

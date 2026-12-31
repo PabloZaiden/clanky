@@ -35,12 +35,14 @@ export type HomeComposerTarget =
   | { kind: "workspace"; workspace: Workspace };
 
 interface HomeComposerProps {
+  message: string;
+  onMessageChange: (message: string) => void;
   target: HomeComposerTarget | null;
   quickChatConfigured: boolean;
   hasWritableWorkspaces: boolean;
   showPrivateItems?: boolean;
   onOpenWorkspacePicker: () => void;
-  onDraftChange?: (hasDraft: boolean) => void;
+  onAttachmentsChange?: (hasAttachments: boolean) => void;
   onSubmitAuto: (options: {
     prompt: string;
     attachments: ComposerAttachment[];
@@ -71,17 +73,18 @@ function appendVoiceTranscript(current: string, transcript: string): string {
 }
 
 export function HomeComposer({
+  message,
+  onMessageChange,
   target,
   quickChatConfigured,
   hasWritableWorkspaces,
   showPrivateItems = false,
   onOpenWorkspacePicker,
-  onDraftChange,
+  onAttachmentsChange,
   onSubmitAuto,
   onSubmitWorkspace,
 }: HomeComposerProps) {
   const inputId = useId();
-  const [message, setMessage] = useState("");
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
@@ -100,8 +103,8 @@ export function HomeComposer({
   const { surfaceRef, measureRef } = useComposerLayout(textareaRef, message, !showVoicePanel);
 
   useEffect(() => {
-    onDraftChange?.(message.trim().length > 0 || attachments.length > 0);
-  }, [attachments.length, message, onDraftChange]);
+    onAttachmentsChange?.(attachments.length > 0);
+  }, [attachments.length, onAttachmentsChange]);
 
   useEffect(() => {
     return () => {
@@ -156,8 +159,7 @@ export function HomeComposer({
           attachments: attachmentsToSend,
         });
       }
-      messageRef.current = "";
-      setMessage("");
+      attachmentsRef.current = [];
       setAttachments([]);
       setAttachmentError(null);
     } catch (error) {
@@ -183,14 +185,14 @@ export function HomeComposer({
   useEffect(() => registerDraft((transcript, action) => {
     const nextMessage = appendVoiceTranscript(messageRef.current, transcript);
     messageRef.current = nextMessage;
-    setMessage(nextMessage);
+    onMessageChange(nextMessage);
     setSubmissionError(null);
     if (action === "send") {
       void submitCurrentRef.current(nextMessage);
       return;
     }
     requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
-  }), [registerDraft]);
+  }), [onMessageChange, registerDraft]);
 
   const handleSubmit = useCallback((event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -260,7 +262,7 @@ export function HomeComposer({
                   placeholder="Message"
                   value={message}
                   onChange={(event) => {
-                    setMessage(event.target.value);
+                    onMessageChange(event.target.value);
                     if (submissionError) setSubmissionError(null);
                   }}
                   onKeyDown={handleKeyDown}
