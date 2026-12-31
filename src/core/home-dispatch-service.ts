@@ -14,12 +14,17 @@ import {
   type HomeDispatchWorkspaceChoice,
 } from "@/shared/home-dispatch";
 import type { MessageAttachment } from "@/shared/message-attachments";
-import { getChatWorkspaceId } from "@/shared/chat";
+import {
+  getChatWorkspaceId,
+  hasPersistedRemoteExecution,
+  type Chat,
+  type PersistedRemoteExecutionTarget,
+} from "@/shared/chat";
 import type { Workspace } from "@/shared/workspace";
 import type { QuickChatSettings } from "@/shared/preferences";
 import type { ModelConfig } from "@/shared/model";
 import type { ExecutionHostBinding } from "@/shared/execution-host";
-import { DomainError } from "../domain/domain-error";
+import { DomainError, isDomainError } from "../domain/domain-error";
 import { requireCurrentUserId, requireExecutionOwnerUser, runWithExecutionOwner } from "../context/user-context";
 import { getSqlConnection } from "../persistence/database";
 import {
@@ -29,9 +34,11 @@ import {
   deleteHomeDispatch,
   insertHomeDispatch,
   listActiveHomeDispatches,
+  listHomeDispatchChatIdsForUser,
   listHomeDispatchesPendingCleanup,
   loadHomeDispatch,
   updateHomeDispatch,
+  type StoredHomeDispatch,
 } from "../persistence/home-dispatches";
 import { getWorkspace, listWorkspaces } from "../persistence/workspaces";
 import { preferencesManager } from "./preferences-manager";
@@ -324,11 +331,68 @@ async function createEphemeralTempDirectory(
   }
 }
 
+const HOME_DISPATCH_TEMP_DIR_BASENAME_RE = /^clanky-home-dispatch-[0-9a-z-]+$/i;
+
+const PERMANENT_REMOTE_RELEASE_ERROR_CODES = new Set([
+  "workspace_not_found",
+  "mesh_worker_not_found",
+  "execution_host_not_found",
+  "mesh_peer_revoked",
+  "mesh_member_revoked",
+  "mesh_worker_removed",
+  "harness_session_not_found",
+  "harness_session_not_owned",
+  "harness_unsupported_feature",
+]);
+
+export function isHomeDispatchTempDirectory(dir: string | null | undefined): dir is string {
+  if (typeof dir !== "string") return false;
+  const trimmed = dir.trim();
+  if (!trimmed || trimmed.includes("\0")) return false;
+  const isAbsolute = trimmed.startsWith("/") || /^[A-Za-z]:[\\/]/.test(trimmed);
+  if (!isAbsolute) return false;
+  const segments = trimmed.split(/[\\/]+/).filter(Boolean);
+  if (segments.length < 2) return false;
+  if (segments.some((segment) => segment === "." || segment === "..")) return false;
+  const basename = segments[segments.length - 1]!;
+  return HOME_DISPATCH_TEMP_DIR_BASENAME_RE.test(basename);
+}
+
+function extractPendingRemoteRelease(chat: Chat | null | undefined): PersistedRemoteExecutionTarget | null {
+  if (!chat || !hasPersistedRemoteExecution(chat) || !chat.state.session?.binding) {
+    return null;
+  }
+  return {
+    chatId: chat.config.id,
+    workspaceId: chat.config.workspaceId ?? null,
+    ...(chat.config.source ? { source: chat.config.source } : {}),
+    directory: chat.state.session.binding.directory || chat.config.directory,
+    binding: chat.state.session.binding,
+  };
+}
+
+function isPermanentRemoteReleaseError(error: unknown): boolean {
+  return isDomainError(error) && PERMANENT_REMOTE_RELEASE_ERROR_CODES.has(error.code);
+}
+
+function matchesWorkerNode(stored: StoredHomeDispatch, workerNodeId: string): boolean {
+  const releaseHost = stored.pendingRemoteRelease?.binding.executionHost?.host;
+  if (releaseHost?.kind === "mesh" && releaseHost.nodeId === workerNodeId) {
+    return true;
+  }
+  const tempHost = stored.ephemeralHostBinding?.host;
+  return tempHost?.kind === "mesh" && tempHost.nodeId === workerNodeId;
+}
+
 async function cleanupEphemeralTempDirectory(
   binding: ExecutionHostBinding,
   workspaceDirectory: string,
   tempDir: string,
 ): Promise<boolean> {
+  if (!isHomeDispatchTempDirectory(tempDir)) {
+    log.warn("Refusing to delete unrecognized Home dispatch temporary directory", { tempDir });
+    return true;
+  }
   try {
     const executor = await executionHostService.getCommandExecutor(binding, {
       directory: workspaceDirectory,
@@ -367,6 +431,7 @@ interface RoutingRuntimeState {
 
 export class HomeDispatchService {
   private readonly activeRuns = new Map<string, ActiveRun>();
+  private readonly cleanupInFlight = new Set<string>();
 
   async listDispatches(): Promise<HomeDispatchRecord[]> {
     const userId = requireCurrentUserId();
@@ -375,7 +440,8 @@ export class HomeDispatchService {
 
   async getDispatch(id: string): Promise<HomeDispatchRecord | null> {
     const userId = requireCurrentUserId();
-    return (await loadHomeDispatch(userId, id))?.record ?? null;
+    const stored = await loadHomeDispatch(userId, id);
+    return stored && !stored.record.dismissedAt ? stored.record : null;
   }
 
   async createDispatch(input: {
@@ -429,7 +495,7 @@ export class HomeDispatchService {
     }
 
     const initialStored = await loadHomeDispatch(userId, dispatchId);
-    if (!initialStored) {
+    if (!initialStored || initialStored.record.dismissedAt) {
       throw new DomainError("home_dispatch_not_found", "Home dispatch not found.");
     }
     const pendingChoices = initialStored.record.workspaceChoices.filter(isHomeDispatchChoicePending);
@@ -734,85 +800,307 @@ export class HomeDispatchService {
   async dismissDispatch(dispatchId: string): Promise<boolean> {
     const userId = requireCurrentUserId();
     const stored = await loadHomeDispatch(userId, dispatchId);
-    if (!stored) return false;
+    if (!stored || stored.record.dismissedAt) return false;
     if (stored.record.status === "routing") {
       await this.cancelDispatch(dispatchId);
     }
-    await this.releaseDispatchAttachments(dispatchId, stored.record.attachments);
-    const deleted = await deleteHomeDispatch(userId, dispatchId);
-    if (deleted) {
-      this.emitDeleted(dispatchId, userId);
+    const dismissed = await updateHomeDispatch(userId, dispatchId, {
+      dismissedAt: new Date().toISOString(),
+    });
+    if (!dismissed) return false;
+    await this.releaseDispatchAttachments(dispatchId, dismissed.record.attachments);
+    this.emitDeleted(dispatchId, userId);
+
+    if (
+      !this.activeRuns.has(dispatchId)
+      && !this.cleanupInFlight.has(dispatchId)
+      && (!dismissed.ephemeralChatId || !hasActiveControlConfirmationsForChat(dismissed.ephemeralChatId))
+    ) {
+      if (dismissed.ephemeralChatId || dismissed.tempDir || dismissed.pendingRemoteRelease) {
+        this.cleanupInFlight.add(dispatchId);
+        try {
+          const fallbackQuickChatWorkspace = dismissed.tempDir && !dismissed.ephemeralHostBinding
+            ? await this.loadFallbackQuickChatWorkspace()
+            : null;
+          await this.cleanupEphemeralResources({
+            userId,
+            dispatchId,
+            ephemeralChatId: dismissed.ephemeralChatId,
+            tempDir: dismissed.tempDir,
+            hostBinding: dismissed.ephemeralHostBinding ?? fallbackQuickChatWorkspace?.executionHostBinding ?? null,
+            workspaceDirectory: fallbackQuickChatWorkspace?.directory ?? "/",
+            pendingRemoteRelease: dismissed.pendingRemoteRelease,
+            disposeBinding: null,
+          });
+        } finally {
+          this.cleanupInFlight.delete(dispatchId);
+        }
+      } else {
+        await deleteHomeDispatch(userId, dispatchId);
+      }
     }
-    return deleted;
+    return true;
   }
 
   /**
    * Startup recovery: mark any orphaned `routing` dispatches for the current user as `failed`
-   * and clean up lingering ephemeral chats and temp directories from ANY row with pending cleanup.
+   * and purge all lingering disposable `home_dispatch` chats (tracked or orphaned), retained
+   * pre-upgrade remote executions, and temp directories.
    */
   async reconcileStartupState(): Promise<number> {
     const userId = requireCurrentUserId();
     const pendingCleanup = (await listHomeDispatchesPendingCleanup()).filter((item) => item.userId === userId);
-    if (pendingCleanup.length === 0) return 0;
+    const fallbackQuickChatWorkspace = pendingCleanup.some((item) => item.tempDir && !item.ephemeralHostBinding)
+      ? await this.loadFallbackQuickChatWorkspace()
+      : null;
 
-    let fallbackQuickChatWorkspace: Workspace | null = null;
+    let reconciled = 0;
+    const trackedChatIds = new Set<string>();
+    for (const stored of pendingCleanup) {
+      if (stored.ephemeralChatId) {
+        trackedChatIds.add(stored.ephemeralChatId);
+      }
+      if (await this.reconcileStoredCleanup(stored, fallbackQuickChatWorkspace, { markRoutingFailed: true })) {
+        reconciled += 1;
+      }
+    }
+
+    const orphanedChatIds = await listHomeDispatchChatIdsForUser(userId);
+    for (const chatId of orphanedChatIds) {
+      if (trackedChatIds.has(chatId)) continue;
+      const chatSummary = await chatManager.getChatSummary(chatId).catch(() => null);
+      if (!chatSummary) continue;
+
+      const orphanWorkspace = chatSummary.config.workspaceId
+        ? await getWorkspace(chatSummary.config.workspaceId).catch(() => null)
+        : null;
+      const hostBinding = chatSummary.state.session?.binding?.executionHost
+        ?? (chatSummary.config.source?.kind === "execution_host" ? chatSummary.config.source.executionHost : null)
+        ?? orphanWorkspace?.executionHostBinding
+        ?? null;
+      const tempDir = isHomeDispatchTempDirectory(chatSummary.config.directory) && hostBinding
+        ? chatSummary.config.directory
+        : null;
+      const pendingRemoteRelease = extractPendingRemoteRelease(chatSummary);
+
+      if (tempDir || pendingRemoteRelease) {
+        const now = new Date().toISOString();
+        const cleanupRecord = await insertHomeDispatch({
+          id: crypto.randomUUID(),
+          userId,
+          prompt: "",
+          attachments: [],
+          originClientId: null,
+          status: "cancelled",
+          createdAt: now,
+          ephemeralChatId: chatId,
+          tempDir,
+          ephemeralHostBinding: tempDir ? hostBinding : null,
+          pendingRemoteRelease,
+          completedAt: now,
+          dismissedAt: now,
+        });
+        if (await this.reconcileStoredCleanup(
+          cleanupRecord,
+          orphanWorkspace ?? fallbackQuickChatWorkspace,
+          { markRoutingFailed: false },
+        )) {
+          reconciled += 1;
+        }
+      } else {
+        const purge = await this.purgeEphemeralChat(chatId);
+        if (purge.purged) {
+          reconciled += 1;
+        }
+      }
+    }
+    return reconciled;
+  }
+
+  /**
+   * Retry deferred remote-execution release and temporary-directory removal for
+   * Home dispatch cleanup records (for example after a Mesh worker reconnects).
+   */
+  async retryPendingCleanup(workerNodeId?: string): Promise<number> {
+    const userId = requireCurrentUserId();
+    const candidates = (await listHomeDispatchesPendingCleanup()).filter((item) => {
+      if (item.userId !== userId) return false;
+      if (item.record.status === "routing" || this.activeRuns.has(item.record.id)) return false;
+      if (item.ephemeralChatId && hasActiveControlConfirmationsForChat(item.ephemeralChatId)) return false;
+      if (workerNodeId && !matchesWorkerNode(item, workerNodeId)) return false;
+      return Boolean(item.ephemeralChatId || item.tempDir || item.pendingRemoteRelease);
+    });
+    if (candidates.length === 0) return 0;
+
+    const fallbackQuickChatWorkspace = candidates.some((item) => item.tempDir && !item.ephemeralHostBinding)
+      ? await this.loadFallbackQuickChatWorkspace()
+      : null;
+
+    let reconciled = 0;
+    for (const stored of candidates) {
+      if (this.cleanupInFlight.has(stored.record.id)) continue;
+      this.cleanupInFlight.add(stored.record.id);
+      try {
+        const fresh = await loadHomeDispatch(userId, stored.record.id);
+        if (!fresh || fresh.record.status === "routing" || this.activeRuns.has(fresh.record.id)) continue;
+        if (fresh.ephemeralChatId && hasActiveControlConfirmationsForChat(fresh.ephemeralChatId)) continue;
+        if (await this.reconcileStoredCleanup(fresh, fallbackQuickChatWorkspace, { markRoutingFailed: false })) {
+          reconciled += 1;
+        }
+      } finally {
+        this.cleanupInFlight.delete(stored.record.id);
+      }
+    }
+    return reconciled;
+  }
+
+  private async reconcileStoredCleanup(
+    stored: StoredHomeDispatch,
+    fallbackQuickChatWorkspace: Workspace | null,
+    options: { markRoutingFailed: boolean },
+  ): Promise<boolean> {
+    const userId = stored.userId;
+    const dispatchId = stored.record.id;
+    let pendingRemoteRelease = stored.pendingRemoteRelease;
+    let persistedPendingRelease = stored.pendingRemoteRelease;
+    let justAttemptedRemoteRelease = false;
+
+    let chatCleaned = !stored.ephemeralChatId;
+    if (stored.ephemeralChatId) {
+      if (!pendingRemoteRelease) {
+        const chatSummary = await chatManager.getChatSummary(stored.ephemeralChatId).catch(() => null);
+        const extracted = extractPendingRemoteRelease(chatSummary);
+        if (extracted) {
+          pendingRemoteRelease = extracted;
+          persistedPendingRelease = extracted;
+          await updateHomeDispatch(userId, dispatchId, { pendingRemoteRelease: extracted });
+        }
+      }
+      const purge = await this.purgeEphemeralChat(stored.ephemeralChatId, dispatchId);
+      chatCleaned = purge.purged;
+      if (pendingRemoteRelease) {
+        justAttemptedRemoteRelease = true;
+        if (purge.purged && purge.runtimeCleaned) {
+          pendingRemoteRelease = null;
+        }
+      }
+    }
+
+    if (pendingRemoteRelease && !justAttemptedRemoteRelease) {
+      const released = await this.attemptPersistedRemoteRelease(pendingRemoteRelease, dispatchId);
+      if (released) {
+        pendingRemoteRelease = null;
+      }
+    }
+
+    let tempCleaned = !stored.tempDir;
+    if (stored.tempDir && !pendingRemoteRelease) {
+      const hostBinding = stored.ephemeralHostBinding ?? fallbackQuickChatWorkspace?.executionHostBinding ?? null;
+      if (hostBinding) {
+        tempCleaned = await cleanupEphemeralTempDirectory(
+          hostBinding,
+          fallbackQuickChatWorkspace?.directory ?? "/",
+          stored.tempDir,
+        );
+      }
+    }
+
+    const patch: Parameters<typeof updateHomeDispatch>[2] = {
+      ...(chatCleaned && stored.ephemeralChatId ? { ephemeralChatId: null } : {}),
+      ...(tempCleaned && stored.tempDir ? { tempDir: null, ephemeralHostBinding: null } : {}),
+      ...(pendingRemoteRelease !== persistedPendingRelease
+        ? { pendingRemoteRelease }
+        : {}),
+    };
+    if (options.markRoutingFailed && stored.record.status === "routing") {
+      patch.status = "failed";
+      patch.errorMessage = "Routing was interrupted when the server restarted.";
+      patch.completedAt = new Date().toISOString();
+    }
+
+    let changed = false;
+    let latest: StoredHomeDispatch | null;
+    if (Object.keys(patch).length > 0) {
+      latest = await updateHomeDispatch(userId, dispatchId, patch);
+      changed = true;
+    } else {
+      latest = await loadHomeDispatch(userId, dispatchId).catch(() => stored);
+    }
+
+    if (
+      latest
+      && latest.record.dismissedAt
+      && !latest.ephemeralChatId
+      && !latest.tempDir
+      && !latest.pendingRemoteRelease
+      && !this.activeRuns.has(dispatchId)
+    ) {
+      await deleteHomeDispatch(userId, dispatchId);
+      changed = true;
+    }
+    return changed;
+  }
+
+  private async loadFallbackQuickChatWorkspace(): Promise<Workspace | null> {
     try {
       const settings = await preferencesManager.getQuickChatSettings();
       if (settings.workspaceId) {
-        fallbackQuickChatWorkspace = await getWorkspace(settings.workspaceId);
+        return await getWorkspace(settings.workspaceId);
       }
     } catch {
       // Best-effort lookup only when a legacy row has no persisted ephemeralHostBinding
     }
+    return null;
+  }
 
-    let reconciled = 0;
-    for (const stored of pendingCleanup) {
-      let chatCleaned = !stored.ephemeralChatId;
-      if (stored.ephemeralChatId) {
-        try {
-          await chatManager.deleteChat(stored.ephemeralChatId);
-          chatCleaned = true;
-        } catch (error) {
-          const existing = await chatManager.getChatSummary(stored.ephemeralChatId).catch(() => null);
-          if (!existing) {
-            chatCleaned = true;
-          } else {
-            log.warn("Failed to purge orphaned Home dispatch ephemeral chat", {
-              dispatchId: stored.record.id,
-              chatId: stored.ephemeralChatId,
-              error: String(error),
-            });
-          }
-        }
+  private async attemptPersistedRemoteRelease(
+    target: PersistedRemoteExecutionTarget,
+    dispatchId?: string,
+  ): Promise<boolean> {
+    try {
+      await chatManager.releasePersistedRemoteExecution(target);
+      return true;
+    } catch (error) {
+      if (isPermanentRemoteReleaseError(error)) {
+        log.warn("Clearing unreleasable Home dispatch remote execution record", {
+          ...(dispatchId ? { dispatchId } : {}),
+          chatId: target.chatId,
+          error: String(error),
+        });
+        return true;
       }
-
-      let tempCleaned = !stored.tempDir;
-      if (stored.tempDir) {
-        const hostBinding = stored.ephemeralHostBinding ?? fallbackQuickChatWorkspace?.executionHostBinding ?? null;
-        if (hostBinding) {
-          tempCleaned = await cleanupEphemeralTempDirectory(
-            hostBinding,
-            fallbackQuickChatWorkspace?.directory ?? "/",
-            stored.tempDir,
-          );
-        }
-      }
-
-      const patch: Parameters<typeof updateHomeDispatch>[2] = {
-        ...(chatCleaned && stored.ephemeralChatId ? { ephemeralChatId: null } : {}),
-        ...(tempCleaned && stored.tempDir ? { tempDir: null, ephemeralHostBinding: null } : {}),
-      };
-      if (stored.record.status === "routing") {
-        patch.status = "failed";
-        patch.errorMessage = "Routing was interrupted when the server restarted.";
-        patch.completedAt = new Date().toISOString();
-      }
-      if (Object.keys(patch).length > 0) {
-        await updateHomeDispatch(userId, stored.record.id, patch);
-        reconciled += 1;
-      }
+      log.warn("Failed to release retained Home dispatch remote execution; will retry", {
+        ...(dispatchId ? { dispatchId } : {}),
+        chatId: target.chatId,
+        error: String(error),
+      });
+      return false;
     }
-    return reconciled;
+  }
+
+  private async purgeEphemeralChat(
+    chatId: string,
+    dispatchId?: string,
+  ): Promise<{ purged: boolean; runtimeCleaned: boolean }> {
+    try {
+      const result = await chatManager.purgeHomeDispatchChat(chatId);
+      return { purged: true, runtimeCleaned: result.runtimeCleaned };
+    } catch (error) {
+      try {
+        const existing = await chatManager.getChatSummary(chatId);
+        if (existing === null) {
+          return { purged: true, runtimeCleaned: false };
+        }
+      } catch {
+        // Lookup failed; treat purge as unconfirmed so cleanup can retry.
+      }
+      log.warn("Failed to purge Home dispatch ephemeral chat", {
+        ...(dispatchId ? { dispatchId } : {}),
+        chatId,
+        error: String(error),
+      });
+      return { purged: false, runtimeCleaned: false };
+    }
   }
 
   private async requireQuickChatWorkspace(): Promise<{
@@ -1109,7 +1397,10 @@ export class HomeDispatchService {
           });
         });
       } else {
-        await this.cleanupEphemeralResources(cleanupArgs);
+        await this.cleanupEphemeralResources({
+          ...cleanupArgs,
+          activeRunCompleting: true,
+        });
       }
     }
   }
@@ -1121,41 +1412,71 @@ export class HomeDispatchService {
     tempDir: string | null;
     hostBinding: ExecutionHostBinding | null;
     workspaceDirectory: string;
+    pendingRemoteRelease?: PersistedRemoteExecutionTarget | null;
+    activeRunCompleting?: boolean;
     disposeBinding: (() => void) | null;
   }): Promise<void> {
     options.disposeBinding?.();
+    let pendingRemoteRelease = options.pendingRemoteRelease ?? null;
+    let persistedPendingRelease = pendingRemoteRelease;
+    let justAttemptedRemoteRelease = false;
+
     let chatCleaned = !options.ephemeralChatId;
     if (options.ephemeralChatId) {
-      try {
-        await chatManager.deleteChat(options.ephemeralChatId);
-        chatCleaned = true;
-      } catch (cleanupError) {
-        const existing = await chatManager.getChatSummary(options.ephemeralChatId).catch(() => null);
-        if (!existing) {
-          chatCleaned = true;
-        } else {
-          log.warn("Failed to purge Home dispatch ephemeral chat", {
-            dispatchId: options.dispatchId,
-            chatId: options.ephemeralChatId,
-            error: String(cleanupError),
-          });
+      if (!pendingRemoteRelease) {
+        const chatSummary = await chatManager.getChatSummary(options.ephemeralChatId).catch(() => null);
+        const extracted = extractPendingRemoteRelease(chatSummary);
+        if (extracted) {
+          pendingRemoteRelease = extracted;
+          persistedPendingRelease = extracted;
+          await updateHomeDispatch(options.userId, options.dispatchId, {
+            pendingRemoteRelease: extracted,
+          }).catch(() => {});
+        }
+      }
+      const purge = await this.purgeEphemeralChat(options.ephemeralChatId, options.dispatchId);
+      chatCleaned = purge.purged;
+      if (pendingRemoteRelease) {
+        justAttemptedRemoteRelease = true;
+        if (purge.purged && purge.runtimeCleaned) {
+          pendingRemoteRelease = null;
         }
       }
     }
+
+    if (pendingRemoteRelease && !justAttemptedRemoteRelease) {
+      const released = await this.attemptPersistedRemoteRelease(pendingRemoteRelease, options.dispatchId);
+      if (released) {
+        pendingRemoteRelease = null;
+      }
+    }
+
     let tempCleaned = !options.tempDir;
-    if (options.tempDir && options.hostBinding) {
+    if (options.tempDir && options.hostBinding && !pendingRemoteRelease) {
       tempCleaned = await cleanupEphemeralTempDirectory(
         options.hostBinding,
         options.workspaceDirectory,
         options.tempDir,
       );
     }
+
     const patch: Parameters<typeof updateHomeDispatch>[2] = {
       ...(chatCleaned && options.ephemeralChatId ? { ephemeralChatId: null } : {}),
       ...(tempCleaned && options.tempDir ? { tempDir: null, ephemeralHostBinding: null } : {}),
+      ...(pendingRemoteRelease !== persistedPendingRelease ? { pendingRemoteRelease } : {}),
     };
-    if (Object.keys(patch).length > 0) {
-      await updateHomeDispatch(options.userId, options.dispatchId, patch).catch(() => {});
+    const latest: StoredHomeDispatch | null = Object.keys(patch).length > 0
+      ? await updateHomeDispatch(options.userId, options.dispatchId, patch).catch(() => null)
+      : await loadHomeDispatch(options.userId, options.dispatchId).catch(() => null);
+    if (
+      latest
+      && latest.record.dismissedAt
+      && !latest.ephemeralChatId
+      && !latest.tempDir
+      && !latest.pendingRemoteRelease
+      && (options.activeRunCompleting || !this.activeRuns.has(options.dispatchId))
+    ) {
+      await deleteHomeDispatch(options.userId, options.dispatchId).catch(() => {});
     }
   }
 

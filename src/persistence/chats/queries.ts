@@ -16,13 +16,15 @@ import { closeOpenQuestions } from "@/shared/harness-questions";
 import { invalidateChatMetadataForUser } from "./metadata-cache";
 
 const STALE_CHAT_RESET_MESSAGE = "Forcefully stopped by connection reset";
-const retainedRemote = (db: SqlExecutor) => db.dialect === "sqlite" ? `
-  COALESCE(json_extract(CASE WHEN json_valid(harness_state_json) THEN harness_state_json END, '$.capabilities.remoteContinuity'), 0) = 1
-  AND COALESCE(json_extract(CASE WHEN json_valid(session_binding_json) THEN session_binding_json END, '$.executionHost.host.kind'), '') = 'mesh'`
-  : `COALESCE((CASE WHEN pg_input_is_valid(harness_state_json, 'jsonb') THEN CAST(harness_state_json AS jsonb) END)
+const retainedRemote = (db: SqlExecutor) => db.dialect === "sqlite" ? `(
+  scope <> 'home_dispatch'
+  AND COALESCE(json_extract(CASE WHEN json_valid(harness_state_json) THEN harness_state_json END, '$.capabilities.remoteContinuity'), 0) = 1
+  AND COALESCE(json_extract(CASE WHEN json_valid(session_binding_json) THEN session_binding_json END, '$.executionHost.host.kind'), '') = 'mesh')`
+  : `(scope <> 'home_dispatch'
+     AND COALESCE((CASE WHEN pg_input_is_valid(harness_state_json, 'jsonb') THEN CAST(harness_state_json AS jsonb) END)
       #> '{capabilities,remoteContinuity}' IN ('true'::jsonb, '1'::jsonb), FALSE)
      AND COALESCE((CASE WHEN pg_input_is_valid(session_binding_json, 'jsonb') THEN CAST(session_binding_json AS jsonb) END)
-      #>> '{executionHost,host,kind}', '') = 'mesh'`;
+      #>> '{executionHost,host,kind}', '') = 'mesh')`;
 
 const STALE_CHAT_STATUSES: ChatStatus[] = [
   "starting",
@@ -64,7 +66,7 @@ export async function listActiveChatsByMeshWorkerForUser(
        JOIN automation_runs r ON r.id = b.run_id AND r.user_id = b.user_id
        WHERE b.chat_id = chats.id AND b.user_id = chats.user_id) AS automation_run_status
     FROM chats
-    WHERE user_id = $1 AND deleted_at IS NULL
+    WHERE user_id = $1 AND deleted_at IS NULL AND scope <> 'home_dispatch'
     ORDER BY updated_at DESC
   `, [userId]);
 

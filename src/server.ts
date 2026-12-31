@@ -770,6 +770,14 @@ export async function getWebAppServer(
             {
               onWorkerAuthenticated: (workerNodeId) => {
                 remoteChatRecovery.wake(workerNodeId);
+                void runForEachActiveUser(async () => {
+                  await homeDispatchService.retryPendingCleanup(workerNodeId);
+                }).catch((error) => {
+                  log.warn("Failed to retry pending Home dispatch cleanup after worker authentication", {
+                    workerNodeId,
+                    error: String(error),
+                  });
+                });
               },
             },
           );
@@ -785,6 +793,7 @@ export async function getWebAppServer(
                 remoteChatRecovery.wake();
                 await runForEachActiveUser(async () => {
                   await previewSessionManager.retryPendingCleanup();
+                  await homeDispatchService.retryPendingCleanup();
                 });
               },
               openWorkspaceClientSocket: async (input) => await workspaceClientSockets.open(input),

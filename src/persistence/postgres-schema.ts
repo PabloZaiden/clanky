@@ -2,10 +2,14 @@ import type { SqlExecutor } from "./sql-connection";
 import { chatRetentionSchema } from "./chat-retention-schema";
 import { automationWorkflowSchema } from "./automations/schema";
 import { chatAgentProfileSchema } from "./chat-agent-bundles";
-import { homeDispatchesSchema, migrateHomeDispatchesPostgres } from "./home-dispatches";
+import {
+  homeDispatchesSchema,
+  migrateHomeDispatchPendingRemoteReleasePostgres,
+  migrateHomeDispatchesPostgres,
+} from "./home-dispatches";
 import { liveVoiceContextsSchema, migrateLiveVoiceContextsPostgres } from "./live-voice-contexts";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 128;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 129;
 
 const attachmentSchemaV115 = (guard: "" | " IF NOT EXISTS") => ({
   blobs: `CREATE TABLE${guard} attachment_blobs (
@@ -1539,5 +1543,11 @@ export async function upgradeControllerPostgresFrom126(transaction: SqlExecutor)
 export async function upgradeControllerPostgresFrom127(transaction: SqlExecutor): Promise<void> {
   if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
   await migrateLiveVoiceContextsPostgres(transaction);
+  await recordPostgresUpgrade(transaction, 128);
+}
+
+export async function upgradeControllerPostgresFrom128(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  await migrateHomeDispatchPendingRemoteReleasePostgres(transaction);
   await recordPostgresUpgrade(transaction, CONTROLLER_POSTGRES_SCHEMA_VERSION);
 }

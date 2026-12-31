@@ -6,10 +6,11 @@ import type {
   AgentSession,
   Backend,
 } from "../backends/types";
-import type { Chat } from "@/shared";
+import type { Chat, PersistedRemoteExecutionTarget } from "@/shared";
 import {
   getChatWorkspaceId,
   hasActiveChatBackgroundWork,
+  hasPersistedRemoteExecution,
   isExecutionHostChat,
   hasRemoteChatContinuity,
 } from "@/shared/chat";
@@ -1301,7 +1302,12 @@ export class ChatSessionService implements ChatSessionPort {
       await this.cancelPrewarm(chatId, { disconnectIfUnused: false });
       const chat = await this.state.getChat(chatId);
       let backend = this.getInitializedChatBackend(chatId);
-      if (!options.preserveRemote && chat && hasRemoteChatContinuity(chat) && !backend?.isConnected()) {
+      if (
+        !options.preserveRemote
+        && chat
+        && (hasRemoteChatContinuity(chat) || hasPersistedRemoteExecution(chat))
+        && !backend?.isConnected()
+      ) {
         backend = await this.ensureBackendConnected(chat, { signal: options.signal, releaseOnly: true });
       }
       const preserve = options.preserveRemote && backend?.harness.capabilities.remoteContinuity === 1;
@@ -1382,6 +1388,96 @@ export class ChatSessionService implements ChatSessionPort {
         this.connectedChats.set(chatId, { ...previousTracked, lastBusyAt: Date.now() });
         this.ensureIdleSweepTimer();
       }
+    }
+  }
+
+  async releasePersistedRemoteExecution(
+    target: PersistedRemoteExecutionTarget,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (target.binding.executionHost?.host.kind !== "mesh") {
+      return;
+    }
+    const isDirectHost = target.source?.kind === "execution_host";
+    if (!isDirectHost) {
+      if (!target.workspaceId) {
+        throw new DomainError("workspace_not_found", "Workspace not found for pending remote release.");
+      }
+      const workspace = await this.state.getWorkspace(target.workspaceId);
+      if (!workspace) {
+        throw new DomainError("workspace_not_found", `Workspace not found: ${target.workspaceId}`);
+      }
+    }
+    const now = createTimestamp();
+    const snapshot: Chat = {
+      config: {
+        id: target.chatId,
+        name: `Home Dispatch ${target.chatId.slice(0, 8)}`,
+        workspaceId: target.workspaceId ?? undefined,
+        source: target.source ?? (target.workspaceId ? { kind: "workspace", workspaceId: target.workspaceId } : undefined),
+        directory: target.binding.directory || target.directory,
+        scope: "home_dispatch",
+        mode: "chat",
+        useWorktree: false,
+        model: { providerID: "", modelID: "", variant: "" },
+        createdAt: now,
+        updatedAt: now,
+      },
+      state: {
+        id: target.chatId,
+        revision: 0,
+        status: "stopped",
+        connectionStatus: "disconnected",
+        session: {
+          id: target.binding.nativeId,
+          binding: target.binding,
+        },
+        harness: {
+          capabilities: {
+            adapter: target.binding.adapter,
+            experimental: false,
+            steering: "unsupported",
+            activity: "unavailable",
+            stopScopes: [],
+            remoteContinuity: 1,
+          },
+        },
+        messages: [],
+        logs: [],
+        toolCalls: [],
+        lastActivityAt: now,
+      },
+    };
+    const backend = await this.ensureBackendConnected(snapshot, { signal, releaseOnly: true });
+    let releaseError: unknown;
+    try {
+      if (backend.harness.capabilities.remoteContinuity === 1) {
+        if (!backend.releaseRemoteExecution) {
+          throw new HarnessError(
+            "harness_unsupported_feature",
+            "The retained remote runtime cannot be explicitly released.",
+          );
+        }
+        await backend.releaseRemoteExecution(signal);
+      }
+    } catch (error) {
+      releaseError = error;
+    } finally {
+      const directBackend = this.directChatBackends.get(target.chatId);
+      if (directBackend) {
+        try {
+          directBackend.abortAllSubscriptions();
+          await directBackend.disconnect();
+        } catch {
+          // Best-effort local proxy disconnect after release attempt.
+        } finally {
+          this.directChatBackends.delete(target.chatId);
+        }
+      }
+      await this.backendManager.disconnectConversation(target.chatId).catch(() => {});
+    }
+    if (releaseError) {
+      throw releaseError;
     }
   }
 
@@ -1632,6 +1728,7 @@ export class ChatSessionService implements ChatSessionPort {
   }
 
   private async continuityConfig(chat: Chat, releaseOnly = false) {
+    if (!releaseOnly && chat.config.scope === "home_dispatch") return undefined;
     if (!releaseOnly && chat.config.scope === "automation") {
       const run = await loadAutomationRunSummaryByChatId(chat.config.id);
       if (!run) throw new DomainError("automation_run_not_found", "The automation execution owner is unavailable.");

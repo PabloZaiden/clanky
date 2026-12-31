@@ -811,9 +811,24 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     );
   }
 
+  async purgeHomeDispatchChat(chatId: string): Promise<{ deleted: boolean; runtimeCleaned: boolean }> {
+    const snapshot = await this.state.getChatSummary(chatId);
+    if (!snapshot) return { deleted: false, runtimeCleaned: true };
+    let runtimeCleaned = true;
+    const deleted = await this.runWithParentLifecycleLock(
+      chatId,
+      () => this.deleteChatWithParentLifecycleLockHeld(chatId, {
+        onRuntimeCleanupResult: (complete) => {
+          if (!complete) runtimeCleaned = false;
+        },
+      }),
+    );
+    return { deleted, runtimeCleaned };
+  }
+
   async deleteChatWithParentLifecycleLockHeld(
     chatId: string,
-    options: { emitDeleted?: boolean } = {},
+    options: { emitDeleted?: boolean; onRuntimeCleanupResult?: (complete: boolean) => void } = {},
   ): Promise<boolean> {
     const current = await this.state.getChatSummary(chatId);
     if (!current) return false;
@@ -823,11 +838,13 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         await this.deleteSingleChat(descendant, {
           groupLockAlreadyHeld: true,
           emitDeleted: options.emitDeleted,
+          onRuntimeCleanupResult: options.onRuntimeCleanupResult,
         });
       }
       return await this.deleteSingleChat(current, {
         groupLockAlreadyHeld: true,
         emitDeleted: options.emitDeleted,
+        onRuntimeCleanupResult: options.onRuntimeCleanupResult,
       });
     });
   }
@@ -866,7 +883,11 @@ export class ChatLifecycleService implements ChatLifecyclePort {
 
   private async deleteSingleChat(
     snapshot: Chat,
-    internalOptions: { groupLockAlreadyHeld?: boolean; emitDeleted?: boolean } = {},
+    internalOptions: {
+      groupLockAlreadyHeld?: boolean;
+      emitDeleted?: boolean;
+      onRuntimeCleanupResult?: (complete: boolean) => void;
+    } = {},
   ): Promise<boolean> {
     const chatId = snapshot.config.id;
     const group = snapshot.state.worktree?.group;
@@ -884,8 +905,10 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       if (group) await this.worktree.waitForPreparation(chatId);
 
       const complete = await this.cleanupChatRuntime(chat, {
+        continueOnError: chat.config.scope === "home_dispatch",
         closeStream: () => this.conversation.closeActiveStream(chatId),
       });
+      internalOptions.onRuntimeCleanupResult?.(complete);
       if (!complete && group) {
         throw new DomainError("repository_group_unavailable", "The chat was kept because its repository group could not be safely cleaned up.");
       }
