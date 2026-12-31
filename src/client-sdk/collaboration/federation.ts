@@ -351,21 +351,24 @@ async function mergeCollections(input: {
       }
       const raw = await jsonResponse(response, MAX_COLLECTION_BYTES);
       let value: unknown = raw;
+      let trashPage: ChatTrashPage | undefined;
+      let retainedChatsPage: RetainedChatsPage | undefined;
+      let retainedSearchPage: RetainedChatSearchPage | undefined;
       if (input.trash) {
         const page = ChatTrashPageSchema.safeParse(raw);
         if (!page.success) throw new DomainError("collaboration_response_invalid", "The shared Trash page is invalid.");
         value = page.data.items;
-        trashPages.push(page.data);
+        trashPage = page.data;
       } else if (input.retainedChats) {
         const page = RetainedChatsPageSchema.safeParse(raw);
         if (!page.success) throw new DomainError("collaboration_response_invalid", "The shared retained chats page is invalid.");
         value = page.data.items;
-        retainedChatPages.push(page.data);
+        retainedChatsPage = page.data;
       } else if (input.retainedSearch) {
         const page = RetainedChatSearchPageSchema.safeParse(raw);
         if (!page.success) throw new DomainError("collaboration_response_invalid", "The shared retained chat search page is invalid.");
         value = page.data.items;
-        retainedSearchPages.push(page.data);
+        retainedSearchPage = page.data;
       }
       if (!Array.isArray(value)) throw new DomainError("collaboration_response_invalid", "The shared collection is invalid.");
       const size = readBytes(value);
@@ -374,6 +377,9 @@ async function mergeCollections(input: {
       }
       bytes += size;
       results[index] = value;
+      if (trashPage) trashPages.push(trashPage);
+      if (retainedChatsPage) retainedChatPages.push(retainedChatsPage);
+      if (retainedSearchPage) retainedSearchPages.push(retainedSearchPage);
       input.options.connections.reportOperation(connection.id, input.operation, null);
     } catch (error) {
       if (input.signal.aborted) return;

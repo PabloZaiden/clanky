@@ -299,6 +299,23 @@ test("purged chats are browsable, searchable, privacy-filtered, and workspace-is
     expect(userOnlyEntries.items.length).toBeGreaterThanOrEqual(1);
     expect(userOnlyEntries.items.every((entry) => entry.kind === "message" && entry.role === "user")).toBe(true);
 
+    const conflictingKindRole = await human<RetainedEntriesPage>(
+      `/api/retained-chats/${alphaChat.config.id}/entries?kind=tool&role=user`,
+    );
+    expect(conflictingKindRole.items).toEqual([]);
+
+    const secondFloor = new Date(Math.floor(Date.parse(retainedAlpha.deletedAt) / 1000) * 1000)
+      .toISOString()
+      .replace(".000Z", "Z");
+    const fromSecondFloor = await human<RetainedPage>(
+      `/api/retained-chats?workspaceId=${alpha.id}&from=${encodeURIComponent(secondFloor)}`,
+    );
+    expect(fromSecondFloor.items.map((item) => item.id)).toContain(alphaChat.config.id);
+    const untilSecondFloor = await human<RetainedPage>(
+      `/api/retained-chats?workspaceId=${alpha.id}&until=${encodeURIComponent(secondFloor)}`,
+    );
+    expect(untilSecondFloor.items.map((item) => item.id)).not.toContain(alphaChat.config.id);
+
     const badOrderCursor = await humanResponse(
       `/api/retained-chats/${alphaChat.config.id}/entries?order=desc&cursor=${encodeURIComponent(entriesAsc.nextCursor!)}`,
     );
@@ -337,6 +354,15 @@ test("purged chats are browsable, searchable, privacy-filtered, and workspace-is
       matchKind: "title",
       entryId: null,
     });
+
+    const searchFromSecondFloor = await human<RetainedSearchPage>(
+      `/api/retained-chats/search?q=Quarterly+Billing&in=title&from=${encodeURIComponent(secondFloor)}`,
+    );
+    expect(searchFromSecondFloor.items.map((item) => item.chatId)).toEqual([alphaChat.config.id]);
+    const searchUntilSecondFloor = await human<RetainedSearchPage>(
+      `/api/retained-chats/search?q=Quarterly+Billing&in=title&until=${encodeURIComponent(secondFloor)}`,
+    );
+    expect(searchUntilSecondFloor.items).toEqual([]);
 
     const hiddenSecretSearch = await human<RetainedSearchPage>(
       "/api/retained-chats/search?q=child_secret_phrase_777",

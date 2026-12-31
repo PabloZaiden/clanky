@@ -37,6 +37,7 @@ const RetainedChatSearchCursorSchema = z.object({
   timestamp: z.iso.datetime(),
   chatId: z.string().min(1).max(2048),
   matchKind: z.enum(["title", "message"]),
+  subagentId: z.string().max(2048),
   entryId: z.string().max(2048),
   timestampBoundary: z.enum(["inclusive", "exclusive"]).optional(),
 });

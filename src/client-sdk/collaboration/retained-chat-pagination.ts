@@ -68,6 +68,7 @@ export function retainedChatSearchCursorForSource(cursor: string, connectionId =
     timestamp: value.timestamp,
     chatId: source.id,
     matchKind: value.matchKind,
+    subagentId: value.subagentId,
     entryId: value.entryId,
     timestampBoundary: connectionId < source.origin ? "inclusive" : "exclusive",
   });
@@ -83,6 +84,7 @@ export function mergeRetainedChatSearchPages(
       || compare(b.origin, a.origin)
       || compare(b.id, a.id)
       || compare(right.matchKind, left.matchKind)
+      || compare(right.subagentId ?? "", left.subagentId ?? "")
       || compare(right.entryId ?? "", left.entryId ?? "");
   });
   const items = sorted.slice(0, limit);
@@ -94,6 +96,7 @@ export function mergeRetainedChatSearchPages(
         timestamp: last.timestamp,
         chatId: last.chatId,
         matchKind: last.matchKind,
+        subagentId: last.subagentId ?? "",
         entryId: last.entryId ?? "",
       })
       : null,

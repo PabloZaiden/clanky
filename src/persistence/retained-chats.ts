@@ -52,6 +52,13 @@ function escapeLikePattern(term: string): string {
   return `%${term.replace(/[!%_]/g, "!$&")}%`;
 }
 
+function normalizeTimestampBound(value: string): string {
+  const ms = Date.parse(value);
+  const subMsMatch = /\.\d{3}(\d+)Z$/i.exec(value);
+  const hasNonZeroSubMs = subMsMatch ? /[1-9]/.test(subMsMatch[1]!) : false;
+  return new Date(ms + (hasNonZeroSubMs ? 1 : 0)).toISOString();
+}
+
 function decodedContentSql(db: SqlExecutor, column = "e.content_json"): string {
   return db.dialect === "sqlite"
     ? `CASE WHEN ${column} IS NOT NULL AND json_valid(${column}) = 1 AND json_type(${column}) = 'text' THEN json_extract(${column}, '$') ELSE NULL END`
@@ -280,10 +287,10 @@ export async function listRetainedChats(query: RetainedChatsQuery): Promise<Reta
     conditions.push(`r.model_model_id = $${values.push(query.model)}`);
   }
   if (query.from) {
-    conditions.push(`${sortColumn} >= $${values.push(query.from)}`);
+    conditions.push(`${sortColumn} >= $${values.push(normalizeTimestampBound(query.from))}`);
   }
   if (query.until) {
-    conditions.push(`${sortColumn} < $${values.push(query.until)}`);
+    conditions.push(`${sortColumn} < $${values.push(normalizeTimestampBound(query.until))}`);
   }
   if (query.q) {
     conditions.push(`lower(r.name) LIKE lower($${values.push(escapeLikePattern(query.q))}) ESCAPE '!'`);
@@ -408,11 +415,12 @@ export async function listRetainedChatEntries(
   const subagentId = query.subagentId ?? "";
   const values: (string | number)[] = [loaded.userId, chatId, subagentId];
   const conditions = ["user_id = $1", "chat_id = $2", "subagent_id = $3"];
+  if (query.kind) {
+    conditions.push(`kind = $${values.push(query.kind)}`);
+  }
   if (query.role) {
     conditions.push("kind = 'message'");
     conditions.push(`message_role = $${values.push(query.role)}`);
-  } else if (query.kind) {
-    conditions.push(`kind = $${values.push(query.kind)}`);
   }
   if (query.fromSequence !== undefined) {
     conditions.push(`sequence >= $${values.push(query.fromSequence)}`);
@@ -574,10 +582,10 @@ export async function searchRetainedChats(query: RetainedChatSearchQuery): Promi
     chatConditions.push(`r.scope = $${values.push(query.scope)}`);
   }
   if (query.from) {
-    chatConditions.push(`r.deleted_at >= $${values.push(query.from)}`);
+    chatConditions.push(`r.deleted_at >= $${values.push(normalizeTimestampBound(query.from))}`);
   }
   if (query.until) {
-    chatConditions.push(`r.deleted_at < $${values.push(query.until)}`);
+    chatConditions.push(`r.deleted_at < $${values.push(normalizeTimestampBound(query.until))}`);
   }
   if (!includePrivate) {
     chatConditions.push("r.chat_id NOT IN (SELECT id FROM hidden)");
@@ -625,7 +633,7 @@ export async function searchRetainedChats(query: RetainedChatSearchQuery): Promi
     if (cursor.timestampBoundary) {
       cursorWhere = `WHERE m.timestamp ${cursor.timestampBoundary === "inclusive" ? "<=" : "<"} $${values.push(cursor.timestamp)}`;
     } else {
-      cursorWhere = `WHERE (m.timestamp, m."chatId", m."matchKind", m."entryId") < ($${values.push(cursor.timestamp)}, $${values.push(cursor.chatId)}, $${values.push(cursor.matchKind)}, $${values.push(cursor.entryId)})`;
+      cursorWhere = `WHERE (m.timestamp, m."chatId", m."matchKind", m."subagentId", m."entryId") < ($${values.push(cursor.timestamp)}, $${values.push(cursor.chatId)}, $${values.push(cursor.matchKind)}, $${values.push(cursor.subagentId)}, $${values.push(cursor.entryId)})`;
     }
   }
   values.push(query.limit + 1);
@@ -651,7 +659,7 @@ export async function searchRetainedChats(query: RetainedChatSearchQuery): Promi
       ${branches.join("\nUNION ALL\n")}
     ) m
     ${cursorWhere}
-    ORDER BY m.timestamp DESC, m."chatId" DESC, m."matchKind" DESC, m."entryId" DESC
+    ORDER BY m.timestamp DESC, m."chatId" DESC, m."matchKind" DESC, m."subagentId" DESC, m."entryId" DESC
     LIMIT $${values.length}
   `, values);
 
@@ -682,6 +690,7 @@ export async function searchRetainedChats(query: RetainedChatSearchQuery): Promi
         timestamp: last.timestamp,
         chatId: last.chatId,
         matchKind: last.matchKind,
+        subagentId: last.subagentId ?? "",
         entryId: last.entryId ?? "",
       })
       : null,
