@@ -12,6 +12,7 @@ const HOME_COMPOSER_DRAFT_DEBOUNCE_MS = 400;
 export interface HomeComposerDraftData {
   message: string;
   workspaceId: string | null;
+  memoryOnly?: boolean;
 }
 
 interface StoredHomeComposerDraft {
@@ -24,17 +25,24 @@ export interface HomeComposerDraftPersistence {
   schedule(draft: HomeComposerDraftData): void;
   saveNow(draft: HomeComposerDraftData): void;
   flush(): void;
-  clear(): void;
+  captureRevision(): number;
+  clear(expectedRevision?: number): boolean;
+  onExternalClear(listener: () => void): () => void;
 }
 
-// Keep shared-workspace drafts in memory only so reloading discards them and localStorage never stores shared data.
-let sharedWorkspaceMemoryDraft: { scope: string; draft: HomeComposerDraftData } | null = null;
+// Keep shared-workspace drafts (and their automatic fallbacks) in memory only so reloading discards them and localStorage never stores shared data.
+let memoryHomeComposerDraft: { scope: string; draft: HomeComposerDraftData } | null = null;
+let draftRevision = 0;
+let nextPersistenceOwnerId = 0;
+const externalClearListeners = new Set<{ ownerId: number; scope: string; listener: () => void }>();
 
 function normalizeDraft(input: HomeComposerDraftData): HomeComposerDraftData {
   const workspaceId = input.workspaceId?.trim() ? input.workspaceId.trim() : null;
+  const memoryOnly = Boolean(input.memoryOnly) || isSharedWorkspace(workspaceId);
   return {
     message: input.message,
     workspaceId,
+    ...(memoryOnly ? { memoryOnly: true } : {}),
   };
 }
 
@@ -99,8 +107,8 @@ function isStoredHomeComposerDraft(value: unknown): value is StoredHomeComposerD
 
 export function getStoredHomeComposerDraft(): HomeComposerDraftData | null {
   const scope = getClientStorageScope();
-  if (sharedWorkspaceMemoryDraft?.scope === scope) {
-    return { ...sharedWorkspaceMemoryDraft.draft };
+  if (memoryHomeComposerDraft?.scope === scope) {
+    return { ...memoryHomeComposerDraft.draft };
   }
 
   const storage = resolveStorage();
@@ -152,14 +160,13 @@ export function getStoredHomeComposerDraft(): HomeComposerDraftData | null {
   }
 }
 
-export function saveStoredHomeComposerDraft(input: HomeComposerDraftData): void {
-  const normalized = normalizeDraft(input);
+function persistHomeComposerDraft(normalized: HomeComposerDraftData): void {
   const scope = getClientStorageScope();
   const storage = resolveStorage();
 
   if (isDraftEmpty(normalized)) {
-    if (sharedWorkspaceMemoryDraft?.scope === scope) {
-      sharedWorkspaceMemoryDraft = null;
+    if (memoryHomeComposerDraft?.scope === scope) {
+      memoryHomeComposerDraft = null;
     }
     if (storage) {
       removeStoredDraft(storage, getStorageKey());
@@ -167,16 +174,16 @@ export function saveStoredHomeComposerDraft(input: HomeComposerDraftData): void 
     return;
   }
 
-  if (isSharedWorkspace(normalized.workspaceId)) {
-    sharedWorkspaceMemoryDraft = { scope, draft: normalized };
+  if (normalized.memoryOnly) {
+    memoryHomeComposerDraft = { scope, draft: normalized };
     if (storage) {
       removeStoredDraft(storage, getStorageKey());
     }
     return;
   }
 
-  if (sharedWorkspaceMemoryDraft?.scope === scope) {
-    sharedWorkspaceMemoryDraft = null;
+  if (memoryHomeComposerDraft?.scope === scope) {
+    memoryHomeComposerDraft = null;
   }
 
   if (!storage) {
@@ -199,10 +206,10 @@ export function saveStoredHomeComposerDraft(input: HomeComposerDraftData): void 
   }
 }
 
-export function clearStoredHomeComposerDraft(): void {
+function eraseHomeComposerDraft(): void {
   const scope = getClientStorageScope();
-  if (sharedWorkspaceMemoryDraft?.scope === scope) {
-    sharedWorkspaceMemoryDraft = null;
+  if (memoryHomeComposerDraft?.scope === scope) {
+    memoryHomeComposerDraft = null;
   }
 
   const storage = resolveStorage();
@@ -213,7 +220,18 @@ export function clearStoredHomeComposerDraft(): void {
   removeStoredDraft(storage, getStorageKey());
 }
 
+export function saveStoredHomeComposerDraft(input: HomeComposerDraftData): void {
+  draftRevision += 1;
+  persistHomeComposerDraft(normalizeDraft(input));
+}
+
+export function clearStoredHomeComposerDraft(): void {
+  draftRevision += 1;
+  eraseHomeComposerDraft();
+}
+
 export function createHomeComposerDraftPersistence(): HomeComposerDraftPersistence {
+  const ownerId = ++nextPersistenceOwnerId;
   const scope = getClientStorageScope();
   let latestDraft: HomeComposerDraftData = { message: "", workspaceId: null };
   let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
@@ -235,11 +253,13 @@ export function createHomeComposerDraftPersistence(): HomeComposerDraftPersisten
     }
 
     dirty = false;
-    saveStoredHomeComposerDraft(latestDraft);
+    persistHomeComposerDraft(latestDraft);
   }
 
   return {
     schedule(draft: HomeComposerDraftData): void {
+      if (scope !== getClientStorageScope()) return;
+      draftRevision += 1;
       latestDraft = normalizeDraft(draft);
       dirty = true;
       cancelScheduledWrite();
@@ -253,15 +273,37 @@ export function createHomeComposerDraftPersistence(): HomeComposerDraftPersisten
       dirty = false;
       latestDraft = normalizeDraft(draft);
       if (scope !== getClientStorageScope()) return;
-      saveStoredHomeComposerDraft(latestDraft);
+      draftRevision += 1;
+      persistHomeComposerDraft(latestDraft);
     },
     flush,
-    clear(): void {
+    captureRevision(): number {
+      flush();
+      return draftRevision;
+    },
+    clear(expectedRevision?: number): boolean {
+      if (scope !== getClientStorageScope()) return false;
+      if (expectedRevision !== undefined && expectedRevision !== draftRevision) {
+        return false;
+      }
       cancelScheduledWrite();
       dirty = false;
       latestDraft = { message: "", workspaceId: null };
-      if (scope !== getClientStorageScope()) return;
-      clearStoredHomeComposerDraft();
+      draftRevision += 1;
+      eraseHomeComposerDraft();
+      for (const entry of externalClearListeners) {
+        if (entry.ownerId !== ownerId && entry.scope === scope) {
+          entry.listener();
+        }
+      }
+      return true;
+    },
+    onExternalClear(listener: () => void): () => void {
+      const entry = { ownerId, scope, listener };
+      externalClearListeners.add(entry);
+      return () => {
+        externalClearListeners.delete(entry);
+      };
     },
   };
 }

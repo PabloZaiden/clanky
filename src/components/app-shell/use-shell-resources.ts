@@ -60,6 +60,7 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
   const executionHosts = useExecutionHosts({ enabled: capabilities.executionHosts });
   const {
     workspaces: rawWorkspaces,
+    loaded: workspacesLoaded,
     loading: workspacesLoading,
     saving: workspacesSaving,
     error: workspaceError,
@@ -227,6 +228,7 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
     updateTerminalSession,
     deleteTerminalSession,
     workspaces,
+    workspacesLoaded,
     workspacesLoading,
     workspacesSaving,
     workspaceError,
