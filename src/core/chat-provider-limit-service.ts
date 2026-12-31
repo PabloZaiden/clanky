@@ -37,7 +37,10 @@ export class ChatProviderLimitService {
     let chat = await this.requireChat(chatId);
     if (action === "cancel") {
       const limit = chat.state.harness?.providerLimit;
-      return limit ? this.update(chatId, limit.id, (current) => ({ ...current, continuation: undefined })) : chat;
+      const cancelled = limit
+        ? await this.update(chatId, limit.id, (current) => ({ ...current, continuation: undefined }))
+        : chat;
+      return this.syncAutoContinuePreference(cancelled, false);
     }
     chat = await this.pruneSupersededInputs(chat);
     this.assertBlocked(chat);
@@ -49,7 +52,9 @@ export class ChatProviderLimitService {
     if (limit.kind === "billing") {
       throw new HarnessError("harness_unsupported_feature", "Resolve the billing issue before continuing.");
     }
-    if (limit.continuation?.status === "scheduled" || limit.continuation?.status === "attempting") return chat;
+    if (limit.continuation?.status === "scheduled" || limit.continuation?.status === "attempting") {
+      return this.syncAutoContinuePreference(chat, true);
+    }
     const modelId = chat.config.model.modelID;
     let subscriptionLimits = chat.state.usage?.subscriptionLimits;
     if (!canAutoContinueProviderLimit(limit, subscriptionLimits, Date.now(), modelId)) {
@@ -64,7 +69,7 @@ export class ChatProviderLimitService {
         "Automatic continuation requires quota reset or availability info from the provider. Continue manually.",
       );
     }
-    return this.update(chatId, limit.id, (current) => ({
+    const scheduled = await this.update(chatId, limit.id, (current) => ({
       ...current,
       ...(resolvedRetryAt ? { retryAt: resolvedRetryAt } : {}),
       continuation: {
@@ -75,6 +80,7 @@ export class ChatProviderLimitService {
         actor: requireCollaborationActor(),
       },
     }));
+    return this.syncAutoContinuePreference(scheduled, true);
   }
 
   async attempt(chatId: string, interruptionId: string, recovering = false): Promise<Chat | null> {
@@ -295,6 +301,20 @@ export class ChatProviderLimitService {
         : undefined;
     });
     this.dependencies.state.emitChatUpdated(updated);
+    return updated;
+  }
+
+  private async syncAutoContinuePreference(chat: Chat, enabled: boolean): Promise<Chat> {
+    if (!isStandaloneChat(chat) || (chat.config.autoContinueOnProviderLimit === true) === enabled) {
+      return chat;
+    }
+    const updated = await this.dependencies.state.updateConfig(chat.config.id, {
+      ...chat.config,
+      autoContinueOnProviderLimit: enabled,
+      updatedAt: createTimestamp(),
+    });
+    if (!updated) return chat;
+    this.dependencies.state.emitChatUpdated(updated, updated.config.updatedAt);
     return updated;
   }
 

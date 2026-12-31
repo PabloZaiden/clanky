@@ -84,6 +84,7 @@ export interface CreateChatOptions {
   useSelectedBranchForWorktree?: boolean;
   useChatNameAsBranch?: boolean;
   startWithPlan?: boolean;
+  autoContinueOnProviderLimit?: boolean;
   isPrivate?: boolean;
   baseBranch?: string;
   repositoryBases?: ChatRepositoryBaseSelection[];
@@ -117,6 +118,7 @@ export interface CreateExecutionHostChatOptions extends Pick<
   modelID?: string;
   modelVariant?: string;
   startWithPlan?: boolean;
+  autoContinueOnProviderLimit?: boolean;
   isPrivate?: boolean;
 }
 

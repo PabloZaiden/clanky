@@ -237,12 +237,18 @@ Older generic failures are not retroactively reclassified or automatically
 scheduled.
 
 Use **Continue now** to continue the same native conversation after resolving
-the limit. **Continue automatically when available** authorizes continuation
-only for the current interruption, including project actions while the browser
-is closed, and is available when a retry time or live provider subscription
-quota state can be read. The schedule survives controller restarts. Uncheck the
-option to cancel pending continuation; Stop, Done and Trash also cancel it.
-Stopping an execution that has already started still uses Stop.
+the limit. Standalone chats also persist an **Auto-continue** setting in **Chat
+Info**, inherited from the workspace's **Auto-continue on limit** default in
+Workspace Settings (**General**) and synchronized with **Continue automatically
+when available** in the limit banner. When enabled, Clanky automatically
+schedules continuation on non-billing provider limits, including project actions
+while the browser is closed, whenever a retry time or live provider
+subscription quota state can be read. Both users and agents can update this
+setting and invoke provider recovery. The schedule survives controller
+restarts. Unchecking the option cancels pending continuation and disables
+auto-continue for the chat; Stop, Done and Trash cancel pending continuation
+without erasing the chat preference. Stopping an execution that has already
+started still uses Stop.
 
 Automatic continuation honors the provider's retry time and checks live
 subscription limits before sending a prompt, deferring read-only checks while

@@ -9,7 +9,9 @@ import type {
   ToolCallRecord,
   ConversationLogEntry,
 } from "@/shared";
-import { shouldIncludeConversationTranscriptLog } from "@/shared";
+import { isStandaloneChat, shouldIncludeConversationTranscriptLog } from "@/shared";
+import { isChatProviderLimitBlocked } from "@/shared/provider-limit";
+import { HarnessError } from "../backends/harness-errors";
 import type { ChatEvent } from "@/shared/events";
 import { isQuestionOpen } from "@/shared/harness-questions";
 import { chatEventEmitter, SimpleEventEmitter } from "./event-emitter";
@@ -442,7 +444,35 @@ export class ChatManager {
   }
 
   async updateChat(chatId: string, updates: ChatConfigUpdates): Promise<Chat | null> {
-    return this.services.lifecycle.updateChat(chatId, updates);
+    const updated = await this.services.lifecycle.updateChat(chatId, updates);
+    if (!updated || updates.autoContinueOnProviderLimit === undefined || !isStandaloneChat(updated)) {
+      return updated;
+    }
+    const limit = updated.state.harness?.providerLimit;
+    if (updates.autoContinueOnProviderLimit) {
+      if (
+        updated.state.status === "blocked"
+        && isChatProviderLimitBlocked(updated.state)
+        && limit
+        && limit.kind !== "billing"
+        && limit.continuation?.status !== "scheduled"
+        && limit.continuation?.status !== "attempting"
+      ) {
+        try {
+          return await this.services.interaction.recoverProviderLimit(chatId, "schedule");
+        } catch (error) {
+          if (error instanceof HarnessError) {
+            return updated;
+          }
+          throw error;
+        }
+      }
+      return updated;
+    }
+    if (limit?.continuation) {
+      return await this.services.interaction.recoverProviderLimit(chatId, "cancel");
+    }
+    return updated;
   }
 
   async markChatDone(chatId: string): Promise<Chat | null> {

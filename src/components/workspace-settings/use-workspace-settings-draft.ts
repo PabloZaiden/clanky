@@ -11,6 +11,7 @@ export interface WorkspaceSettingsDraft {
   archived: boolean;
   isPrivate: boolean;
   allowClankyContext: boolean;
+  autoContinueOnProviderLimit: boolean;
   allowWorktrees: boolean;
   agentInstructions: string;
   includeUserInstructions: boolean;
@@ -26,6 +27,7 @@ function readDraft(workspace: Workspace): WorkspaceSettingsDraft {
     archived: workspace.archived === true,
     isPrivate: workspace.isPrivate === true,
     allowClankyContext: workspace.allowClankyContext === true,
+    autoContinueOnProviderLimit: workspace.autoContinueOnProviderLimit === true,
     allowWorktrees: workspace.allowWorktrees !== false,
     agentInstructions: workspace.agentInstructions ?? "",
     includeUserInstructions: workspace.includeUserInstructions === true,
