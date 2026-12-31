@@ -87,7 +87,13 @@ struct WebView: UIViewRepresentable {
     func makeCoordinator() -> BrowserDelegate { BrowserDelegate(browser: browser) }
     func makeUIView(context: Context) -> WebContentView {
         let webView = context.coordinator.attach()
-        let contentView = WebContentView(webView: webView, toolbar: browser.nativeToolbar)
+        let contentView = WebContentView(
+            webView: webView,
+            toolbar: browser.nativeToolbar,
+            onScrollToTop: { [weak browser] in
+                browser?.requestScrollToTop()
+            }
+        )
         context.coordinator.bindContentView(contentView)
         return contentView
     }
@@ -95,25 +101,44 @@ struct WebView: UIViewRepresentable {
     static func dismantleUIView(_ view: WebContentView, coordinator: BrowserDelegate) { coordinator.stop() }
 }
 
-final class WebContentView: UIView {
+final class WebContentView: UIView, UIScrollViewDelegate {
     private var backgroundObservation: NSKeyValueObservation?
     private let webView: WKWebView
     private let toolbar: NativeToolbar
+    private let scrollToTopProxy = UIScrollView()
+    private let onScrollToTop: () -> Void
     private var hasHinge = false
     private var awaitingPagePaint: Bool
 
-    init(webView: WKWebView, toolbar: NativeToolbar) {
+    init(webView: WKWebView, toolbar: NativeToolbar, onScrollToTop: @escaping () -> Void) {
         self.webView = webView
         self.toolbar = toolbar
+        self.onScrollToTop = onScrollToTop
         let alreadyLoaded = webView.url != nil && !webView.isLoading
         self.awaitingPagePaint = !alreadyLoaded
         super.init(frame: .zero)
         // Match the native launch/loading surface until the loaded document paints its own theme.
         backgroundColor = .systemBackground
+        // Receive the system status-bar scroll-to-top gesture behind the WebView using public UIKit APIs.
+        scrollToTopProxy.backgroundColor = .clear
+        scrollToTopProxy.showsVerticalScrollIndicator = false
+        scrollToTopProxy.showsHorizontalScrollIndicator = false
+        scrollToTopProxy.bounces = false
+        scrollToTopProxy.contentInsetAdjustmentBehavior = .never
+        scrollToTopProxy.scrollsToTop = true
+        scrollToTopProxy.isAccessibilityElement = false
+        scrollToTopProxy.accessibilityElementsHidden = true
+        scrollToTopProxy.delegate = self
+        addSubview(scrollToTopProxy)
+        scrollToTopProxy.translatesAutoresizingMaskIntoConstraints = false
         webView.alpha = alreadyLoaded ? 1 : 0
         addSubview(webView)
         webView.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
+            scrollToTopProxy.topAnchor.constraint(equalTo: topAnchor),
+            scrollToTopProxy.bottomAnchor.constraint(equalTo: bottomAnchor),
+            scrollToTopProxy.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrollToTopProxy.trailingAnchor.constraint(equalTo: trailingAnchor),
             webView.topAnchor.constraint(equalTo: topAnchor),
             webView.bottomAnchor.constraint(equalTo: bottomAnchor),
             webView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -151,6 +176,16 @@ final class WebContentView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if bounds.width > 0, bounds.height > 0 {
+            let targetSize = CGSize(width: bounds.width, height: bounds.height + 1)
+            if scrollToTopProxy.contentSize != targetSize {
+                scrollToTopProxy.contentSize = targetSize
+            }
+            let targetOffset = CGPoint(x: 0, y: 1)
+            if scrollToTopProxy.contentOffset != targetOffset {
+                scrollToTopProxy.contentOffset = targetOffset
+            }
+        }
         if #available(iOS 27.1, *), window != nil, !bounds.isEmpty {
             let traits = traitCollection
             let hasExpandedDisplay = hasHinge && traits.horizontalSizeClass == .regular && traits.verticalSizeClass == .regular
@@ -179,6 +214,12 @@ final class WebContentView: UIView {
     override func safeAreaInsetsDidChange() {
         super.safeAreaInsetsDidChange()
         setNeedsLayout()
+    }
+
+    func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        guard scrollView === scrollToTopProxy else { return false }
+        onScrollToTop()
+        return false
     }
 
     @available(*, unavailable)
@@ -532,6 +573,9 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard !stopped, webView === browser.webView else { return }
+        #if os(iOS)
+        webView.scrollView.scrollsToTop = false
+        #endif
         navigationGeneration &+= 1
         let generation = navigationGeneration
         setAwaitingPagePaint(true)
