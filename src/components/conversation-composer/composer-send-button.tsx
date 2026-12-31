@@ -16,6 +16,7 @@ export function ComposerSendButton({
   disabled,
   empty,
   label,
+  onPress,
   onStartVoice,
   onSendAsSideChat,
   children,
@@ -23,8 +24,9 @@ export function ComposerSendButton({
   disabled: boolean;
   empty: boolean;
   label: string;
+  onPress?: () => void;
   onStartVoice?: () => Promise<void>;
-  onSendAsSideChat?: () => Promise<void>;
+  onSendAsSideChat?: () => void | Promise<void>;
   children: ReactNode;
 }) {
   const canSideChat = Boolean(onSendAsSideChat && !empty && !disabled);
@@ -153,7 +155,7 @@ export function ComposerSendButton({
     <>
       <FocusPreservingButton
         ref={anchorRef}
-        type={empty ? "button" : "submit"}
+        type={onPress || empty ? "button" : "submit"}
         disabled={disabled || (empty && !canTalk)}
         className="select-none"
         data-empty={empty || undefined}
@@ -174,8 +176,11 @@ export function ComposerSendButton({
           if (suppressClickRef.current && event.detail !== 0) {
             event.preventDefault();
             event.stopPropagation();
+            suppressClickRef.current = false;
+            return;
           }
           suppressClickRef.current = false;
+          onPress?.();
         }}
       >
         <span className="clanky-composer-submit" aria-hidden="true">

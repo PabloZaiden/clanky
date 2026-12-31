@@ -1048,16 +1048,16 @@ export class ChatSessionService implements ChatSessionPort {
     const session = await raceWithAbort(sessionPromise, options.signal);
     throwIfAborted(options.signal);
 
-    const forked = await this.state.updateState(chat, {
-      ...chat.state,
+    const forked = await this.state.mutateState(chat.config.id, (current) => ({
+      ...current.state,
       session: {
         id: session.id,
         binding: session.binding,
       },
-      startedAt: chat.state.startedAt ?? createTimestamp(),
+      startedAt: current.state.startedAt ?? createTimestamp(),
       lastActivityAt: createTimestamp(),
       error: undefined,
-    });
+    }));
     this.rememberSessionCustomInstructions(backend, session.id, customInstructions);
     if (session.binding) await this.observe(chat.config.id, session.binding, backend);
     return await this.state.getChat(chat.config.id) ?? forked;

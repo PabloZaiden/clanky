@@ -2,6 +2,8 @@
  * Maps the supported app-server methods to the fixture state store.
  */
 
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { ActiveTurn, CodexFixtureStore } from "./codex-state";
 import { buildModel, buildThread, buildTurn } from "./codex-protocol";
 import { isRecord } from "./is-record";
@@ -98,6 +100,10 @@ export class CodexMethodDispatcher {
       case "thread/start":
         return { result: { thread: buildThread(await this.store.createThread(params, MODEL_ID)) } };
       case "thread/fork": {
+        const cwd = typeof params["cwd"] === "string" ? params["cwd"] : "";
+        if (cwd && existsSync(join(cwd, ".clanky-fail-fork"))) {
+          throw Object.assign(new Error("Synthetic fork failure"), { code: -32000 });
+        }
         const forked = await this.store.forkThread(params);
         return {
           result: {

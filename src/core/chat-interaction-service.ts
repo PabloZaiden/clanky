@@ -73,6 +73,8 @@ export class ChatInteractionService implements ChatInteractionPort {
   private readonly questions: Pick<ChatQuestionService, "reply" | "replySecret">;
   private readonly attachments: ChatAttachmentService;
   private readonly providerLimits: ChatProviderLimitService;
+  private readonly assertSideChatRetryable?: (sideChatId: string) => Promise<void>;
+  private readonly retrySideChatBootstrap?: (sideChatId: string) => Promise<Chat>;
 
   constructor(dependencies: {
     state: ChatStatePort;
@@ -80,6 +82,8 @@ export class ChatInteractionService implements ChatInteractionPort {
     session: ChatSessionPort;
     questions: Pick<ChatQuestionService, "reply" | "replySecret">;
     attachments: ChatAttachmentService;
+    assertSideChatRetryable?: (sideChatId: string) => Promise<void>;
+    retrySideChatBootstrap?: (sideChatId: string) => Promise<Chat>;
   }) {
     this.state = dependencies.state;
     this.conversation = dependencies.conversation;
@@ -87,6 +91,8 @@ export class ChatInteractionService implements ChatInteractionPort {
     this.questions = dependencies.questions;
     this.attachments = dependencies.attachments;
     this.providerLimits = new ChatProviderLimitService(dependencies);
+    this.assertSideChatRetryable = dependencies.assertSideChatRetryable;
+    this.retrySideChatBootstrap = dependencies.retrySideChatBootstrap;
   }
 
   replyToSecret(chatId: string, requestId: string, value: string | null): Promise<Chat> {
@@ -149,6 +155,18 @@ export class ChatInteractionService implements ChatInteractionPort {
     }
   }
 
+  private assertSideChatSessionReady(chat: Chat): void {
+    if (chat.config.scope === "side_chat" && !chat.state.session?.id) {
+      const initializing = chat.state.status === "starting";
+      throw new DomainError(
+        initializing ? "side_chat_initializing" : "side_chat_session_unavailable",
+        initializing
+          ? "This Side chat is still initializing its forked session."
+          : "This Side chat does not have a forked session. Delete it and start a new Side chat.",
+      );
+    }
+  }
+
   enqueueMessageOnly(chatId: string, options: ChatMessageOptions): Promise<Chat> {
     return this.serializeInput(chatId, () => this.enqueueMessageOnlyUnlocked(chatId, options));
   }
@@ -161,9 +179,7 @@ export class ChatInteractionService implements ChatInteractionPort {
     if (chat.state.harness?.integrity === "invalid") {
       throw new HarnessError("harness_request_failed", "Input admission history is corrupt.");
     }
-    if (chat.config.scope === "side_chat" && !chat.state.session?.id) {
-      throw new DomainError("side_chat_initializing", "This Side chat is still initializing its forked session.");
-    }
+    this.assertSideChatSessionReady(chat);
 
     const rawInput = this.normalizeMessageInput(options);
     if (rawInput.submissionId && hasAcceptedChatSubmission(chat, rawInput.submissionId)) {
@@ -196,8 +212,14 @@ export class ChatInteractionService implements ChatInteractionPort {
       throw new Error(`Chat not found: ${chatId}`);
     }
     if (chat.state.harness?.integrity === "invalid") throw new HarnessError("harness_request_failed", "Input admission history is corrupt.");
-    if (chat.config.scope === "side_chat" && !chat.state.session?.id) {
-      throw new DomainError("side_chat_initializing", "This Side chat is still initializing its forked session.");
+    const needsSideChatBootstrap = chat.config.scope === "side_chat" && !chat.state.session?.id;
+    const shouldRetrySideChatBootstrap = needsSideChatBootstrap && chat.state.status !== "starting";
+    if (shouldRetrySideChatBootstrap) {
+      if (!this.assertSideChatRetryable || !this.retrySideChatBootstrap) {
+        this.assertSideChatSessionReady(chat);
+      } else {
+        await this.assertSideChatRetryable(chatId);
+      }
     }
 
     const rawInput = this.normalizeMessageInput(options);
@@ -218,6 +240,13 @@ export class ChatInteractionService implements ChatInteractionPort {
       attachments: claimResult.attachments,
     };
     try {
+      if (needsSideChatBootstrap) {
+        const queued = await this.enqueueMessage(chat, input);
+        if (shouldRetrySideChatBootstrap && this.retrySideChatBootstrap) {
+          return await this.retrySideChatBootstrap(chatId);
+        }
+        return queued;
+      }
       const previousLimit = chat.state.harness?.providerLimit;
       if (isChatProviderLimitBlocked(chat.state)) {
         return await this.enqueueMessage(chat, input);
@@ -636,13 +665,18 @@ export class ChatInteractionService implements ChatInteractionPort {
     this.queuedMessageDrains.add(chatId);
     void (async () => {
       try {
-        await this.serializeInput(chatId, () => this.drainQueuedMessages(chatId));
+        await this.drainQueuedMessages(chatId);
       } catch (error) {
         log.error("Failed to drain queued chat messages", { chatId, error: String(error) });
       } finally {
         this.queuedMessageDrains.delete(chatId);
       }
     })();
+  }
+
+  async drainQueuedMessages(chatId: string): Promise<void> {
+    if (this.shuttingDown) return;
+    await this.serializeInput(chatId, () => this.drainQueuedMessagesUnlocked(chatId));
   }
 
   steerQueuedMessage(chatId: string, queuedMessageId: string): Promise<{ chat: Chat; admission: HarnessInputAdmission }> {
@@ -895,7 +929,7 @@ export class ChatInteractionService implements ChatInteractionPort {
     return updated;
   }
 
-  private async drainQueuedMessages(chatId: string): Promise<void> {
+  private async drainQueuedMessagesUnlocked(chatId: string): Promise<void> {
     if (this.shuttingDown) return;
     if (this.conversation.hasActiveStream(chatId)) {
       return;

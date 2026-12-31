@@ -393,6 +393,7 @@ export interface ChatInteractionPort {
     decision: ChatPermissionDecision,
   ): Promise<Chat | null>;
   scheduleQueuedMessageDrain(chatId: string): void;
+  drainQueuedMessages(chatId: string): Promise<void>;
 }
 
 export interface ChatLifecyclePort {

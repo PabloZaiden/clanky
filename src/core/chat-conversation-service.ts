@@ -249,6 +249,8 @@ export interface ChatConversationServiceDependencies {
   historyExport: ChatHistoryExportService;
   emitter?: SimpleEventEmitter<ChatEvent>;
   scheduleQueuedMessageDrain?: (chatId: string) => void;
+  hasSideChatBootstrap?: (chatId: string) => boolean;
+  cancelSideChatBootstrap?: (chatId: string) => Promise<void>;
 }
 
 export class ChatConversationService implements ChatConversationPort {
@@ -263,6 +265,8 @@ export class ChatConversationService implements ChatConversationPort {
   private readonly attachments: ChatAttachmentService;
   private readonly emitter: SimpleEventEmitter<ChatEvent>;
   private readonly scheduleQueuedMessageDrain: (chatId: string) => void;
+  private readonly hasSideChatBootstrap: (chatId: string) => boolean;
+  private readonly cancelSideChatBootstrap: (chatId: string) => Promise<void>;
   private permissionHandler: ChatPermissionHandler | undefined;
   private questionHandler?: (chat: Chat, event: AgentEvent, questionMessageId?: string) => Promise<void>;
 
@@ -274,6 +278,8 @@ export class ChatConversationService implements ChatConversationPort {
     this.attachments = dependencies.attachments;
     this.emitter = dependencies.emitter ?? chatEventEmitter;
     this.scheduleQueuedMessageDrain = dependencies.scheduleQueuedMessageDrain ?? (() => {});
+    this.hasSideChatBootstrap = dependencies.hasSideChatBootstrap ?? (() => false);
+    this.cancelSideChatBootstrap = dependencies.cancelSideChatBootstrap ?? (async () => {});
   }
 
   setPermissionHandler(handler: ChatPermissionHandler): void {
@@ -773,8 +779,9 @@ export class ChatConversationService implements ChatConversationPort {
     }
 
     const startupOperation = this.startupOperations.get(chatId);
+    const sideChatBootstrapActive = this.hasSideChatBootstrap(chatId);
     const activeStream = this.activeStreams.get(chatId);
-    if (!chat.state.session?.id && !startupOperation && !activeStream && !chat.state.harness?.providerLimit) {
+    if (!chat.state.session?.id && !startupOperation && !sideChatBootstrapActive && !activeStream && !chat.state.harness?.providerLimit) {
       await this.session.cancelPrewarm(chatId, { disconnectIfUnused: true });
       return chat;
     }
@@ -786,6 +793,9 @@ export class ChatConversationService implements ChatConversationPort {
       if (startupOperation) {
         startupOperation.interrupted = true;
       }
+      const cancelSideChatPromise = sideChatBootstrapActive
+        ? this.cancelSideChatBootstrap(chatId)
+        : undefined;
       const markInterrupting = async (candidate: Chat): Promise<void> => {
         await this.updateState(candidate, {
           ...candidate.state,
@@ -933,7 +943,7 @@ export class ChatConversationService implements ChatConversationPort {
           }
         }
 
-        if (startupOperation || activeStream || backend || hasRemoteChatContinuity(chat)) {
+        if (startupOperation || sideChatBootstrapActive || activeStream || backend || hasRemoteChatContinuity(chat)) {
           try {
             await this.session.disconnectChat(chatId, { signal });
           } catch (error) {
@@ -959,6 +969,9 @@ export class ChatConversationService implements ChatConversationPort {
             error: String(error),
           });
         });
+      }
+      if (cancelSideChatPromise) {
+        await cancelSideChatPromise;
       }
       const latestChat = await this.state.getChat(chatId);
       if (!latestChat) {

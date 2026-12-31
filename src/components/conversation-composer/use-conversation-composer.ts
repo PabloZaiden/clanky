@@ -39,12 +39,113 @@ import {
 import {
   createConversationComposerDraftPersistence,
   getStoredConversationComposerDraft,
+  getStoredSideChatSubmissions,
+  saveStoredSideChatSubmissions,
+  type StoredSideChatSubmissionData,
 } from "../../lib/conversation-composer-drafts";
 import { isAbortError } from "../../lib/request-lifecycle";
 import type {
   ConversationComposerDraft,
   ConversationComposerProps,
 } from "./types";
+import type { ModelConfig } from "@/shared";
+
+export interface SideChatSubmissionRecord {
+  id: string;
+  message: string;
+  model: ModelConfig | null;
+  attachments: ComposerAttachment[];
+  status: "pending" | "failed";
+  error: string | null;
+}
+
+const sideChatSubmissionStore = new Map<string, SideChatSubmissionRecord[]>();
+const sideChatSubmissionListeners = new Map<string, Set<() => void>>();
+
+function notifySideChatSubmissionListeners(draftId: string): void {
+  const listeners = sideChatSubmissionListeners.get(draftId);
+  if (!listeners) {
+    return;
+  }
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function toStoredSideChatSubmission(record: SideChatSubmissionRecord): StoredSideChatSubmissionData | null {
+  const persistedAttachments = extractPersistableAttachments(record.attachments);
+  if (record.message.trim().length === 0 && persistedAttachments.length === 0) {
+    return null;
+  }
+  return {
+    id: record.id,
+    message: record.message,
+    ...(record.model ? { model: record.model } : {}),
+    attachments: persistedAttachments,
+    ...(record.error ? { error: record.error } : {}),
+  };
+}
+
+function syncSideChatSubmissionsToStorage(draftId: string, records: readonly SideChatSubmissionRecord[]): void {
+  const stored = records
+    .map(toStoredSideChatSubmission)
+    .filter((entry): entry is StoredSideChatSubmissionData => entry !== null);
+  saveStoredSideChatSubmissions(draftId, stored);
+}
+
+function loadSideChatSubmissions(draftId: string): SideChatSubmissionRecord[] {
+  const inMemory = sideChatSubmissionStore.get(draftId);
+  if (inMemory) {
+    return inMemory;
+  }
+  const stored = getStoredSideChatSubmissions(draftId);
+  if (stored.length === 0) {
+    return [];
+  }
+  const hydrated: SideChatSubmissionRecord[] = stored.map((entry) => ({
+    id: entry.id,
+    message: entry.message,
+    model: entry.model ?? null,
+    attachments: createRestoredComposerAttachments(entry.attachments, { createPreviews: false }),
+    status: "failed",
+    error: entry.error ?? "Failed to send to side chat",
+  }));
+  sideChatSubmissionStore.set(draftId, hydrated);
+  return hydrated;
+}
+
+function updateSideChatSubmissions(
+  draftId: string,
+  updater: (current: SideChatSubmissionRecord[]) => SideChatSubmissionRecord[],
+): void {
+  const next = updater(loadSideChatSubmissions(draftId));
+  if (next.length === 0) {
+    sideChatSubmissionStore.delete(draftId);
+  } else {
+    sideChatSubmissionStore.set(draftId, next);
+  }
+  syncSideChatSubmissionsToStorage(draftId, next);
+  notifySideChatSubmissionListeners(draftId);
+}
+
+function subscribeSideChatSubmissions(draftId: string, listener: () => void): () => void {
+  let listeners = sideChatSubmissionListeners.get(draftId);
+  if (!listeners) {
+    listeners = new Set();
+    sideChatSubmissionListeners.set(draftId, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    const active = sideChatSubmissionListeners.get(draftId);
+    if (!active) {
+      return;
+    }
+    active.delete(listener);
+    if (active.size === 0) {
+      sideChatSubmissionListeners.delete(draftId);
+    }
+  };
+}
 
 function extractPersistableAttachments(
   items: readonly ComposerAttachment[],
@@ -81,6 +182,18 @@ export function useConversationComposer({
   onSubmitAsSideChat,
   onInterrupt,
 }: ConversationComposerProps) {
+  const draftIdRef = useRef(draftId);
+  draftIdRef.current = draftId;
+  const [sideChatSubmissions, setSideChatSubmissions] = useState<SideChatSubmissionRecord[]>(
+    () => loadSideChatSubmissions(draftId),
+  );
+  useEffect(() => {
+    setSideChatSubmissions(loadSideChatSubmissions(draftId));
+    return subscribeSideChatSubmissions(draftId, () => {
+      setSideChatSubmissions(loadSideChatSubmissions(draftId));
+    });
+  }, [draftId]);
+
   const draftPersistence = useMemo(
     () => createConversationComposerDraftPersistence(draftId),
     [draftId],
@@ -543,6 +656,8 @@ export function useConversationComposer({
 
   const submitMessageRef = useRef(submitMessage);
   submitMessageRef.current = submitMessage;
+  const submitAsSideChatRef = useRef(submitAsSideChat);
+  submitAsSideChatRef.current = submitAsSideChat;
 
   const { registerDraft, cancel: cancelVoice } = voice;
   useEffect(() => registerDraft((text, action) => {
@@ -551,6 +666,8 @@ export function useConversationComposer({
     setMessage(current.trim() ? `${current}${separator}${text}` : text);
     if (action === "send") {
       void submitMessageRef.current();
+    } else if (action === "send_as_side_chat") {
+      submitAsSideChatRef.current({ fromVoice: true });
     }
   }), [setMessage, registerDraft]);
 
@@ -561,49 +678,164 @@ export function useConversationComposer({
     await submitMessage();
   }
 
-  async function handleSubmitAsSideChat(): Promise<void> {
-    if (!onSubmitAsSideChat || isSubmitting || externallyBusy || disabled || isVoiceActive) {
+  function dispatchRetainedSideChatSubmission(
+    record: SideChatSubmissionRecord,
+    options?: { allowAutoRestore?: boolean },
+  ): void {
+    if (!onSubmitAsSideChat) {
+      return;
+    }
+    const targetDraftId = draftId;
+    const trimmedMessage = record.message.trim();
+
+    void Promise.resolve(onSubmitAsSideChat({
+      message: trimmedMessage.length > 0 ? trimmedMessage : null,
+      model: record.model,
+      attachments: record.attachments,
+      submissionId: record.id,
+    })).then((succeeded) => {
+      if (succeeded !== false) {
+        updateSideChatSubmissions(targetDraftId, (current) => (
+          current.filter((entry) => entry.id !== record.id)
+        ));
+        return;
+      }
+      if (options?.allowAutoRestore && mountedRef.current && draftIdRef.current === targetDraftId && !hasDraft()) {
+        updateSideChatSubmissions(targetDraftId, (current) => (
+          current.filter((entry) => entry.id !== record.id)
+        ));
+        restoreDraft({
+          message: record.message,
+          attachments: record.attachments,
+        });
+        return;
+      }
+      updateSideChatSubmissions(targetDraftId, (current) => (
+        current.map((entry) => (
+          entry.id === record.id
+            ? { ...entry, status: "failed", error: "Failed to send to side chat" }
+            : entry
+        ))
+      ));
+    }).catch((error) => {
+      if (isAbortError(error)) {
+        updateSideChatSubmissions(targetDraftId, (current) => (
+          current.map((entry) => (
+            entry.id === record.id
+              ? { ...entry, status: "failed", error: "Request was canceled" }
+              : entry
+          ))
+        ));
+        return;
+      }
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      if (options?.allowAutoRestore && mountedRef.current && draftIdRef.current === targetDraftId && !hasDraft()) {
+        updateSideChatSubmissions(targetDraftId, (current) => (
+          current.filter((entry) => entry.id !== record.id)
+        ));
+        restoreDraft({
+          message: record.message,
+          attachments: record.attachments,
+        });
+        setSubmissionError(errorMessage);
+        return;
+      }
+      updateSideChatSubmissions(targetDraftId, (current) => (
+        current.map((entry) => (
+          entry.id === record.id
+            ? { ...entry, status: "failed", error: errorMessage }
+            : entry
+        ))
+      ));
+    });
+  }
+
+  function submitAsSideChat(options?: { fromVoice?: boolean }): void {
+    if (!onSubmitAsSideChat || isSubmitting || externallyBusy || disabled || (!options?.fromVoice && isVoiceActive)) {
       return;
     }
 
-    const trimmedMessage = messageRef.current.trim();
+    const rawMessage = messageRef.current;
+    const trimmedMessage = rawMessage.trim();
     const currentAttachments = attachmentsRef.current;
     if (trimmedMessage.length === 0 && currentAttachments.length === 0) {
       return;
     }
+    const nextModel = hasModelChange && selectedModelEnabled ? parsedModel : null;
 
-    setIsSubmitting(true);
+    // Retain the Side chat payload independently before clearing the main draft so
+    // a newer draft is never overwritten if upload or creation fails.
+    const record: SideChatSubmissionRecord = {
+      id: crypto.randomUUID(),
+      message: rawMessage,
+      model: nextModel,
+      attachments: stripComposerAttachmentPreviewUrls(currentAttachments),
+      status: "pending",
+      error: null,
+    };
+    updateSideChatSubmissions(draftId, (current) => [...current, record]);
+
+    pendingSubmissionIdRef.current = null;
+    draftPersistence.clear();
+    messageRef.current = "";
+    attachmentsRef.current = [];
+    setMessageState("");
+    setSelectedTemplate("");
+    if (!active) {
+      setSelectedModel("");
+    }
+    setAttachmentsState([]);
+    setAttachmentError(null);
     setSubmissionError(null);
     onDraftChange?.();
-    try {
-      const succeeded = await onSubmitAsSideChat({
-        message: trimmedMessage.length > 0 ? trimmedMessage : null,
-        model: hasModelChange && selectedModelEnabled ? parsedModel : null,
-        attachments: currentAttachments,
-      });
-      if (!mountedRef.current || succeeded === false) {
-        return;
-      }
-      pendingSubmissionIdRef.current = null;
-      draftPersistence.clear();
-      messageRef.current = "";
-      attachmentsRef.current = [];
-      setMessageState("");
-      setSelectedTemplate("");
-      if (!active) {
-        setSelectedModel("");
-      }
-      setAttachmentsState([]);
-      setAttachmentError(null);
-    } catch (error) {
-      if (mountedRef.current && !isAbortError(error)) {
-        setSubmissionError(error instanceof Error ? error.message : String(error));
-      }
-    } finally {
-      if (mountedRef.current) {
-        setIsSubmitting(false);
-      }
+
+    dispatchRetainedSideChatSubmission(record, { allowAutoRestore: true });
+  }
+
+  function handleRetryFailedSideChatSubmission(id: string): void {
+    if (!onSubmitAsSideChat || disabled) {
+      return;
     }
+    const target = loadSideChatSubmissions(draftId).find((entry) => entry.id === id);
+    if (!target || target.status === "pending") {
+      return;
+    }
+    const retrying: SideChatSubmissionRecord = {
+      ...target,
+      status: "pending",
+      error: null,
+    };
+    updateSideChatSubmissions(draftId, (current) => (
+      current.map((entry) => (entry.id === id ? retrying : entry))
+    ));
+    dispatchRetainedSideChatSubmission(retrying, { allowAutoRestore: false });
+  }
+
+  function handleRestoreFailedSideChatSubmission(id: string): void {
+    if (hasDraft()) {
+      return;
+    }
+    const target = loadSideChatSubmissions(draftId).find((entry) => entry.id === id);
+    if (!target || target.status === "pending") {
+      return;
+    }
+    updateSideChatSubmissions(draftId, (current) => (
+      current.filter((entry) => entry.id !== id)
+    ));
+    restoreDraft({
+      message: target.message,
+      attachments: target.attachments,
+    });
+  }
+
+  function handleDismissFailedSideChatSubmission(id: string): void {
+    updateSideChatSubmissions(draftId, (current) => (
+      current.filter((entry) => entry.id !== id)
+    ));
+  }
+
+  function handleSubmitAsSideChat(): void {
+    submitAsSideChat();
   }
 
   async function handleInterrupt(): Promise<void> {
@@ -631,7 +863,7 @@ export function useConversationComposer({
   function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
     if (event.altKey && !event.ctrlKey && !event.metaKey && event.key === "Enter" && onSubmitAsSideChat && hasContent && !controlsDisabled) {
       event.preventDefault();
-      void handleSubmitAsSideChat();
+      handleSubmitAsSideChat();
       return;
     }
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
@@ -679,6 +911,10 @@ export function useConversationComposer({
     hasContent,
     controlsDisabled,
     attachmentLimitReached: attachments.length >= MESSAGE_ATTACHMENT_LIMIT,
+    failedSideChatSubmissions: sideChatSubmissions.filter((entry) => entry.status === "failed"),
+    handleRetryFailedSideChatSubmission,
+    handleRestoreFailedSideChatSubmission,
+    handleDismissFailedSideChatSubmission,
     handleSubmit,
     handleSubmitAsSideChat,
     handleInterrupt,

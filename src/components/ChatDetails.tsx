@@ -129,7 +129,7 @@ export function ChatDetails({
   workspaces?: readonly Workspace[];
   executionHosts?: readonly ExecutionHostDescriptor[];
 }) {
-  const { error: notifyError } = useToast();
+  const { error: notifyError, info: notifyInfo } = useToast();
   const readOnly = useWorkspaceReadOnly();
   const sheetPanelIdPrefix = useId();
   const [embeddedInspectionView, setEmbeddedInspectionView] = useState<ChatInspectionView>();
@@ -144,6 +144,7 @@ export function ChatDetails({
   const handledInitialSideChatIdRef = useRef<string | undefined>(undefined);
   const [creatingSideChat, setCreatingSideChat] = useState(false);
   const [movingToSideChatId, setMovingToSideChatId] = useState<string | null>(null);
+  const [retryingSideChatBootstrap, setRetryingSideChatBootstrap] = useState(false);
   const [deletingSideChatId, setDeletingSideChatId] = useState<string | null>(null);
   const [pendingDeleteSideChat, setPendingDeleteSideChat] = useState<Chat | null>(null);
   const [visitedViews, setVisitedViews] = useState({ plan: false, diff: false });
@@ -575,7 +576,49 @@ export function ChatDetails({
     void performEditQueuedMessage(queuedMessageId);
   }, [performEditQueuedMessage, readOnly]);
 
-  const handleCreateSideChat = useCallback(async (
+  const createSideChatRequest = useCallback(async (
+    submission: ConversationComposerSubmission,
+  ): Promise<Chat> => {
+    const uploadedAttachments = submission.attachments.length > 0
+      ? await uploadComposerAttachments(
+          `/api/chats/${encodeURIComponent(chatId)}`,
+          submission.attachments,
+        )
+      : [];
+    const { sideChat: created } = await apiRequest<{ sideChat: Chat }>(`/api/chats/${encodeURIComponent(chatId)}/side-chats`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...(submission.message ? { message: submission.message } : {}),
+        ...(submission.model ? { model: submission.model } : {}),
+        ...(uploadedAttachments.length > 0 ? { attachments: uploadedAttachments } : {}),
+        ...(submission.submissionId ? { submissionId: submission.submissionId } : {}),
+      }),
+      action: "Create side chat",
+      fallbackMessage: "Failed to create side chat",
+    });
+    return created;
+  }, [chatId]);
+
+  const handleSendAsSideChatFromComposer = useCallback(async (
+    submission: ConversationComposerSubmission,
+  ): Promise<boolean> => {
+    if (!canCreateSideChat) {
+      return false;
+    }
+    try {
+      await createSideChatRequest(submission);
+      void sideChatsQuery.refresh();
+      notifyInfo("Sent to side chat");
+      return true;
+    } catch (createError) {
+      const errorMessage = getChatErrorMessage(createError);
+      notifyError(errorMessage);
+      throw new Error(errorMessage);
+    }
+  }, [canCreateSideChat, createSideChatRequest, notifyError, notifyInfo, sideChatsQuery]);
+
+  const handleSubmitSideChatDraft = useCallback(async (
     submission: ConversationComposerSubmission,
   ): Promise<boolean> => {
     if (!canCreateSideChat || creatingSideChat) {
@@ -583,24 +626,8 @@ export function ChatDetails({
     }
     setCreatingSideChat(true);
     try {
-      const uploadedAttachments = submission.attachments.length > 0
-        ? await uploadComposerAttachments(
-            `/api/chats/${encodeURIComponent(chatId)}`,
-            submission.attachments,
-          )
-        : [];
-      const { sideChat: created } = await apiRequest<{ sideChat: Chat }>(`/api/chats/${encodeURIComponent(chatId)}/side-chats`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...(submission.message ? { message: submission.message } : {}),
-          ...(submission.model ? { model: submission.model } : {}),
-          ...(uploadedAttachments.length > 0 ? { attachments: uploadedAttachments } : {}),
-        }),
-        action: "Create side chat",
-        fallbackMessage: "Failed to create side chat",
-      });
-      await sideChatsQuery.refresh();
+      const created = await createSideChatRequest(submission);
+      void sideChatsQuery.refresh();
       setSideChatView({ mode: "chat", sideChatId: created.config.id });
       openInspection("side_chat");
       return true;
@@ -610,7 +637,7 @@ export function ChatDetails({
     } finally {
       setCreatingSideChat(false);
     }
-  }, [canCreateSideChat, chatId, creatingSideChat, notifyError, openInspection, sideChatsQuery]);
+  }, [canCreateSideChat, createSideChatRequest, creatingSideChat, notifyError, openInspection, sideChatsQuery]);
 
   const handleMoveQueuedToSideChat = useCallback(async (queuedMessageId: string): Promise<void> => {
     if (!canCreateSideChat || movingToSideChatId !== null || editingQueuedMessageRef.current) {
@@ -627,9 +654,8 @@ export function ChatDetails({
         },
       );
       applyChatSnapshot(response.parentChat);
-      await sideChatsQuery.refresh();
-      setSideChatView({ mode: "chat", sideChatId: response.sideChat.config.id });
-      openInspection("side_chat");
+      void sideChatsQuery.refresh();
+      notifyInfo("Moved to side chat");
     } catch (moveError) {
       notifyError(getChatErrorMessage(moveError));
       void refreshChat();
@@ -642,10 +668,42 @@ export function ChatDetails({
     chatId,
     movingToSideChatId,
     notifyError,
-    openInspection,
+    notifyInfo,
     refreshChat,
     sideChatsQuery,
   ]);
+
+  const canRetrySideChatQueued = Boolean(
+    !readOnly
+    && chat?.config.scope === "side_chat"
+    && chat.config.parentChatId
+    && (chat.state.status === "failed" || chat.state.status === "stopped")
+    && (chat.state.queuedMessages?.length ?? 0) > 0,
+  );
+
+  const handleRetrySideChatBootstrap = useCallback(async (): Promise<void> => {
+    const parentId = chat?.config.parentChatId;
+    if (!canRetrySideChatQueued || !parentId || retryingSideChatBootstrap) {
+      return;
+    }
+    setRetryingSideChatBootstrap(true);
+    try {
+      const response = await apiRequest<{ sideChat: Chat }>(
+        `/api/chats/${encodeURIComponent(parentId)}/side-chats/${encodeURIComponent(chatId)}/retry`,
+        {
+          method: "POST",
+          action: "Retry side chat",
+          fallbackMessage: "Failed to retry side chat",
+        },
+      );
+      applyChatSnapshot(response.sideChat);
+    } catch (retryError) {
+      notifyError(getChatErrorMessage(retryError));
+      void refreshChat();
+    } finally {
+      setRetryingSideChatBootstrap(false);
+    }
+  }, [applyChatSnapshot, canRetrySideChatQueued, chat?.config.parentChatId, chatId, notifyError, refreshChat, retryingSideChatBootstrap]);
 
   const handleConfirmDeleteSideChat = useCallback(async (): Promise<void> => {
     const target = pendingDeleteSideChat;
@@ -833,6 +891,8 @@ export function ChatDetails({
                 editDisabled={voice.composer.status !== "idle"}
                 onMoveToSideChat={canCreateSideChat ? (id) => void handleMoveQueuedToSideChat(id) : undefined}
                 movingToSideChatId={movingToSideChatId}
+                onRetryQueued={canRetrySideChatQueued ? () => void handleRetrySideChatBootstrap() : undefined}
+                retryingQueued={retryingSideChatBootstrap}
                 planningKickoffMessageId={chat.config.planningKickoffMessageId}
                 transcriptMessageIds={transcriptMessageIds}
                 questionTargets={questionTargets}
@@ -847,8 +907,8 @@ export function ChatDetails({
                 <ConversationComposer
                   ref={composerRef}
                   {...composerProps}
-                  onSubmitAsSideChat={canCreateSideChat ? handleCreateSideChat : undefined}
-                  disabled={Boolean(composerProps.disabled) || editingQueuedMessageId !== null || creatingSideChat}
+                  onSubmitAsSideChat={canCreateSideChat ? handleSendAsSideChatFromComposer : undefined}
+                  disabled={Boolean(composerProps.disabled) || editingQueuedMessageId !== null}
                   questionAnswerInputFocused={conversationVisible && questionAnswerInputFocused}
                 />
               )}
@@ -964,7 +1024,7 @@ export function ChatDetails({
                         openInspection("side_chat");
                       }}
                       onStartNewDraft={() => setSideChatView({ mode: "draft" })}
-                      onSubmitDraft={handleCreateSideChat}
+                      onSubmitDraft={handleSubmitSideChatDraft}
                       onRequestDeleteSideChat={(target) => setPendingDeleteSideChat(target)}
                       renderSideChat={(sideChatId) => (
                         <ChatDetails

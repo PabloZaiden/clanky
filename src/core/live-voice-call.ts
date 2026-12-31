@@ -17,7 +17,7 @@ import { DomainError } from "../domain/domain-error";
 import { runWithCurrentUser } from "../context/user-context";
 import {
   executeLiveVoiceChatRedactorTool,
-  liveVoiceChatRedactorToolDefinitions,
+  getLiveVoiceChatRedactorToolDefinitions,
 } from "./live-voice-tools";
 import {
   LIVE_VOICE_STANDBY_ENABLED,
@@ -330,7 +330,11 @@ export class LiveVoiceCall {
   private startTool(group: Delegation, request: Delegation["requests"][number]): void {
     const { callId, name, args } = request;
     const itemBytes = group.itemBytes;
-    const tool = liveVoiceChatRedactorToolDefinitions.some((definition) => definition.name === name) ? name : "unsupported";
+    const allowSideChat = this.scope.mode === "chat";
+    const tool = getLiveVoiceChatRedactorToolDefinitions({ allowSideChat })
+      .some((definition) => definition.name === name)
+      ? name
+      : "unsupported";
     const completeTiming = group.timing.toolStarted({ requestId: callId, tool, queuedAt: request.queuedAt });
     const operation = (async () => {
       let outcome: Parameters<typeof completeTiming>[0] = { ok: false };
@@ -345,6 +349,10 @@ export class LiveVoiceCall {
               },
               sendToChat: (message, intention, includeVisualSnapshot) =>
                 this.chatBridge!.dispatchRedactedMessage(message, intention, { includeVisualSnapshot }),
+              sendAsSideChat: allowSideChat
+                ? (message, intention, includeVisualSnapshot) =>
+                    this.chatBridge!.dispatchRedactedSideChat(message, intention, { includeVisualSnapshot })
+                : undefined,
             })
           : { ok: false, code: "voice_live_not_found", completion: "not_executed" };
         if (this.state.status === "active") {

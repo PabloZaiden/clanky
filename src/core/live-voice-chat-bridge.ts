@@ -433,6 +433,7 @@ export type LiveVoiceChatBridgeDelegationMode = "client" | "redactor";
 
 export type ChatRedactorDispatchResult =
   | { ok: true; status: "sent_to_chat" | "steered" | "queued" }
+  | { ok: true; status: "sent_as_side_chat"; sideChatId: string; sideChatName: string }
   | { ok: false; status: "unknown" | "failed"; message: string };
 
 export interface LiveVoiceChatBridgeOptions {
@@ -595,6 +596,32 @@ export class LiveVoiceChatBridge {
     return operation;
   }
 
+  dispatchRedactedSideChat(
+    message: string,
+    _intention?: string,
+    options?: { includeVisualSnapshot?: boolean },
+  ): Promise<ChatRedactorDispatchResult> {
+    const trimmed = message.trim();
+    if (!trimmed || this.disposed) {
+      return Promise.resolve({
+        ok: false,
+        status: "failed",
+        message: "The chat voice bridge is no longer active.",
+      });
+    }
+    const snapshotPromise = options?.includeVisualSnapshot === false
+      ? undefined
+      : this.options.requestSnapshot?.();
+    const operation = this.dispatchQueue.then(() =>
+      runWithCurrentUser(this.options.user, () =>
+        this.dispatchSideChatMessage(trimmed, snapshotPromise),
+      ),
+    );
+    this.dispatchQueue = operation.then(() => undefined, () => undefined);
+    this.trackOperation(operation);
+    return operation;
+  }
+
   handleLiveEvent(event: LiveVoiceEvent): void {
     if (this.disposed) return;
     if (event.type === "session.thinking.appended" || event.type === "session.commentary.appended") {
@@ -746,6 +773,38 @@ export class LiveVoiceChatBridge {
   appendMediaContext(content: string): void {
     if (this.disposed) return;
     this.enqueueThinking(null, content, { kind: "context" });
+  }
+
+  private async dispatchSideChatMessage(
+    messageText: string,
+    snapshotPromise: Promise<LiveVoiceCapturedSnapshot | null> | undefined,
+  ): Promise<ChatRedactorDispatchResult> {
+    const captured = snapshotPromise ? await snapshotPromise.catch(() => null) : null;
+    const attachments = captured ? [captured.attachment] : undefined;
+    try {
+      this.options.onTurnActivity?.();
+      const sideChat = await chatManager.createSideChat(this.options.chatId, {
+        message: messageText,
+        ...(attachments ? { attachments } : {}),
+        clientId: this.options.clientId,
+      });
+      if (this.disposed) {
+        return { ok: false, status: "failed", message: "The chat voice bridge is no longer active." };
+      }
+      return {
+        ok: true,
+        status: "sent_as_side_chat",
+        sideChatId: sideChat.config.id,
+        sideChatName: sideChat.config.name,
+      };
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        status: "failed",
+        message: errorMessage,
+      };
+    }
   }
 
   private async dispatchMessage(

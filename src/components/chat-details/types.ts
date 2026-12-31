@@ -100,6 +100,8 @@ export interface ChatQueuedMessagesPanelProps {
   editDisabled?: boolean;
   onMoveToSideChat?: (queuedMessageId: string) => void;
   movingToSideChatId?: string | null;
+  onRetryQueued?: () => void;
+  retryingQueued?: boolean;
   planningKickoffMessageId?: string;
   transcriptMessageIds?: ReadonlySet<string>;
   harness?: Chat["state"]["harness"];
