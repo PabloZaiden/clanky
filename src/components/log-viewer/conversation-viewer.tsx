@@ -8,6 +8,7 @@ import { useForegroundPresentation } from "../../hooks/useForegroundPresentation
 import { apiRequest } from "../../lib/api-client";
 import { isAbortError } from "../../lib/request-lifecycle";
 import { getStreamingTextStart, markStreamingText } from "../../lib/streaming-text";
+import { registerNativeScrollToTopTarget } from "../../platform/web/native-scroll-to-top";
 import { ArrowDownIcon } from "../common/Icons";
 import { ResyncHairline } from "../common/ResyncHairline";
 import { ImageViewerModal } from "../ImageViewerModal";
@@ -185,10 +186,12 @@ const ConversationPresentation = memo(function ConversationPresentation({
     deferredPrefixCount: maxInitialDeferred,
   }));
   const hasHydratedBatchForChatRef = useRef(false);
+  const pendingScrollToTopRef = useRef(false);
   const hydrationChatIdRef = useRef(chatId);
   if (hydrationChatIdRef.current !== chatId) {
     hydrationChatIdRef.current = chatId;
     hasHydratedBatchForChatRef.current = false;
+    pendingScrollToTopRef.current = false;
   }
 
   const needsHydrationReset = hydrationState.chatId !== chatId
@@ -304,6 +307,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
     releaseBottomPin,
     showJumpToLatest,
     jumpToLatest,
+    jumpToTop,
   } = useStickyBottomScroll([
     renderedEntries,
     isActive,
@@ -356,11 +360,44 @@ const ConversationPresentation = memo(function ConversationPresentation({
     return true;
   }, [cancelAnchorPrepend, chatId, deferredPrefixCount, visibleEntries]);
 
+  const handleScrollToTop = useCallback(() => {
+    const container = containerRef.current;
+    if (!container) {
+      return;
+    }
+    if (deferredPrefixCount > 0) {
+      releaseBottomPin();
+      hasHydratedBatchForChatRef.current = true;
+      anchorPrependBeforeUpdate();
+      pendingScrollToTopRef.current = true;
+      setHydrationState({
+        chatId,
+        initialized: true,
+        deferredPrefixCount: 0,
+      });
+      return;
+    }
+    pendingScrollToTopRef.current = false;
+    jumpToTop();
+  }, [anchorPrependBeforeUpdate, chatId, containerRef, deferredPrefixCount, jumpToTop, releaseBottomPin]);
+
+  const handleScrollToTopRef = useRef(handleScrollToTop);
+  handleScrollToTopRef.current = handleScrollToTop;
+
+  useEffect(() => registerNativeScrollToTopTarget(
+    () => containerRef.current,
+    () => handleScrollToTopRef.current(),
+  ), [containerRef]);
+
   useLayoutEffect(() => {
     if (deferredPrefixCount <= 0) {
       cancelAnchorPrepend();
+      if (pendingScrollToTopRef.current) {
+        pendingScrollToTopRef.current = false;
+        jumpToTop();
+      }
     }
-  }, [cancelAnchorPrepend, deferredPrefixCount]);
+  }, [cancelAnchorPrepend, deferredPrefixCount, jumpToTop]);
 
   // Track active touch drags, momentum deceleration, and rubber-band overscroll
   // independently of deferredPrefixCount so hydration batches never reset interaction state.
