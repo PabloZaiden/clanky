@@ -1570,12 +1570,13 @@ export class MeshRelayBroker {
   }
 
   private cancelStreamRequest(
-    initiator: RelayControlConnection,
+    connection: RelayControlConnection,
     requestId: string,
   ): void {
     for (const ticket of this.tickets.values()) {
       if (
-        ticket.initiatorConnectionId === initiator.id
+        (ticket.initiatorConnectionId === connection.id
+          || ticket.receiverConnectionId === connection.id)
         && ticket.request.requestId === requestId
       ) {
         this.cancelTicket(
@@ -1588,7 +1589,7 @@ export class MeshRelayBroker {
     }
     for (const stream of this.streams.values()) {
       if (
-        stream.initiatorConnectionId === initiator.id
+        stream.initiatorConnectionId === connection.id
         && stream.request.requestId === requestId
       ) {
         this.closeStream(
