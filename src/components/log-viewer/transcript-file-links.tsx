@@ -4,7 +4,12 @@ import type { WorkspaceFileEntry } from "@/shared";
 import { getFileExplorerFileMetadataApi } from "../../hooks/workspaceFileActions";
 import type { TranscriptFileLinkContext, TranscriptFileLinkTarget } from "./types";
 import { renderRevealedText } from "./streaming-text";
-import { splitPlainTextGitHubReferenceParts, useGitHubReferenceContext } from "./github-reference-links";
+import { findExactGitHubReference } from "./github-reference-parser";
+import {
+  GitHubReferenceChip,
+  splitPlainTextGitHubReferenceParts,
+  useGitHubReferenceContext,
+} from "./github-reference-links";
 
 const log = createLogger("transcript-file-links");
 
@@ -490,11 +495,14 @@ export function TranscriptInlineCode({
   children,
   className,
   fileLinkContext,
+  enableGitHubReferences = true,
 }: {
   children: ReactNode;
   className?: string;
   fileLinkContext?: TranscriptFileLinkContext;
+  enableGitHubReferences?: boolean;
 }) {
+  const hasGitHubContext = useGitHubReferenceContext() !== null;
   const textContent = useMemo(() => getTextContent(children), [children]);
   const target = useMemo(() => {
     if (!fileLinkContext) {
@@ -502,16 +510,37 @@ export function TranscriptInlineCode({
     }
     return resolveCandidateTarget(textContent, fileLinkContext);
   }, [fileLinkContext, textContent]);
+  const githubReference = useMemo(() => {
+    if (target || !enableGitHubReferences || !hasGitHubContext) {
+      return null;
+    }
+    return findExactGitHubReference(textContent);
+  }, [target, enableGitHubReferences, hasGitHubContext, textContent]);
+
+  const codeElement = <code className={getInlineCodeClassName(className)}>{children}</code>;
+
+  if (githubReference) {
+    return (
+      <GitHubReferenceChip
+        kind={githubReference.kind}
+        repository={githubReference.repository}
+        number={githubReference.number}
+        rawText={githubReference.rawText}
+        overrideUrl={githubReference.overrideUrl}
+        fallback={codeElement}
+      />
+    );
+  }
 
   if (!target || !fileLinkContext) {
-    return <code className={getInlineCodeClassName(className)}>{children}</code>;
+    return codeElement;
   }
 
   const href = fileLinkContext.getFileHref(target);
 
   return (
     <TranscriptPathLink target={target} fileLinkContext={fileLinkContext} href={href}>
-      <code className={getInlineCodeClassName(className)}>{children}</code>
+      {codeElement}
     </TranscriptPathLink>
   );
 }

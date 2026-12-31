@@ -20,6 +20,7 @@ import { rehypeStreamingText } from "./log-viewer/streaming-text";
 // react-markdown 10 no longer passes the legacy `inline` renderer prop, so
 // block code is marked at its <pre> boundary instead.
 const MarkdownCodeBlockContext = createContext(false);
+const MarkdownLinkContext = createContext(false);
 const TruncatedMarkdownContext = createContext<string | null>(null);
 
 function isTruncatedCodeBlock(node: ExtraProps["node"], content: string | null): boolean {
@@ -74,10 +75,15 @@ function MarkdownCode({
   fileLinkContext?: TranscriptFileLinkContext;
 }) {
   const isCodeBlock = useContext(MarkdownCodeBlockContext);
+  const isInsideLink = useContext(MarkdownLinkContext);
 
   if (!isCodeBlock) {
     return (
-      <TranscriptInlineCode className={className} fileLinkContext={fileLinkContext}>
+      <TranscriptInlineCode
+        className={className}
+        fileLinkContext={isInsideLink ? undefined : fileLinkContext}
+        enableGitHubReferences={!isInsideLink}
+      >
         {children}
       </TranscriptInlineCode>
     );
@@ -136,19 +142,23 @@ function createMarkdownComponents(
         : null;
       if (target && fileLinkContext) {
         return (
-          <TranscriptPathLink
-            target={target}
-            fileLinkContext={fileLinkContext}
-            href={fileLinkContext.getFileHref(target)}
-          >
-            {children}
-          </TranscriptPathLink>
+          <MarkdownLinkContext.Provider value={true}>
+            <TranscriptPathLink
+              target={target}
+              fileLinkContext={fileLinkContext}
+              href={fileLinkContext.getFileHref(target)}
+            >
+              {children}
+            </TranscriptPathLink>
+          </MarkdownLinkContext.Provider>
         );
       }
       return (
-        <MarkdownExternalLink href={href} deferGitHubReference={deferTrailingGitHubReference}>
-          {children}
-        </MarkdownExternalLink>
+        <MarkdownLinkContext.Provider value={true}>
+          <MarkdownExternalLink href={href} deferGitHubReference={deferTrailingGitHubReference}>
+            {children}
+          </MarkdownExternalLink>
+        </MarkdownLinkContext.Provider>
       );
     },
     p: ({ children, className, ...props }) => (

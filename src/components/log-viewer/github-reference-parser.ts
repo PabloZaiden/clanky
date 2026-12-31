@@ -139,6 +139,25 @@ export function findGitHubReferences(text: string): ParsedGitHubReferenceMatch[]
   return matches;
 }
 
+/**
+ * Match inline-code text whose entire trimmed content is a single GitHub reference.
+ */
+export function findExactGitHubReference(text: string): ParsedGitHubReferenceMatch | null {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const matches = findGitHubReferences(trimmed);
+  if (matches.length !== 1) {
+    return null;
+  }
+  const match = matches[0]!;
+  if (match.start !== 0 || match.end !== trimmed.length) {
+    return null;
+  }
+  return match;
+}
+
 export function endsWithTrailingGitHubReferenceDigits(content: string): boolean {
   return /(?:#|\/(?:pull|issues)\/)[1-9]\d{0,6}$|\/actions\/runs\/[1-9]\d{0,15}$/.test(content);
 }
