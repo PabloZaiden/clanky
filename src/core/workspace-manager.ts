@@ -83,6 +83,7 @@ export interface CreateWorkspaceInput {
   archived?: boolean;
   isPrivate?: boolean;
   allowClankyContext?: boolean;
+  autoContinueOnProviderLimit?: boolean;
   allowWorktrees?: boolean;
   agentInstructions?: string;
   includeUserInstructions?: boolean;
@@ -93,7 +94,7 @@ export interface CreateWorkspaceInput {
 }
 
 export type UpdateWorkspaceInput = Partial<
-  Pick<Workspace, "name" | "directory" | "scratchpad" | "agentInstructions" | "includeUserInstructions" | "serverSettings" | "executionTargetRevision" | "executionHostBinding" | "isPrivate" | "archived" | "allowClankyContext" | "devcontainerSubpath" | "repositoryBases">
+  Pick<Workspace, "name" | "directory" | "scratchpad" | "agentInstructions" | "includeUserInstructions" | "serverSettings" | "executionTargetRevision" | "executionHostBinding" | "isPrivate" | "archived" | "allowClankyContext" | "autoContinueOnProviderLimit" | "devcontainerSubpath" | "repositoryBases">
 > & {
   description?: string | null;
   executionHost?: ExecutionHostRef;
@@ -119,6 +120,7 @@ interface NormalizedCreateWorkspaceInput {
   archived?: boolean;
   isPrivate?: boolean;
   allowClankyContext: boolean;
+  autoContinueOnProviderLimit: boolean;
   allowWorktrees: boolean;
   agentInstructions: string;
   includeUserInstructions: boolean;
@@ -143,6 +145,7 @@ function normalizeCreateInput(input: CreateWorkspaceInput): NormalizedCreateWork
     archived: input.archived,
     isPrivate: input.isPrivate,
     allowClankyContext: input.allowClankyContext === true,
+    autoContinueOnProviderLimit: input.autoContinueOnProviderLimit === true,
     allowWorktrees: input.allowWorktrees !== false,
     agentInstructions: input.agentInstructions ?? "",
     includeUserInstructions: input.includeUserInstructions === true,
@@ -289,6 +292,7 @@ function createWorkspaceRecordFromInput(
     ...(input.archived !== undefined ? { archived: input.archived } : { archived: false }),
     ...(input.isPrivate !== undefined ? { isPrivate: input.isPrivate } : {}),
     allowClankyContext: input.allowClankyContext,
+    autoContinueOnProviderLimit: input.autoContinueOnProviderLimit,
     ...(input.sourceDirectory ? { sourceDirectory: input.sourceDirectory } : {}),
     ...(input.repoUrl ? { repoUrl: input.repoUrl } : {}),
     ...(input.basePath ? { basePath: input.basePath } : {}),
@@ -616,6 +620,8 @@ export class WorkspaceManager {
         && updates.archived !== (current.archived === true);
       const allowClankyContextChanged = updates.allowClankyContext !== undefined
         && updates.allowClankyContext !== (current.allowClankyContext === true);
+      const autoContinueOnProviderLimitChanged = updates.autoContinueOnProviderLimit !== undefined
+        && updates.autoContinueOnProviderLimit !== (current.autoContinueOnProviderLimit === true);
       const allowWorktreesChanged = updates.allowWorktrees !== undefined
         && updates.allowWorktrees !== (current.allowWorktrees !== false);
 
@@ -633,7 +639,7 @@ export class WorkspaceManager {
         throw new DomainError("repository_group_unavailable", "Per-repository bases require a multirepository workspace.");
       }
 
-      if (!nameChanged && !descriptionChanged && !directoryChanged && !scratchpadChanged && !agentInstructionsChanged && !includeUserInstructionsChanged && !serverSettingsChanged && !executionTargetChanged && !privateChanged && !archivedChanged && !allowClankyContextChanged && !allowWorktreesChanged && !devcontainerSubpathChanged && !repositoryBasesChanged) {
+      if (!nameChanged && !descriptionChanged && !directoryChanged && !scratchpadChanged && !agentInstructionsChanged && !includeUserInstructionsChanged && !serverSettingsChanged && !executionTargetChanged && !privateChanged && !archivedChanged && !allowClankyContextChanged && !autoContinueOnProviderLimitChanged && !allowWorktreesChanged && !devcontainerSubpathChanged && !repositoryBasesChanged) {
         return current;
       }
 
@@ -687,6 +693,9 @@ export class WorkspaceManager {
       }
       if (allowClankyContextChanged) {
         normalizedUpdates.allowClankyContext = updates.allowClankyContext;
+      }
+      if (autoContinueOnProviderLimitChanged) {
+        normalizedUpdates.autoContinueOnProviderLimit = updates.autoContinueOnProviderLimit;
       }
       if (allowWorktreesChanged) {
         normalizedUpdates.allowWorktrees = updates.allowWorktrees;

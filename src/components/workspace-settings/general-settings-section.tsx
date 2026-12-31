@@ -49,6 +49,9 @@ export function GeneralSettingsSection({ workspace, draft, onChange, icon, iconC
       <SettingsFieldRow settingId="ws-clanky-access" title="General Clanky access" labelFor={`${formId}-cli-access`}
         content={<CheckboxField id={`${formId}-cli-access`} label="" aria-label="Allow general Clanky access"
           checked={draft.allowClankyContext} onChange={(event) => onChange({ allowClankyContext: event.currentTarget.checked })} />} />
+      <SettingsFieldRow settingId="ws-auto-continue" title="Auto-continue on limit" labelFor={`${formId}-auto-continue`}
+        content={<CheckboxField id={`${formId}-auto-continue`} label="" aria-label="Auto-continue chats on provider limit"
+          checked={draft.autoContinueOnProviderLimit} onChange={(event) => onChange({ autoContinueOnProviderLimit: event.currentTarget.checked })} />} />
       {workspace.workspaceType === "git" ? (
         <SettingsFieldRow settingId="ws-worktrees" title="Worktrees" labelFor={`${formId}-worktrees`}
           content={<CheckboxField id={`${formId}-worktrees`} label="" aria-label="Allow worktrees"

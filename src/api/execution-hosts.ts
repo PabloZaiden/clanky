@@ -336,6 +336,7 @@ export const executionHostRoutes = defineRoutes({
           modelID: validation.data.model?.modelID,
           modelVariant: validation.data.model?.variant,
           startWithPlan: validation.data.startWithPlan,
+          autoContinueOnProviderLimit: validation.data.autoContinueOnProviderLimit,
           agentConfig: validation.data.agentConfig,
         });
         return Response.json(chat, { status: 201 });

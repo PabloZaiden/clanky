@@ -75,6 +75,8 @@ export interface Workspace {
   archived?: boolean;
   /** Whether new execution contexts may receive authenticated Clanky CLI access */
   allowClankyContext?: boolean;
+  /** Default for whether new chats in this workspace auto-continue on provider limits */
+  autoContinueOnProviderLimit?: boolean;
   /** Directory on the remote host where the repo was cloned (for auto-provisioned workspaces) */
   sourceDirectory?: string;
   /** Git repository URL used during provisioning */

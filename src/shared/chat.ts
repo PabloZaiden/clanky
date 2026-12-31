@@ -108,6 +108,7 @@ export interface ChatConfig {
   startWithPlan?: boolean;
   planningKickoffMessageId?: string;
   autoApprovePermissions?: boolean;
+  autoContinueOnProviderLimit?: boolean;
   skipBaseBranchSync?: boolean;
   baseBranch?: string;
   createdAt: string;

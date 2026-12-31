@@ -36,6 +36,7 @@ export const CreateChatRequestSchema = z.object({
   useSelectedBranchForWorktree: z.boolean().optional(),
   useChatNameAsBranch: z.boolean().optional(),
   startWithPlan: z.boolean().optional(),
+  autoContinueOnProviderLimit: z.boolean().optional(),
   baseBranch: z.string().min(1, "baseBranch must be non-empty when provided").optional(),
   repositoryBases: ChatRepositoryBasesSchema.optional(),
   quick: z.boolean().default(false),
@@ -91,6 +92,7 @@ export const CreateExecutionHostChatRequestSchema = z.object({
   adapter: z.enum(HARNESS_ADAPTER_IDS),
   model: ModelConfigSchema.optional(),
   startWithPlan: z.boolean().optional(),
+  autoContinueOnProviderLimit: z.boolean().optional(),
 }).strict().superRefine((value, ctx) => {
   if (!value.model && !value.agentConfig) {
     ctx.addIssue({
@@ -107,6 +109,7 @@ export const UpdateChatRequestSchema = z.object({
   baseBranch: z.string().optional(),
   useWorktree: z.boolean().optional(),
   isPrivate: z.boolean().optional(),
+  autoContinueOnProviderLimit: z.boolean().optional(),
 });
 
 export const SendChatMessageRequestSchema = z.object({

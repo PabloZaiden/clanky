@@ -1,18 +1,20 @@
 import { expect, test } from "bun:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { E2EApplication } from "./support/application";
 import { installExternalCodexProvider, installExternalNativeClaudeProvider } from "./support/provider";
 import { pollUntil } from "./support/polling";
-import { LIFECYCLE_TIMEOUT_MS } from "./support/timeouts";
+import { LIFECYCLE_TIMEOUT_MS, OPERATION_TIMEOUT_MS, operationSignal } from "./support/timeouts";
 
 interface Chat {
-  config: { id: string };
+  config: { id: string; autoContinueOnProviderLimit?: boolean };
   state: {
     status: string;
     error?: { code: string };
     queuedMessages?: Array<{ id: string; content: string }>;
     harness?: { providerLimit?: {
       kind: string; retryAt?: string;
-      continuation?: { status: string };
+      continuation?: { status: string; reason?: string };
     } };
   };
 }
@@ -321,6 +323,20 @@ test.concurrent("automatic continuation requires quota restoration info while ma
     }, 409);
     expect(scheduleAttempt.data.error).toBe("harness_unsupported_feature");
 
+    // Enabling auto-continue via PATCH persists a paused continuation with the reason, and cancelling clears both.
+    const enabledViaPatch = (await application.json<Chat>(url, {
+      method: "PATCH", body: JSON.stringify({ autoContinueOnProviderLimit: true }),
+    })).data;
+    expect(enabledViaPatch.config.autoContinueOnProviderLimit).toBe(true);
+    expect(enabledViaPatch.state.harness?.providerLimit?.continuation?.status).toBe("paused");
+    expect(enabledViaPatch.state.harness?.providerLimit?.continuation?.reason).toContain("quota reset or availability info");
+
+    const cancelled = (await application.json<Chat>(`${url}/provider-recovery`, {
+      method: "POST", body: JSON.stringify({ action: "cancel" }),
+    })).data;
+    expect(cancelled.config.autoContinueOnProviderLimit).toBe(false);
+    expect(cancelled.state.harness?.providerLimit?.continuation).toBeUndefined();
+
     // Manual Continue now remains available and sends the pending manual message once.
     await application.json(`${url}/provider-recovery`, {
       method: "POST", body: JSON.stringify({ action: "continue" }),
@@ -371,6 +387,147 @@ test.concurrent("non-quota errors on deferred manual messages preserve the user 
     console.error(await application.diagnostics());
     throw error;
   } finally {
+    await application.cleanup();
+  }
+});
+
+test.concurrent("workspace auto-continue default, per-chat toggle sync, and agent provider-recovery access", async () => {
+  const application = await E2EApplication.create();
+  const client = new Client({ name: "Auto-continue MCP", version: "1.0.0" });
+  try {
+    await installExternalCodexProvider(application.providerBinDirectory);
+    await application.start();
+    const host = (await application.json<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
+      .data.find((entry) => entry.ref["kind"] === "local")!;
+    const workspace = (await application.json<{ id: string; autoContinueOnProviderLimit?: boolean }>("/api/workspaces", {
+      method: "POST", body: JSON.stringify({
+        name: "Auto-continue workspace", directory: application.runDirectory, executionHost: host.ref,
+        workspaceType: "directory", allowWorktrees: false, allowClankyContext: false,
+        autoContinueOnProviderLimit: true,
+        serverSettings: { agent: { adapter: "codex", provider: "codex" } },
+      }),
+    }, 201)).data;
+    expect(workspace.autoContinueOnProviderLimit).toBe(true);
+
+    const model = (await application.json<Array<{ providerID: string; modelID: string; connected: boolean }>>(
+      `/api/models?workspaceId=${workspace.id}`)).data.find((entry) => entry.connected)!;
+
+    // 1. Standalone chat inherits workspace default (true) and auto-continues without manual recovery.
+    const inheritedChat = (await application.json<Chat>("/api/chats", {
+      method: "POST", body: JSON.stringify({
+        workspaceId: workspace.id, name: "Inherited auto-continue",
+        model: { providerID: model.providerID, modelID: model.modelID, variant: "" },
+        useWorktree: false,
+      }),
+    }, 201)).data;
+    expect(inheritedChat.config.autoContinueOnProviderLimit).toBe(true);
+
+    const inheritedUrl = `/api/chats/${inheritedChat.config.id}`;
+    await application.json(`${inheritedUrl}/messages`, {
+      method: "POST", body: JSON.stringify({ message: "Codex quota mid-turn for 1500ms" }),
+    });
+    const autoBlocked = await pollUntil(
+      async () => (await application.json<Chat>(inheritedUrl)).data,
+      (current) => current.state.status === "blocked" && current.state.harness?.providerLimit?.continuation?.status === "scheduled",
+      { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: "auto-scheduled continuation on inherited chat" },
+    );
+    expect(autoBlocked.state.harness?.providerLimit?.continuation?.status).toBe("scheduled");
+
+    const autoRecovered = await pollUntil(
+      async () => (await application.json<Chat>(inheritedUrl)).data,
+      (current) => current.state.status === "idle",
+      { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: "automatic recovery to idle" },
+    );
+    expect(autoRecovered.state.harness?.providerLimit).toBeUndefined();
+    expect(autoRecovered.config.autoContinueOnProviderLimit).toBe(true);
+    const inheritedMessages = (await application.json<{ transcript: { messages: Message[] } }>(
+      `${inheritedUrl}/snapshot?full=1`)).data.transcript.messages;
+    expectContinuation(inheritedMessages);
+
+    // 2. Per-chat override (false) suppresses auto-scheduling; PATCH and provider-recovery stay synchronized;
+    //    agents (MCP) can invoke provider-recovery.
+    const overriddenChat = (await application.json<Chat>("/api/chats", {
+      method: "POST", body: JSON.stringify({
+        workspaceId: workspace.id, name: "Overridden auto-continue",
+        model: { providerID: model.providerID, modelID: model.modelID, variant: "" },
+        useWorktree: false,
+        autoContinueOnProviderLimit: false,
+      }),
+    }, 201)).data;
+    expect(overriddenChat.config.autoContinueOnProviderLimit).toBe(false);
+
+    const overriddenUrl = `/api/chats/${overriddenChat.config.id}`;
+    await application.json(`${overriddenUrl}/messages`, {
+      method: "POST", body: JSON.stringify({ message: "Codex quota mid-turn for 10000ms" }),
+    });
+    const manualBlocked = await pollUntil(
+      async () => (await application.json<Chat>(overriddenUrl)).data,
+      (current) => current.state.status === "blocked",
+      { timeoutMs: LIFECYCLE_TIMEOUT_MS, description: "blocked without auto-continue" },
+    );
+    expect(manualBlocked.state.harness?.providerLimit?.continuation).toBeUndefined();
+
+    // Turning on auto-continue via Chat Info (PATCH) immediately schedules continuation while blocked.
+    const toggledOn = (await application.json<Chat>(overriddenUrl, {
+      method: "PATCH", body: JSON.stringify({ autoContinueOnProviderLimit: true }),
+    })).data;
+    expect(toggledOn.config.autoContinueOnProviderLimit).toBe(true);
+    expect(toggledOn.state.harness?.providerLimit?.continuation?.status).toBe("scheduled");
+
+    // Agent calls POST /api/chats/:id/provider-recovery via MCP (proving human-only restriction is removed)
+    // and cancelling syncs autoContinueOnProviderLimit back to false.
+    const credential = (await application.json<{ token: string }>("/api/control/credentials", {
+      method: "POST", body: JSON.stringify({
+        name: "Auto-continue MCP", grant: { level: "general" }, expiresInDays: 1,
+      }),
+    }, 201)).data;
+    await client.connect(new StreamableHTTPClientTransport(new URL("/mcp", application.baseUrl), {
+      requestInit: { headers: { authorization: `Bearer ${credential.token}` } },
+      fetch: (input, options) => fetch(input, { ...options, signal: operationSignal(options?.signal) }),
+    }), { timeout: OPERATION_TIMEOUT_MS });
+
+    await client.callTool({
+      name: "clanky_describe_operation",
+      arguments: { operationId: "POST /api/chats/:id/provider-recovery", section: null, cursor: null },
+    }, undefined, { timeout: OPERATION_TIMEOUT_MS });
+    const mcpCancel = await client.callTool({
+      name: "clanky_execute_operation",
+      arguments: {
+        operationId: "POST /api/chats/:id/provider-recovery",
+        parameters: [{ name: "id", value: overriddenChat.config.id }],
+        query: [],
+        bodyJson: JSON.stringify({ action: "cancel" }),
+        bodyFile: null,
+        headersFile: null,
+        responseFile: null,
+        confirmationDescription: null,
+      },
+    }, undefined, { timeout: OPERATION_TIMEOUT_MS });
+    expect(mcpCancel.isError).not.toBe(true);
+
+    const afterCancel = (await application.json<Chat>(overriddenUrl)).data;
+    expect(afterCancel.config.autoContinueOnProviderLimit).toBe(false);
+    expect(afterCancel.state.harness?.providerLimit?.continuation).toBeUndefined();
+
+    // Workspace default can also be updated to false and new chats inherit false.
+    const updatedWorkspace = (await application.json<{ autoContinueOnProviderLimit?: boolean }>(`/api/workspaces/${workspace.id}`, {
+      method: "PUT", body: JSON.stringify({ autoContinueOnProviderLimit: false }),
+    })).data;
+    expect(updatedWorkspace.autoContinueOnProviderLimit).toBe(false);
+
+    const defaultOffChat = (await application.json<Chat>("/api/chats", {
+      method: "POST", body: JSON.stringify({
+        workspaceId: workspace.id, name: "Workspace default off",
+        model: { providerID: model.providerID, modelID: model.modelID, variant: "" },
+        useWorktree: false,
+      }),
+    }, 201)).data;
+    expect(defaultOffChat.config.autoContinueOnProviderLimit).toBe(false);
+  } catch (error) {
+    console.error(await application.diagnostics());
+    throw error;
+  } finally {
+    await client.close().catch(() => {});
     await application.cleanup();
   }
 });

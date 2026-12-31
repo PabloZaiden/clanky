@@ -442,7 +442,13 @@ export class ChatManager {
   }
 
   async updateChat(chatId: string, updates: ChatConfigUpdates): Promise<Chat | null> {
-    return this.services.lifecycle.updateChat(chatId, updates);
+    if (updates.autoContinueOnProviderLimit === undefined) {
+      return this.services.lifecycle.updateChat(chatId, updates);
+    }
+    return this.services.interaction.updateAutoContinuePreference(
+      chatId,
+      () => this.services.lifecycle.updateChat(chatId, updates),
+    );
   }
 
   async markChatDone(chatId: string): Promise<Chat | null> {
