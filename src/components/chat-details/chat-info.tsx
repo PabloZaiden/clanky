@@ -1,6 +1,7 @@
-import { useCallback, useRef, useState } from "react";
-import { SelectField } from "@pablozaiden/webapp/web";
-import { resolveChatAdapter, type Chat, type Workspace } from "@/shared";
+import { useCallback, useId, useRef, useState } from "react";
+import { CheckboxField, SelectField, useToast } from "@pablozaiden/webapp/web";
+import { isStandaloneChat, resolveChatAdapter, type Chat, type Workspace } from "@/shared";
+import { apiRequest } from "../../lib/api-client";
 import { useWorkspaceReadOnly } from "../../context/workspace-access-context";
 import { useAvailableModels } from "../../hooks/useAvailableModels";
 import { getChatStatusLabel, StateText, WorkspaceIdentity } from "../common";
@@ -57,12 +58,17 @@ function ChatRepositoryInfo({
   );
 }
 
-export function ChatInfo({ chat, workspace, hostName }: {
+export function ChatInfo({ chat, workspace, hostName, onChatSnapshot }: {
   chat: Chat;
   workspace?: Workspace;
   hostName?: string;
+  onChatSnapshot?: (chat: Chat) => void;
 }) {
+  const toast = useToast();
   const readOnly = useWorkspaceReadOnly();
+  const autoContinueId = useId();
+  const autoContinueInFlight = useRef(false);
+  const [updatingAutoContinue, setUpdatingAutoContinue] = useState(false);
   const chatAdapter = resolveChatAdapter(chat, workspace) ?? undefined;
   const { models } = useAvailableModels({
     workspaceId: readOnly ? undefined : workspace?.id,
@@ -73,12 +79,34 @@ export function ChatInfo({ chat, workspace, hostName }: {
     (entry) => entry.providerID === providerID && entry.modelID === modelID,
   );
   const showEffort = Boolean(variant) || getModelEffortOptions(matchedModel?.variants).length >= 2;
+  const showAutoContinue = isStandaloneChat(chat);
   const repositoryRefreshRef = useRef<(() => Promise<void>) | null>(null);
   const [refreshingGitHub, setRefreshingGitHub] = useState(false);
 
   const registerRepositoryRefresh = useCallback((refresh: (() => Promise<void>) | null) => {
     repositoryRefreshRef.current = refresh;
   }, []);
+
+  const handleAutoContinueChange = useCallback(async (enabled: boolean) => {
+    if (autoContinueInFlight.current) return;
+    autoContinueInFlight.current = true;
+    setUpdatingAutoContinue(true);
+    try {
+      const updated = await apiRequest<Chat>(`/api/chats/${chat.config.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ autoContinueOnProviderLimit: enabled }),
+        action: "Update chat auto-continue",
+        fallbackMessage: "Failed to update auto-continue",
+      });
+      onChatSnapshot?.(updated);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      autoContinueInFlight.current = false;
+      setUpdatingAutoContinue(false);
+    }
+  }, [chat.config.id, onChatSnapshot, toast]);
 
   const handleRefreshGitHub = useCallback(async () => {
     if (refreshingGitHub) return;
@@ -104,6 +132,19 @@ export function ChatInfo({ chat, workspace, hostName }: {
         {chatAdapter && <ChatInfoValue label="Provider" value={getHarnessAdapterLabel(chatAdapter)} />}
         <ChatInfoValue label="Model" value={getBaseModelDisplayName(models, makeModelKey(providerID, modelID, variant))} />
         {showEffort && <ChatInfoValue label="Effort" value={formatEffortLabel(variant)} />}
+        {showAutoContinue && (
+          <div className="flex items-center justify-between gap-3 text-sm">
+            <label htmlFor={autoContinueId} className="shrink-0 text-[var(--wapp-muted)]">Auto-continue</label>
+            <CheckboxField
+              id={autoContinueId}
+              label=""
+              aria-label="Auto-continue on provider limit"
+              checked={chat.config.autoContinueOnProviderLimit === true}
+              disabled={readOnly || updatingAutoContinue}
+              onChange={(event) => void handleAutoContinueChange(event.currentTarget.checked)}
+            />
+          </div>
+        )}
       </div>
       {chat.config.agentProfile && (
         <>

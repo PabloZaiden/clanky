@@ -152,6 +152,7 @@ export const chatsCrudRoutes = defineRoutes({
           useSelectedBranchForWorktree: body.useSelectedBranchForWorktree,
           useChatNameAsBranch: body.useChatNameAsBranch,
           startWithPlan: body.startWithPlan,
+          autoContinueOnProviderLimit: body.autoContinueOnProviderLimit,
           baseBranch: body.baseBranch,
           repositoryBases: body.repositoryBases,
           directory: body.directory,

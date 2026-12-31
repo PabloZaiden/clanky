@@ -43,6 +43,7 @@ export const ALLOWED_CHAT_COLUMNS = new Set([
   "automation_context_json",
   "agent_profile_json",
   "auto_approve_permissions",
+  "auto_continue_on_provider_limit",
   "skip_base_branch_sync",
   "base_branch",
   "mode",
@@ -230,6 +231,7 @@ export async function chatToRow(chat: Chat, db: SqlExecutor): Promise<Record<str
     automation_context_json: config.automationContext ? JSON.stringify(config.automationContext) : null,
     agent_profile_json: config.agentProfile ? JSON.stringify(config.agentProfile) : null,
     auto_approve_permissions: config.autoApprovePermissions === false ? 0 : 1,
+    auto_continue_on_provider_limit: config.autoContinueOnProviderLimit === true ? 1 : 0,
     skip_base_branch_sync: config.skipBaseBranchSync ? 1 : 0,
     base_branch: config.baseBranch ?? null,
     mode: config.mode,
@@ -273,6 +275,7 @@ export function rowToChat(row: Record<string, unknown>): Chat {
     autoApprovePermissions: row["auto_approve_permissions"] === undefined
       || row["auto_approve_permissions"] === null
       || row["auto_approve_permissions"] === 1,
+    autoContinueOnProviderLimit: row["auto_continue_on_provider_limit"] === 1,
     skipBaseBranchSync: row["skip_base_branch_sync"] === 1,
     baseBranch: (row["base_branch"] as string | null) ?? undefined,
     createdAt: row["created_at"] as string,

@@ -15,6 +15,7 @@ import {
   ChatPermissionRequestNotFoundError,
   hasAcceptedChatSubmission,
   isChatBusyStatus,
+  isStandaloneChat,
 } from "@/shared/chat";
 import { isBlobMessageAttachment, type BlobMessageAttachment } from "@/shared/message-attachments";
 import { createTimestamp } from "@/shared/events";
@@ -113,6 +114,20 @@ export class ChatInteractionService implements ChatInteractionPort {
 
   attemptProviderContinuation(chatId: string, interruptionId: string, recovering = false): Promise<Chat | null> {
     return this.serializeInput(chatId, () => this.providerLimits.attempt(chatId, interruptionId, recovering));
+  }
+
+  updateAutoContinuePreference(
+    chatId: string,
+    persistConfig: () => Promise<Chat | null>,
+  ): Promise<Chat | null> {
+    return this.serializeInput(chatId, async () => {
+      const updated = await persistConfig();
+      if (!updated || !isStandaloneChat(updated)) return updated;
+      return (await this.providerLimits.syncForPreference(
+        chatId,
+        updated.config.autoContinueOnProviderLimit === true,
+      )) ?? updated;
+    });
   }
 
   private collectRetainedChatBlobIds(chat: Chat): Set<string> {

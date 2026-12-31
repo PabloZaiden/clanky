@@ -118,12 +118,14 @@ function sharedChatConfig(
   parentChat: Chat | undefined,
   now: string,
   model: ModelConfig,
+  autoContinueOnProviderLimit = false,
 ) {
   return {
     ...(parentChat ? { parentChatId: parentChat.config.id } : {}),
     model,
     startWithPlan: options.startWithPlan === true,
     autoApprovePermissions: true,
+    autoContinueOnProviderLimit,
     ...(options.isPrivate === true || (options.isPrivate === undefined && parentChat?.config.isPrivate === true)
       ? { isPrivate: true }
       : {}),
@@ -344,7 +346,15 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         },
         executionHostBinding: workspace.executionHostBinding,
         scope,
-        ...sharedChatConfig(options, parentChat, now, provisionalModel),
+        ...sharedChatConfig(
+          options,
+          parentChat,
+          now,
+          provisionalModel,
+          scope === "workspace"
+            ? (options.autoContinueOnProviderLimit ?? workspace.autoContinueOnProviderLimit === true)
+            : false,
+        ),
         automationContext: options.automationContext,
         ...(options.agentProfile ? { agentProfile: options.agentProfile } : {}),
         directory: options.directory ?? workspace.directory,
@@ -575,6 +585,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       modelProviderID: sourceChat.config.model.providerID,
       modelID: sourceChat.config.model.modelID,
       modelVariant: sourceChat.config.model.variant,
+      autoContinueOnProviderLimit: sourceChat.config.autoContinueOnProviderLimit,
       useWorktree: false,
       syncBaseBranch: true,
     });
@@ -639,7 +650,13 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         },
         executionHostBinding: options.executionHost,
         scope: parentChat ? "subagent" : "workspace",
-        ...sharedChatConfig(options, parentChat, now, finalModel),
+        ...sharedChatConfig(
+          options,
+          parentChat,
+          now,
+          finalModel,
+          !parentChat && options.autoContinueOnProviderLimit === true,
+        ),
         ...(resolvedAgent ? { agentProfile: resolvedAgent.profile } : {}),
         directory: options.directory,
         useWorktree: false,
@@ -777,6 +794,9 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     const config: ChatConfig = {
       ...chat.config,
       ...updates,
+      ...(updates.autoContinueOnProviderLimit !== undefined
+        ? { autoContinueOnProviderLimit: isStandaloneChat(chat) ? updates.autoContinueOnProviderLimit : false }
+        : {}),
       model: updates.model ? { ...chat.config.model, ...updates.model } : chat.config.model,
       updatedAt: createTimestamp(),
     };

@@ -1792,6 +1792,7 @@ any existing directory.
 | `workspaceType` | string | No | `git` (default) or `directory` |
 | `allowWorktrees` | boolean | No | Whether chat and automation worktrees may be created for this workspace (defaults to `true`) |
 | `allowClankyContext` | boolean | No | Whether new execution contexts may receive authenticated Clanky CLI access (defaults to `false`) |
+| `autoContinueOnProviderLimit` | boolean | No | Default for whether new standalone chats in this workspace automatically schedule continuation on provider limits (defaults to `false`) |
 
 **Response**
 
@@ -1836,6 +1837,7 @@ Update a workspace.
 | `isPrivate` | boolean | Hide the workspace when private items are hidden |
 | `archived` | boolean | Separate the workspace into Archived workspaces and omit its completed chats from top-level Done lists while keeping active work visible |
 | `allowClankyContext` | boolean | Allow authenticated Clanky CLI access in new execution contexts |
+| `autoContinueOnProviderLimit` | boolean | Enable or disable automatic continuation on provider limits by default for new standalone chats |
 | `allowWorktrees` | boolean | Enable or disable creation of chat and automation worktrees |
 | `scratchpad` | string | Replace the saved Markdown note (maximum 100,000 characters); send the complete content, or an empty string to clear it |
 

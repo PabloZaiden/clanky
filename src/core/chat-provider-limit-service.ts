@@ -25,6 +25,7 @@ import { selectQueuedMessageBatch } from "./chat-queued-messages";
 
 const log = createLogger("chat-provider-limit-service");
 const CONTINUE_MESSAGE = "Continue the interrupted task from the current conversation and project state. Check what has already completed before taking further actions; do not blindly repeat earlier operations.";
+const MISSING_QUOTA_INFO_REASON = "Automatic continuation requires quota reset or availability info from the provider. Continue manually.";
 
 export class ChatProviderLimitService {
   constructor(private readonly dependencies: {
@@ -33,11 +34,88 @@ export class ChatProviderLimitService {
     conversation: ChatConversationPort;
   }) {}
 
+  async syncForPreference(chatId: string, enabled: boolean): Promise<Chat | null> {
+    let chat = await this.dependencies.state.getChat(chatId);
+    if (!chat || !isStandaloneChat(chat)) return chat;
+    const limit = chat.state.harness?.providerLimit;
+    if (!enabled) {
+      if (!limit?.continuation) return chat;
+      try {
+        return await this.update(chatId, limit.id, (current) => ({ ...current, continuation: undefined }));
+      } catch (error) {
+        if (error instanceof HarnessError) return this.dependencies.state.getChat(chatId);
+        throw error;
+      }
+    }
+    if (
+      chat.state.status !== "blocked"
+      || !isChatProviderLimitBlocked(chat.state)
+      || !limit
+      || limit.kind === "billing"
+      || limit.continuation?.status === "scheduled"
+      || limit.continuation?.status === "attempting"
+    ) {
+      return chat;
+    }
+    chat = await this.pruneSupersededInputs(chat);
+    try {
+      this.assertBlocked(chat);
+    } catch (error) {
+      if (error instanceof HarnessError) return chat;
+      throw error;
+    }
+    const activeLimit = chat.state.harness!.providerLimit!;
+    const modelId = chat.config.model.modelID;
+    let subscriptionLimits = chat.state.usage?.subscriptionLimits;
+    if (!canAutoContinueProviderLimit(activeLimit, subscriptionLimits, Date.now(), modelId)) {
+      subscriptionLimits = await this.dependencies.session.refreshUsage(chatId, { forceRefreshLimits: true });
+    }
+    const latest = await this.dependencies.state.getChat(chatId);
+    if (
+      !latest
+      || latest.config.autoContinueOnProviderLimit !== true
+      || latest.state.harness?.providerLimit?.id !== activeLimit.id
+    ) {
+      return latest;
+    }
+    try {
+      this.assertBlocked(latest);
+    } catch (error) {
+      if (error instanceof HarnessError) return latest;
+      throw error;
+    }
+    const nowMs = Date.now();
+    const latestLimit = latest.state.harness!.providerLimit!;
+    const resolvedRetryAt = resolveProviderLimitRetryAt(latestLimit, subscriptionLimits, nowMs, modelId);
+    const nextAttemptAt = nextProviderContinuationAt(latestLimit, subscriptionLimits, nowMs, { modelId });
+    const baseContinuation = {
+      attempts: 0,
+      conversation: latest.state.session!.binding!,
+      model: { ...latest.config.model },
+      actor: requireCollaborationActor(),
+    };
+    try {
+      return await this.update(chatId, latestLimit.id, (current) => ({
+        ...current,
+        ...(resolvedRetryAt ? { retryAt: resolvedRetryAt } : {}),
+        continuation: nextAttemptAt
+          ? { ...baseContinuation, status: "scheduled", nextAttemptAt }
+          : { ...baseContinuation, status: "paused", reason: MISSING_QUOTA_INFO_REASON },
+      }));
+    } catch (error) {
+      if (error instanceof HarnessError) return this.dependencies.state.getChat(chatId);
+      throw error;
+    }
+  }
+
   async recover(chatId: string, action: "continue" | "schedule" | "cancel"): Promise<Chat> {
     let chat = await this.requireChat(chatId);
     if (action === "cancel") {
       const limit = chat.state.harness?.providerLimit;
-      return limit ? this.update(chatId, limit.id, (current) => ({ ...current, continuation: undefined })) : chat;
+      const cancelled = limit
+        ? await this.update(chatId, limit.id, (current) => ({ ...current, continuation: undefined }))
+        : chat;
+      return this.syncAutoContinuePreference(cancelled, false);
     }
     chat = await this.pruneSupersededInputs(chat);
     this.assertBlocked(chat);
@@ -49,7 +127,9 @@ export class ChatProviderLimitService {
     if (limit.kind === "billing") {
       throw new HarnessError("harness_unsupported_feature", "Resolve the billing issue before continuing.");
     }
-    if (limit.continuation?.status === "scheduled" || limit.continuation?.status === "attempting") return chat;
+    if (limit.continuation?.status === "scheduled" || limit.continuation?.status === "attempting") {
+      return this.syncAutoContinuePreference(chat, true);
+    }
     const modelId = chat.config.model.modelID;
     let subscriptionLimits = chat.state.usage?.subscriptionLimits;
     if (!canAutoContinueProviderLimit(limit, subscriptionLimits, Date.now(), modelId)) {
@@ -59,12 +139,9 @@ export class ChatProviderLimitService {
     const resolvedRetryAt = resolveProviderLimitRetryAt(limit, subscriptionLimits, nowMs, modelId);
     const nextAttemptAt = nextProviderContinuationAt(limit, subscriptionLimits, nowMs, { modelId });
     if (!nextAttemptAt) {
-      throw new HarnessError(
-        "harness_unsupported_feature",
-        "Automatic continuation requires quota reset or availability info from the provider. Continue manually.",
-      );
+      throw new HarnessError("harness_unsupported_feature", MISSING_QUOTA_INFO_REASON);
     }
-    return this.update(chatId, limit.id, (current) => ({
+    const scheduled = await this.update(chatId, limit.id, (current) => ({
       ...current,
       ...(resolvedRetryAt ? { retryAt: resolvedRetryAt } : {}),
       continuation: {
@@ -75,6 +152,7 @@ export class ChatProviderLimitService {
         actor: requireCollaborationActor(),
       },
     }));
+    return this.syncAutoContinuePreference(scheduled, true);
   }
 
   async attempt(chatId: string, interruptionId: string, recovering = false): Promise<Chat | null> {
@@ -82,6 +160,8 @@ export class ChatProviderLimitService {
     const limit = chat?.state.harness?.providerLimit;
     const continuation = limit?.continuation;
     if (!chat || limit?.id !== interruptionId || !continuation) return chat;
+    const cancelledBeforeStart = await this.cancelIfDisabled(chat, interruptionId);
+    if (cancelledBeforeStart) return cancelledBeforeStart;
     if (recovering && continuation.status === "attempting") {
       return this.pause(chatId, interruptionId, "Continuation was interrupted. Check its delivery before continuing manually.");
     }
@@ -91,6 +171,8 @@ export class ChatProviderLimitService {
       return await runWithCollaborationActor(continuation.actor, async () => {
         const execute = async () => {
           let currentChat = await this.pruneSupersededInputs(chat);
+          const cancelledAfterPrune = await this.cancelIfDisabled(currentChat, interruptionId);
+          if (cancelledAfterPrune) return cancelledAfterPrune;
           this.assertBlocked(currentChat);
           await this.assertTarget(currentChat, continuation);
           if (continuation.attempts >= MAX_PROVIDER_CONTINUATION_ATTEMPTS) {
@@ -101,6 +183,8 @@ export class ChatProviderLimitService {
           if (currentChat.state.harness?.providerLimit?.id !== interruptionId) {
             throw new HarnessError("harness_session_busy", "The chat changed before continuation.");
           }
+          const cancelledAfterReconnect = await this.cancelIfDisabled(currentChat, interruptionId);
+          if (cancelledAfterReconnect) return cancelledAfterReconnect;
           this.assertBlocked(currentChat);
           requireMatchingHarnessBindings(currentChat.state.session!.binding!, originalBinding);
           await this.assertTarget(currentChat, continuation);
@@ -113,16 +197,21 @@ export class ChatProviderLimitService {
           const modelId = currentChat.config.model.modelID;
           const currentLimit = currentChat.state.harness.providerLimit;
           const reschedule = (nextAttemptAt: string, resolvedRetryAt?: string) =>
-            this.update(chatId, interruptionId, (value) => ({
-              ...value,
-              ...(resolvedRetryAt ? { retryAt: resolvedRetryAt } : {}),
-              continuation: value.continuation ? {
-                ...value.continuation,
-                status: "scheduled",
-                nextAttemptAt,
-                reason: undefined,
-              } : undefined,
-            }));
+            this.update(chatId, interruptionId, (value, latest) => {
+              if (latest.config.autoContinueOnProviderLimit !== true) {
+                return { ...value, continuation: undefined };
+              }
+              return {
+                ...value,
+                ...(resolvedRetryAt ? { retryAt: resolvedRetryAt } : {}),
+                continuation: value.continuation ? {
+                  ...value.continuation,
+                  status: "scheduled",
+                  nextAttemptAt,
+                  reason: undefined,
+                } : undefined,
+              };
+            });
           const recovery = readSubscriptionLimitRecovery(liveLimits, nowMs, modelId);
           if (recovery.status === "exhausted") {
             const resolvedRetryAt = resolveProviderLimitRetryAt(currentLimit, liveLimits, nowMs, modelId);
@@ -133,12 +222,22 @@ export class ChatProviderLimitService {
             return reschedule(currentLimit.retryAt);
           }
 
-          const current = await this.update(chatId, interruptionId, (value) => ({
-            ...value, continuation: {
-              ...continuation, status: "attempting", attempts: continuation.attempts + 1,
-              nextAttemptAt: undefined, reason: undefined,
-            },
-          }));
+          const current = await this.update(chatId, interruptionId, (value, latest) => {
+            if (latest.config.autoContinueOnProviderLimit !== true) {
+              return { ...value, continuation: undefined };
+            }
+            return {
+              ...value,
+              continuation: {
+                ...continuation, status: "attempting", attempts: continuation.attempts + 1,
+                nextAttemptAt: undefined, reason: undefined,
+              },
+            };
+          });
+          if (current.config.autoContinueOnProviderLimit !== true
+            || current.state.harness?.providerLimit?.continuation?.status !== "attempting") {
+            return current;
+          }
           return this.execute(current, continuation, { reconnected: true });
         };
         if (isWorkspaceChat(chat)) return withWorkspaceAccess(getChatWorkspaceId(chat), execute);
@@ -221,6 +320,8 @@ export class ChatProviderLimitService {
       throw new HarnessError("harness_session_busy", "The chat changed before continuation.");
     }
     if (authorization) {
+      const cancelled = await this.cancelIfDisabled(current, interruptionId);
+      if (cancelled) return cancelled;
       if (current.state.harness.providerLimit.continuation?.status !== "attempting") {
         throw new HarnessError("harness_session_busy", "Automatic continuation was cancelled.");
       }
@@ -265,22 +366,44 @@ export class ChatProviderLimitService {
     });
   }
 
+  private async cancelIfDisabled(chat: Chat, interruptionId: string): Promise<Chat | null> {
+    if (chat.config.autoContinueOnProviderLimit === true) return null;
+    if (chat.state.harness?.providerLimit?.id !== interruptionId || !chat.state.harness.providerLimit.continuation) {
+      return chat;
+    }
+    try {
+      return await this.update(chat.config.id, interruptionId, (limit) => ({
+        ...limit,
+        continuation: undefined,
+      }));
+    } catch (error) {
+      if (error instanceof HarnessError) return (await this.dependencies.state.getChat(chat.config.id)) ?? chat;
+      throw error;
+    }
+  }
+
   private async pause(chatId: string, interruptionId: string, reason: string): Promise<Chat | null> {
     const chat = await this.dependencies.state.getChat(chatId);
     if (!chat || chat.state.harness?.providerLimit?.id !== interruptionId) return chat;
-    return this.update(chatId, interruptionId, (limit) => ({
+    return this.update(chatId, interruptionId, (limit, current) => ({
       ...limit,
-      continuation: limit.continuation ? {
-        ...limit.continuation, status: "paused", nextAttemptAt: undefined, reason,
-      } : undefined,
+      continuation: current.config.autoContinueOnProviderLimit !== true
+        ? undefined
+        : limit.continuation
+          ? { ...limit.continuation, status: "paused", nextAttemptAt: undefined, reason }
+          : undefined,
     }));
   }
 
-  private async update(chatId: string, interruptionId: string, update: (limit: ChatProviderLimit) => ChatProviderLimit): Promise<Chat> {
+  private async update(
+    chatId: string,
+    interruptionId: string,
+    update: (limit: ChatProviderLimit, current: Chat) => ChatProviderLimit,
+  ): Promise<Chat> {
     const chat = await this.dependencies.state.mutateState(chatId, (current) => {
       const limit = current.state.harness?.providerLimit;
       if (limit?.id !== interruptionId) throw new HarnessError("harness_session_busy", "The provider interruption changed.");
-      return { ...current.state, harness: { ...current.state.harness, providerLimit: update(limit) } };
+      return { ...current.state, harness: { ...current.state.harness, providerLimit: update(limit, current) } };
     });
     this.dependencies.state.emitChatUpdated(chat);
     return chat;
@@ -295,6 +418,20 @@ export class ChatProviderLimitService {
         : undefined;
     });
     this.dependencies.state.emitChatUpdated(updated);
+    return updated;
+  }
+
+  private async syncAutoContinuePreference(chat: Chat, enabled: boolean): Promise<Chat> {
+    if (!isStandaloneChat(chat) || (chat.config.autoContinueOnProviderLimit === true) === enabled) {
+      return chat;
+    }
+    const updated = await this.dependencies.state.updateConfig(chat.config.id, {
+      ...chat.config,
+      autoContinueOnProviderLimit: enabled,
+      updatedAt: createTimestamp(),
+    });
+    if (!updated) return chat;
+    this.dependencies.state.emitChatUpdated(updated, updated.config.updatedAt);
     return updated;
   }
 

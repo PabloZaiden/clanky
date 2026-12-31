@@ -130,6 +130,7 @@ export const CreateWorkspaceRequestSchema = z.object({
   serverSettings: ServerSettingsSchema,
   ...workspaceTarget.shape,
   allowClankyContext: z.boolean().optional(),
+  autoContinueOnProviderLimit: z.boolean().optional(),
   allowWorktrees: z.boolean().optional(),
   agentInstructions: z.string()
     .max(AGENT_INSTRUCTIONS_MAX_LENGTH, AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE)
@@ -155,6 +156,7 @@ export const UpdateWorkspaceRequestSchema = z.object({
   isPrivate: z.boolean().optional(),
   archived: z.boolean().optional(),
   allowClankyContext: z.boolean().optional(),
+  autoContinueOnProviderLimit: z.boolean().optional(),
   allowWorktrees: z.boolean().optional(),
   scratchpad: z.string()
     .max(WORKSPACE_SCRATCHPAD_MAX_LENGTH, WORKSPACE_SCRATCHPAD_TOO_LONG_MESSAGE)

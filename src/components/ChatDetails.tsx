@@ -1046,6 +1046,7 @@ export function ChatDetails({
                     chat={chat}
                     workspace={previewWorkspace}
                     hostName={executionHosts.find((entry) => executionHost && executionHostRefsEqual(entry.ref, executionHost))?.name}
+                    onChatSnapshot={applyChatSnapshot}
                   />
                 )}
               </div>

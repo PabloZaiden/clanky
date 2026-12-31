@@ -64,6 +64,7 @@ export const chatMetadataColumns = (db: SqlExecutor) => [
   "automation_context_json",
   "agent_profile_json",
   "auto_approve_permissions",
+  "auto_continue_on_provider_limit",
   "skip_base_branch_sync",
   "base_branch",
   "mode",

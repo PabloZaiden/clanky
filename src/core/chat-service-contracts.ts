@@ -85,6 +85,7 @@ export interface CreateChatOptions {
   useSelectedBranchForWorktree?: boolean;
   useChatNameAsBranch?: boolean;
   startWithPlan?: boolean;
+  autoContinueOnProviderLimit?: boolean;
   isPrivate?: boolean;
   baseBranch?: string;
   repositoryBases?: ChatRepositoryBaseSelection[];
@@ -118,6 +119,7 @@ export interface CreateExecutionHostChatOptions extends Pick<
   modelID?: string;
   modelVariant?: string;
   startWithPlan?: boolean;
+  autoContinueOnProviderLimit?: boolean;
   isPrivate?: boolean;
 }
 
@@ -380,6 +382,7 @@ export interface ChatConversationPort {
 export interface ChatInteractionPort {
   recoverProviderLimit(chatId: string, action: "continue" | "schedule" | "cancel"): Promise<Chat>;
   attemptProviderContinuation(chatId: string, interruptionId: string, recovering?: boolean): Promise<Chat | null>;
+  updateAutoContinuePreference(chatId: string, persistConfig: () => Promise<Chat | null>): Promise<Chat | null>;
   beginShutdown(): void;
   shutdown(): Promise<void>;
   replyToQuestion(chatId: string, requestId: string, reply: ReplyToChatQuestionRequest): Promise<Chat>;

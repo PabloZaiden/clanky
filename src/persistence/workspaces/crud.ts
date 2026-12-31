@@ -48,7 +48,7 @@ export async function updateWorkspace(
   id: string,
   updates: Partial<Pick<
     Workspace,
-    "name" | "directory" | "scratchpad" | "agentInstructions" | "includeUserInstructions" | "serverSettings" | "executionTargetRevision" | "executionHostBinding" | "provisioningHostBinding" | "devcontainerSubpath" | "isPrivate" | "archived" | "allowClankyContext" | "allowWorktrees" | "repositoryBases"
+    "name" | "directory" | "scratchpad" | "agentInstructions" | "includeUserInstructions" | "serverSettings" | "executionTargetRevision" | "executionHostBinding" | "provisioningHostBinding" | "devcontainerSubpath" | "isPrivate" | "archived" | "allowClankyContext" | "autoContinueOnProviderLimit" | "allowWorktrees" | "repositoryBases"
   >> & { description?: string | null }
 ): Promise<Workspace | null> {
   log.debug("Updating workspace", {
@@ -142,6 +142,10 @@ async function updateWorkspaceFields(
 
   if (updates.allowClankyContext !== undefined) {
     set("allow_clanky_context", updates.allowClankyContext ? 1 : 0);
+  }
+
+  if (updates.autoContinueOnProviderLimit !== undefined) {
+    set("auto_continue_on_provider_limit", updates.autoContinueOnProviderLimit ? 1 : 0);
   }
 
   if (updates.allowWorktrees !== undefined) {
