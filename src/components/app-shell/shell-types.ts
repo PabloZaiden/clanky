@@ -306,10 +306,6 @@ export function buildActiveWorkSidebarItems(
 
   for (const group of workspaceGroups) {
     for (const workspaceNode of group.workspaces) {
-      if (workspaceNode.workspace.archived === true) {
-        continue;
-      }
-
       for (const chatNode of workspaceNode.chats) {
         items.push({
           kind: "chat",
@@ -412,6 +408,10 @@ export function buildChatHistorySidebarItems(
 
   for (const group of workspaceGroups) {
     for (const workspaceNode of group.workspaces) {
+      if (workspaceNode.workspace.archived === true) {
+        continue;
+      }
+
       for (const chatNode of workspaceNode.historyChats) {
         historyItems.push({
           kind: "chat",

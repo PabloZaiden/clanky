@@ -119,7 +119,12 @@ export function buildSidebarDomainNodes({
     chat: contexts.chat,
     terminal: contexts.terminal,
   };
-  const doneIds = new Set(history.map((item) => item.chatNode.chat.config.id));
+  const doneIds = new Set<string>([
+    ...sidebarWorkspaceGroups.flatMap((group) => group.workspaces.flatMap((workspaceNode) => (
+      workspaceNode.historyChats.map((chatNode) => chatNode.chat.config.id)
+    ))),
+    ...visibleHosts.flatMap((hostNode) => hostNode.historyChats.map((chatNode) => chatNode.chat.config.id)),
+  ]);
   function scoped(node: SidebarNode): SidebarNode {
     const workspaceId = node.route?.["workspaceId"];
     const items = node.children ?? [];

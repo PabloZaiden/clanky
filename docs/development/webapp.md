@@ -182,7 +182,7 @@ saved preference.
 
 The sidebar opens on standalone chats without a heading. When completed chats
 exist, a collapsible **Done** section is docked at the bottom of the sidebar
-above **Explore** so users can open completed chats across all workspaces and
+above **Explore** so users can open completed chats across non-archived workspaces and
 workers without reactivating them; the inbox-clear state remains visible when
 only completed chats remain. Keep saved pins for completed
 chats hidden until they resume. **Explore** lists workspaces, archived workspaces,

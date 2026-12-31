@@ -240,13 +240,21 @@ export function OverviewView({
     ].map((chatNode) => [chatNode.chat.config.id, chatNode.chat] as const)))),
     [presented.sidebarWorkspaceGroups],
   );
+  const allWorkspaces = useMemo(
+    () => presented.sidebarWorkspaceGroups.flatMap((group) => group.workspaces.map((node) => node.workspace)),
+    [presented.sidebarWorkspaceGroups],
+  );
   const visibleWorkspaces = useMemo(
     () => presented.workspaceGroups.map((group) => group.workspace),
     [presented.workspaceGroups],
   );
+  const archivedWorkspaces = useMemo(
+    () => allWorkspaces.filter((workspace) => workspace.archived === true),
+    [allWorkspaces],
+  );
   const workspacesById = useMemo(
-    () => new Map(visibleWorkspaces.map((workspace) => [workspace.id, workspace] as const)),
-    [visibleWorkspaces],
+    () => new Map(allWorkspaces.map((workspace) => [workspace.id, workspace] as const)),
+    [allWorkspaces],
   );
   const writableWorkspaces = useMemo(
     () => visibleWorkspaces.filter((workspace) => !isWorkspaceReadOnly(workspace)),
@@ -516,14 +524,6 @@ export function OverviewView({
     },
   }] : [], [onNavigate, openWorkspacePicker, showPrivateItems, writableWorkspaces]);
   useHeaderActions({ primary: newChatAction });
-  const visibleWorkspaceIds = useMemo(
-    () => new Set(visibleWorkspaces.map((workspace) => workspace.id)),
-    [visibleWorkspaces],
-  );
-  const visibleAutomations = useMemo(
-    () => presented.automations.filter((automation) => visibleWorkspaceIds.has(automation.config.workspaceId)),
-    [presented.automations, visibleWorkspaceIds],
-  );
   const failedJobs = presented.provisioningJobs.filter(({ state }) => state.status === "failed" || state.status === "connection_failed");
   const otherJobs = presented.provisioningJobs.filter((job) => !failedJobs.includes(job));
   const dismissJobs = presented.provisioningJobs.some((job) => isProvisioningJobTerminal(job.state.status)) ? (
@@ -553,6 +553,20 @@ export function OverviewView({
   const showHomeDispatchArea = showHomeComposer
     || routingDispatches.length > 0
     || persistentResultDispatches.length > 0;
+  function renderWorkspaceRow(workspace: Workspace) {
+    const privateHidden = shouldObscurePrivateItem(isEffectivelyPrivate(workspace), showPrivateItems);
+    const sessionCount = workspaceSessionCounts.get(workspace.id) ?? 0;
+    return (
+      <ClankyListRow
+        key={workspace.id}
+        title={<WorkspaceIdentity workspace={workspace} iconSize="size-[23px]" className="!gap-3" showProviderIcon={false} />}
+        meta={<StateText>{`${sessionCount} session${sessionCount === 1 ? "" : "s"}`}</StateText>}
+        badge={<DestinationIcon name="next" />}
+        onClick={() => onNavigate({ view: "workspace", workspaceId: workspace.id })}
+        privateHidden={privateHidden}
+      />
+    );
+  }
 
   return (
     <div ref={view} className="@container mx-auto max-w-[960px] space-y-5">
@@ -591,15 +605,15 @@ export function OverviewView({
         sidebarWorkspaceGroups={presented.sidebarWorkspaceGroups}
         executionHostNodes={presented.executionHostNodes}
         remoteOnly={remoteOnly}
-        automations={visibleAutomations}
-        workspaces={visibleWorkspaces}
+        automations={presented.automations}
+        workspaces={allWorkspaces}
         onNavigate={onNavigate}
         getChatActions={getChatActions}
         showPrivateItems={showPrivateItems}
         homeDispatchAttentionItems={homeDispatchAttentionItems}
         attentionAction={otherJobs.length === 0 ? dismissJobs : null}
         failedJobs={failedJobs.map((job) => {
-          const workspace = visibleWorkspaces.find((item) => item.id === job.config.workspaceId);
+          const workspace = allWorkspaces.find((item) => item.id === job.config.workspaceId);
           const hidden = workspace && shouldObscurePrivateItem(isEffectivelyPrivate(workspace), showPrivateItems);
           return (
             <div key={job.config.id} className="rounded-xl bg-[color-mix(in_srgb,var(--wapp-danger)_6%,transparent)] px-3 py-2">
@@ -623,36 +637,32 @@ export function OverviewView({
           );
         })}
       >
-        <DestinationSection title="Workspaces" icon={<DestinationIcon name="folder" />}
-          actions={getClankyClientCapabilities().workspaceCreation ? (
-            <Button variant="ghost" icon={<DestinationIcon name="plus" />} aria-label="New workspace"
-              onClick={() => onNavigate({ view: "compose", kind: "workspace" })}>New</Button>
-          ) : null}>
-          {visibleWorkspaces.length > 0 ? (
-            <SmoothDataList>
-              {visibleWorkspaces.map((workspace) => {
-                const privateHidden = shouldObscurePrivateItem(isEffectivelyPrivate(workspace), showPrivateItems);
-                const sessionCount = workspaceSessionCounts.get(workspace.id) ?? 0;
-                return (
-                  <ClankyListRow
-                    key={workspace.id}
-                    title={<WorkspaceIdentity workspace={workspace} iconSize="size-[23px]" className="!gap-3" showProviderIcon={false} />}
-                    meta={<StateText>{`${sessionCount} session${sessionCount === 1 ? "" : "s"}`}</StateText>}
-                    badge={<DestinationIcon name="next" />}
-                    onClick={() => onNavigate({ view: "workspace", workspaceId: workspace.id })}
-                    privateHidden={privateHidden}
-                  />
-                );
-              })}
-            </SmoothDataList>
-          ) : workspacesLoadError ? (
-            <ErrorState
-              title="Could not load workspaces"
-              description={workspacesLoadError}
-              action={<Button disabled={workspacesLoading} onClick={() => void onRetryWorkspaces()}>Retry</Button>}
-            />
-          ) : <EmptyState title="No workspaces" />}
-        </DestinationSection>
+        <div className="min-w-0 space-y-5">
+          <DestinationSection title="Workspaces" icon={<DestinationIcon name="folder" />}
+            actions={getClankyClientCapabilities().workspaceCreation ? (
+              <Button variant="ghost" icon={<DestinationIcon name="plus" />} aria-label="New workspace"
+                onClick={() => onNavigate({ view: "compose", kind: "workspace" })}>New</Button>
+            ) : null}>
+            {visibleWorkspaces.length > 0 ? (
+              <SmoothDataList>
+                {visibleWorkspaces.map(renderWorkspaceRow)}
+              </SmoothDataList>
+            ) : workspacesLoadError ? (
+              <ErrorState
+                title="Could not load workspaces"
+                description={workspacesLoadError}
+                action={<Button disabled={workspacesLoading} onClick={() => void onRetryWorkspaces()}>Retry</Button>}
+              />
+            ) : <EmptyState title="No workspaces" />}
+          </DestinationSection>
+          <SmoothSectionPresence show={archivedWorkspaces.length > 0}>
+            <DestinationSection data-testid="home-archived-workspaces-card" title="Archived workspaces" icon={<DestinationIcon name="folder" />}>
+              <SmoothDataList>
+                {archivedWorkspaces.map(renderWorkspaceRow)}
+              </SmoothDataList>
+            </DestinationSection>
+          </SmoothSectionPresence>
+        </div>
       </OverviewWork>
 
       <SmoothSectionPresence show={otherJobs.length > 0}>
