@@ -62,11 +62,14 @@ export class ChatInteractionService implements ChatInteractionPort {
     this.beginShutdown();
     await withTimeout(Promise.all([
       this.inputOperations.drain(),
+      this.startupOperations.drain(),
       Promise.allSettled([...this.pendingReplies]),
     ]), 5_000, "Chat input shutdown timed out");
   }
   private readonly queuedMessageDrains = new Set<string>();
   private readonly inputOperations = new KeyedOperationQueue();
+  private readonly startupOperations = new KeyedOperationQueue();
+  private readonly inFlightQueuedMessageIds = new Map<string, Set<string>>();
   private readonly pendingReplies = new Set<Promise<unknown>>();
   private readonly state: ChatStatePort;
   private readonly conversation: ChatConversationPort;
@@ -91,7 +94,14 @@ export class ChatInteractionService implements ChatInteractionPort {
     this.session = dependencies.session;
     this.questions = dependencies.questions;
     this.attachments = dependencies.attachments;
-    this.providerLimits = new ChatProviderLimitService(dependencies);
+    this.providerLimits = new ChatProviderLimitService({
+      state: dependencies.state,
+      session: dependencies.session,
+      conversation: {
+        dispatchMessage: (chat, input, options) =>
+          this.serializeStartup(chat.config.id, () => dependencies.conversation.dispatchMessage(chat, input, options)),
+      },
+    });
     this.assertSideChatRetryable = dependencies.assertSideChatRetryable;
     this.retrySideChatBootstrap = dependencies.retrySideChatBootstrap;
   }
@@ -104,41 +114,22 @@ export class ChatInteractionService implements ChatInteractionPort {
     return this.trackReply(() => this.questions.reply(chatId, requestId, reply));
   }
 
-  sendMessage(chatId: string, options: ChatMessageOptions): Promise<Chat> {
-    return this.serializeInput(chatId, () => this.sendMessageUnlocked(chatId, options));
+  async sendMessage(chatId: string, options: ChatMessageOptions): Promise<Chat> {
+    const admitted = await this.admitMessage(chatId, options);
+    return admitted.startup ? await admitted.startup : admitted.chat;
   }
 
-  startMessage(chatId: string, options: ChatMessageOptions): Promise<Chat> {
-    const accepted = Promise.withResolvers<Chat>();
-    let settled = false;
-    const resolveAccepted = (chat: Chat) => {
-      if (settled) return;
-      settled = true;
-      accepted.resolve(chat);
-    };
-    const rejectAccepted = (error: unknown) => {
-      if (settled) return;
-      settled = true;
-      accepted.reject(error);
-    };
-
-    void this.serializeInput(chatId, () =>
-      this.sendMessageUnlocked(chatId, options, { onStartupPersisted: resolveAccepted }),
-    ).then(
-      resolveAccepted,
-      (error) => {
-        if (!settled) {
-          rejectAccepted(error);
-          return;
-        }
+  async startMessage(chatId: string, options: ChatMessageOptions): Promise<Chat> {
+    const admitted = await this.admitMessage(chatId, options);
+    if (admitted.startup) {
+      void admitted.startup.catch((error) => {
         log.warn("Background chat message startup failed", {
           chatId,
           error: error instanceof Error ? error.message : String(error),
         });
-      },
-    );
-
-    return accepted.promise;
+      });
+    }
+    return admitted.chat;
   }
 
   recoverProviderLimit(chatId: string, action: "continue" | "schedule" | "cancel"): Promise<Chat> {
@@ -254,11 +245,17 @@ export class ChatInteractionService implements ChatInteractionPort {
     }
   }
 
-  private async sendMessageUnlocked(
+  private admitMessage(
     chatId: string,
     options: ChatMessageOptions,
-    dispatchOptions: { onStartupPersisted?: (chat: Chat) => void } = {},
-  ): Promise<Chat> {
+  ): Promise<{ chat: Chat; startup?: Promise<Chat> }> {
+    return this.serializeInput(chatId, () => this.admitMessageUnlocked(chatId, options));
+  }
+
+  private async admitMessageUnlocked(
+    chatId: string,
+    options: ChatMessageOptions,
+  ): Promise<{ chat: Chat; startup?: Promise<Chat> }> {
     const chat = await this.state.getChat(chatId);
     if (!chat) {
       throw new Error(`Chat not found: ${chatId}`);
@@ -276,7 +273,7 @@ export class ChatInteractionService implements ChatInteractionPort {
 
     const rawInput = this.normalizeMessageInput(options);
     if (rawInput.submissionId && hasAcceptedChatSubmission(chat, rawInput.submissionId)) {
-      return chat;
+      return { chat };
     }
     const claimResult = rawInput.attachments.length > 0
       ? await attachmentUploadService.claimMessageAttachmentsWithOutcome({
@@ -291,17 +288,18 @@ export class ChatInteractionService implements ChatInteractionPort {
       ...rawInput,
       attachments: claimResult.attachments,
     };
+    let startupDelegated = false;
     try {
       if (needsSideChatBootstrap) {
         const queued = await this.enqueueMessage(chat, input);
         if (shouldRetrySideChatBootstrap && this.retrySideChatBootstrap) {
-          return await this.retrySideChatBootstrap(chatId);
+          return { chat: await this.retrySideChatBootstrap(chatId) };
         }
-        return queued;
+        return { chat: queued };
       }
       const previousLimit = chat.state.harness?.providerLimit;
       if (isChatProviderLimitBlocked(chat.state)) {
-        return await this.enqueueMessage(chat, input);
+        return { chat: await this.enqueueMessage(chat, input) };
       }
       const cancelled = previousLimit
         ? await this.state.mutateState(chatId, (current) => ({
@@ -310,31 +308,44 @@ export class ChatInteractionService implements ChatInteractionPort {
         : chat;
       const activeChat = await this.reactivateDoneChat(cancelled);
       if (this.shouldQueueMessage(activeChat)) {
-        return await this.enqueueMessage(activeChat, input);
+        return { chat: await this.enqueueMessage(activeChat, input) };
       }
 
-      try {
-        return await this.conversation.dispatchMessage(activeChat, input, dispatchOptions);
-      } catch (error) {
-        if (isDomainError(error) && readProviderLimit(error.code, error.details)) {
-          const latest = await this.state.getChat(chatId);
-          if (latest && isChatProviderLimitBlocked(latest.state)) {
-            return latest;
+      startupDelegated = true;
+      const { persisted, completion } = this.startSerializedStartup(chatId, async (onStartupPersisted) => {
+        try {
+          try {
+            return await this.conversation.dispatchMessage(activeChat, input, { onStartupPersisted });
+          } catch (error) {
+            if (isDomainError(error) && readProviderLimit(error.code, error.details)) {
+              const latest = await this.state.getChat(chatId);
+              if (latest && isChatProviderLimitBlocked(latest.state)) {
+                return latest;
+              }
+              throw error;
+            }
+            if (!(error instanceof ChatBusyError)) {
+              throw error;
+            }
+
+            const latest = await this.state.getChat(chatId);
+            if (latest && this.shouldQueueMessage(latest)) {
+              return await this.enqueueMessage(latest, input);
+            }
+            throw error;
           }
+        } catch (error) {
+          await this.revertUnretainedNewlyClaimedBlobs(chatId, claimResult.newlyClaimedBlobIds);
           throw error;
         }
-        if (!(error instanceof ChatBusyError)) {
-          throw error;
-        }
+      });
 
-        const latest = await this.state.getChat(chatId);
-        if (latest && this.shouldQueueMessage(latest)) {
-          return await this.enqueueMessage(latest, input);
-        }
-        throw error;
-      }
+      const persistedChat = await persisted;
+      return { chat: persistedChat, startup: completion };
     } catch (error) {
-      await this.revertUnretainedNewlyClaimedBlobs(chatId, claimResult.newlyClaimedBlobIds);
+      if (!startupDelegated) {
+        await this.revertUnretainedNewlyClaimedBlobs(chatId, claimResult.newlyClaimedBlobIds);
+      }
       throw error;
     }
   }
@@ -360,6 +371,9 @@ export class ChatInteractionService implements ChatInteractionPort {
       const queuedMessages = current.state.queuedMessages ?? [];
       if (current.state.harness?.integrity === "invalid") {
         throw new HarnessError("harness_request_failed", "Input admission history is corrupt.");
+      }
+      if (this.isQueuedMessageInFlight(chatId, queuedMessageId)) {
+        throw new HarnessError("harness_input_unresolved", "This input is currently being sent and cannot be edited as an unsent message.");
       }
       if (current.state.harness?.inputs?.some((receipt) => receipt.admission.inputId === queuedMessageId && receipt.admission.status !== "rejected")) {
         throw new HarnessError("harness_input_unresolved", "This input has unknown native admission and cannot be edited as an unsent message.");
@@ -460,6 +474,9 @@ export class ChatInteractionService implements ChatInteractionPort {
       if (current.state.harness?.integrity === "invalid") {
         throw new HarnessError("harness_request_failed", "Input admission history is corrupt.");
       }
+      if (this.isQueuedMessageInFlight(chatId, queuedMessageId)) {
+        throw new HarnessError("harness_input_unresolved", "This input is currently being sent and cannot be removed as an unsent message.");
+      }
       if (current.state.harness?.inputs?.some((receipt) => receipt.admission.inputId === queuedMessageId && receipt.admission.status !== "rejected")) {
         throw new HarnessError("harness_input_unresolved", "This input has unknown native admission and cannot be removed as an unsent message.");
       }
@@ -519,6 +536,9 @@ export class ChatInteractionService implements ChatInteractionPort {
         const queuedMessages = current.state.queuedMessages ?? [];
         if (current.state.harness?.integrity === "invalid") {
           throw new HarnessError("harness_request_failed", "Input admission history is corrupt.");
+        }
+        if (this.isQueuedMessageInFlight(chatId, queuedMessageId)) {
+          throw new DomainError("queued_message_already_claimed", "This queued message has already been claimed by the parent chat.");
         }
         if (current.state.harness?.inputs?.some((receipt) => receipt.admission.inputId === queuedMessageId && receipt.admission.status !== "rejected")) {
           throw new DomainError("queued_message_already_claimed", "This queued message has already been claimed by the parent chat.");
@@ -728,7 +748,10 @@ export class ChatInteractionService implements ChatInteractionPort {
 
   async drainQueuedMessages(chatId: string): Promise<void> {
     if (this.shuttingDown) return;
-    await this.serializeInput(chatId, () => this.drainQueuedMessagesUnlocked(chatId));
+    const startup = await this.serializeInput(chatId, () => this.admitQueuedMessageDrainUnlocked(chatId));
+    if (startup) {
+      await startup;
+    }
   }
 
   steerQueuedMessage(chatId: string, queuedMessageId: string): Promise<{ chat: Chat; admission: HarnessInputAdmission }> {
@@ -906,6 +929,64 @@ export class ChatInteractionService implements ChatInteractionPort {
     });
   }
 
+  private async serializeStartup<T>(chatId: string, operation: () => Promise<T>): Promise<T> {
+    this.assertAcceptingInput();
+    return this.startupOperations.run(chatId, async () => {
+      this.assertAcceptingInput();
+      return operation();
+    });
+  }
+
+  private startSerializedStartup<T>(
+    chatId: string,
+    run: (onStartupPersisted: (chat: Chat) => void) => Promise<T>,
+  ): { persisted: Promise<Chat | T>; completion: Promise<T> } {
+    const persisted = Promise.withResolvers<Chat | T>();
+    let settled = false;
+    const resolvePersisted = (value: Chat | T) => {
+      if (settled) return;
+      settled = true;
+      persisted.resolve(value);
+    };
+    const rejectPersisted = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      persisted.reject(error);
+    };
+
+    const completion = this.serializeStartup(chatId, () => run(resolvePersisted));
+    completion.then(resolvePersisted, rejectPersisted);
+    completion.catch(() => {});
+
+    return { persisted: persisted.promise, completion };
+  }
+
+  private markQueuedMessagesInFlight(chatId: string, ids: readonly string[]): void {
+    let inFlight = this.inFlightQueuedMessageIds.get(chatId);
+    if (!inFlight) {
+      inFlight = new Set<string>();
+      this.inFlightQueuedMessageIds.set(chatId, inFlight);
+    }
+    for (const id of ids) {
+      inFlight.add(id);
+    }
+  }
+
+  private unmarkQueuedMessagesInFlight(chatId: string, ids: readonly string[]): void {
+    const inFlight = this.inFlightQueuedMessageIds.get(chatId);
+    if (!inFlight) return;
+    for (const id of ids) {
+      inFlight.delete(id);
+    }
+    if (inFlight.size === 0) {
+      this.inFlightQueuedMessageIds.delete(chatId);
+    }
+  }
+
+  private isQueuedMessageInFlight(chatId: string, queuedMessageId: string): boolean {
+    return this.inFlightQueuedMessageIds.get(chatId)?.has(queuedMessageId) === true;
+  }
+
   private normalizeMessageInput(options: ChatMessageOptions): NormalizedChatMessageInput {
     const message = options.message?.trim() ?? "";
     const attachments = options.attachments ?? [];
@@ -981,15 +1062,15 @@ export class ChatInteractionService implements ChatInteractionPort {
     return updated;
   }
 
-  private async drainQueuedMessagesUnlocked(chatId: string): Promise<void> {
-    if (this.shuttingDown) return;
+  private async admitQueuedMessageDrainUnlocked(chatId: string): Promise<Promise<void> | undefined> {
+    if (this.shuttingDown) return undefined;
     if (this.conversation.hasActiveStream(chatId)) {
-      return;
+      return undefined;
     }
 
     const chat = await this.state.getChat(chatId);
     if (!chat || isChatProviderLimitBlocked(chat.state) || this.shouldQueueMessage(chat)) {
-      return;
+      return undefined;
     }
 
     if (chat.state.harness?.integrity === "invalid") throw new HarnessError("harness_request_failed", "Input admission history is corrupt.");
@@ -1002,49 +1083,59 @@ export class ChatInteractionService implements ChatInteractionPort {
         lastActivityAt: createTimestamp(),
       });
       this.state.emitChatUpdated(updated);
-      return;
+      return undefined;
     }
     if (batch.entries.length === 0) {
-      return;
+      return undefined;
     }
 
-    try {
-      const submissionIds = batch.entries
-        .map((entry) => entry.submissionId)
-        .filter((id): id is string => Boolean(id));
-      await this.conversation.dispatchMessage(
-        chat,
-        {
-          message: batch.message,
-          attachments: batch.attachments,
-          transcriptMessage: batch.entries[0]?.transcriptMessage,
-          clientId: batch.entries[0]?.clientId,
-          ...(submissionIds.length > 0 ? { submissionIds } : {}),
-        },
-        {
-          clearQueuedMessageIds: batch.entries.map((entry) => entry.id),
-          requeueOnLimit: batch.entries,
-        },
-      );
-    } catch (error) {
-      if (error instanceof ChatBusyError) return;
-      const latestChat = await this.state.getChat(chatId);
-      if (latestChat) {
-        const binding = latestChat.state.session?.binding;
-        if (isDomainError(error) && error.code === "harness_transport_closed"
-          && binding) {
-          log.warn("Queued chat admission lost its native transport; preserving recovery state", { chatId });
-          return;
+    const submissionIds = batch.entries
+      .map((entry) => entry.submissionId)
+      .filter((id): id is string => Boolean(id));
+    const queuedMessageIds = batch.entries.map((entry) => entry.id);
+    this.markQueuedMessagesInFlight(chatId, queuedMessageIds);
+    const { persisted, completion } = this.startSerializedStartup<void>(chatId, async (onStartupPersisted) => {
+      try {
+        await this.conversation.dispatchMessage(
+          chat,
+          {
+            message: batch.message,
+            attachments: batch.attachments,
+            transcriptMessage: batch.entries[0]?.transcriptMessage,
+            clientId: batch.entries[0]?.clientId,
+            ...(submissionIds.length > 0 ? { submissionIds } : {}),
+          },
+          {
+            clearQueuedMessageIds: queuedMessageIds,
+            requeueOnLimit: batch.entries,
+            onStartupPersisted,
+          },
+        );
+      } catch (error) {
+        if (error instanceof ChatBusyError) return;
+        const latestChat = await this.state.getChat(chatId);
+        if (latestChat) {
+          const binding = latestChat.state.session?.binding;
+          if (isDomainError(error) && error.code === "harness_transport_closed"
+            && binding) {
+            log.warn("Queued chat admission lost its native transport; preserving recovery state", { chatId });
+            return;
+          }
+          if (isDomainError(error) && readProviderLimit(error.code, error.details)) {
+            log.info("Queued chat dispatch blocked by provider limit; preserving pending input", { chatId, code: error.code });
+            return;
+          }
+          const message = `Failed to send queued chat messages: ${String(error)}`;
+          log.error(message, { chatId });
+          await this.state.markChatError(latestChat, message, isDomainError(error) ? error.code : undefined);
         }
-        if (isDomainError(error) && readProviderLimit(error.code, error.details)) {
-          log.info("Queued chat dispatch blocked by provider limit; preserving pending input", { chatId, code: error.code });
-          return;
-        }
-        const message = `Failed to send queued chat messages: ${String(error)}`;
-        log.error(message, { chatId });
-        await this.state.markChatError(latestChat, message, isDomainError(error) ? error.code : undefined);
+      } finally {
+        this.unmarkQueuedMessagesInFlight(chatId, queuedMessageIds);
       }
-    }
+    });
+
+    await persisted;
+    return completion;
   }
 
   private async upsertPermissionRequest(chat: Chat, request: ChatPermissionRequest): Promise<Chat> {

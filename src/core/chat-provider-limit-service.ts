@@ -31,7 +31,7 @@ export class ChatProviderLimitService {
   constructor(private readonly dependencies: {
     state: ChatStatePort;
     session: ChatSessionPort;
-    conversation: ChatConversationPort;
+    conversation: Pick<ChatConversationPort, "dispatchMessage">;
   }) {}
 
   async syncForPreference(chatId: string, enabled: boolean): Promise<Chat | null> {
