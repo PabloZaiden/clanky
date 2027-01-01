@@ -26,6 +26,7 @@ interface ComposerModelSelectorProps {
   onDiscoveredVariants: (baseKey: string, variants: string[]) => void;
   loading: boolean;
   disabled: boolean;
+  showCurrentModelOption?: boolean;
 }
 
 export const ComposerModelSelector = memo(function ComposerModelSelector({
@@ -39,6 +40,7 @@ export const ComposerModelSelector = memo(function ComposerModelSelector({
   onDiscoveredVariants,
   loading,
   disabled,
+  showCurrentModelOption = true,
 }: ComposerModelSelectorProps) {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
@@ -47,14 +49,18 @@ export const ComposerModelSelector = memo(function ComposerModelSelector({
   const locked = disabled || loading;
   const selected = value || currentModelKey;
   const selectedParsed = parseModelKey(selected);
-  const currentParsed = parseModelKey(currentModelKey);
+  const currentParsed = showCurrentModelOption ? parseModelKey(currentModelKey) : null;
   const selectedBaseKey = selectedParsed
     ? makeBaseModelKey(selectedParsed.providerID, selectedParsed.modelID)
     : "";
   const currentBaseKey = currentParsed
     ? makeBaseModelKey(currentParsed.providerID, currentParsed.modelID)
     : "";
-  const label = getBaseModelDisplayName(models, selected);
+  const label = !selected && loading
+    ? "Loading…"
+    : !selected && !showCurrentModelOption && models.length === 0
+      ? "No models"
+      : getBaseModelDisplayName(models, selected);
 
   useEffect(() => {
     if (locked) setPending(null);
@@ -99,7 +105,7 @@ export const ComposerModelSelector = memo(function ComposerModelSelector({
       selectedParsed?.variant ?? "",
     );
     const nextKey = makeModelKey(model.providerID, model.modelID, nextVariant);
-    onChange(nextKey === currentModelKey ? "" : nextKey);
+    onChange(showCurrentModelOption && nextKey === currentModelKey ? "" : nextKey);
     close();
   }
 
@@ -138,19 +144,22 @@ export const ComposerModelSelector = memo(function ComposerModelSelector({
       </button>
       <Modal isOpen={open} onClose={close} title="Model" className="clanky-chat-sheet">
         <div className="clanky-composer-choices">
-          <button type="button" aria-pressed={selectedBaseKey === currentBaseKey} disabled={locked}
-            onClick={chooseCurrentBaseModel}>
-            <SlidersIcon size="h-5 w-5" />
-            <span className="min-w-0 [overflow-wrap:anywhere]">
-              {getBaseModelDisplayName(models, currentModelKey)}
-              <small>Current model</small>
-            </span>
-          </button>
+          {showCurrentModelOption ? (
+            <button type="button" aria-pressed={selectedBaseKey === currentBaseKey} disabled={locked}
+              onClick={chooseCurrentBaseModel}>
+              <SlidersIcon size="h-5 w-5" />
+              <span className="min-w-0 [overflow-wrap:anywhere]">
+                {getBaseModelDisplayName(models, currentModelKey)}
+                <small>Current model</small>
+              </span>
+            </button>
+          ) : null}
           {loading ? <p role="status">Loading models…</p> : models.length === 0 ? (
             <p role="status">No models available</p>
           ) : [...connectedProviders, ...disconnectedProviders].map((provider) => {
             const entries = (modelsByProvider[provider] ?? []).filter(
-              (model) => makeBaseModelKey(model.providerID, model.modelID) !== currentBaseKey,
+              (model) => !showCurrentModelOption
+                || makeBaseModelKey(model.providerID, model.modelID) !== currentBaseKey,
             );
             if (!entries.length) return null;
             return (

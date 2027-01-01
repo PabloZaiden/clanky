@@ -1,6 +1,7 @@
 import { clientScopedStorageKey, getClientStorageScope } from "@/platform/web/client-session";
 import { getDemoStorage } from "@/client-sdk/demo/storage";
 import { createLogger } from "@pablozaiden/webapp/web";
+import type { ModelConfig } from "@/shared";
 import { decodeCollaborationResourceReference } from "../shared/collaboration-reference";
 
 const log = createLogger("homeComposerDrafts");
@@ -12,6 +13,7 @@ const HOME_COMPOSER_DRAFT_DEBOUNCE_MS = 400;
 export interface HomeComposerDraftData {
   message: string;
   workspaceId: string | null;
+  model?: ModelConfig | null;
   memoryOnly?: boolean;
 }
 
@@ -19,6 +21,7 @@ interface StoredHomeComposerDraft {
   version: typeof HOME_COMPOSER_DRAFT_VERSION;
   message: string;
   workspaceId?: string;
+  model?: ModelConfig;
 }
 
 export interface HomeComposerDraftPersistence {
@@ -36,12 +39,26 @@ let draftRevision = 0;
 let nextPersistenceOwnerId = 0;
 const externalClearListeners = new Set<{ ownerId: number; scope: string; listener: () => void }>();
 
+function normalizeModel(input: ModelConfig | null | undefined): ModelConfig | null {
+  if (!input) return null;
+  const providerID = input.providerID.trim();
+  const modelID = input.modelID.trim();
+  if (!providerID || !modelID) return null;
+  return {
+    providerID,
+    modelID,
+    variant: typeof input.variant === "string" ? input.variant : "",
+  };
+}
+
 function normalizeDraft(input: HomeComposerDraftData): HomeComposerDraftData {
   const workspaceId = input.workspaceId?.trim() ? input.workspaceId.trim() : null;
+  const model = workspaceId ? normalizeModel(input.model) : null;
   const memoryOnly = Boolean(input.memoryOnly) || isSharedWorkspace(workspaceId);
   return {
     message: input.message,
     workspaceId,
+    ...(model ? { model } : {}),
     ...(memoryOnly ? { memoryOnly: true } : {}),
   };
 }
@@ -84,6 +101,20 @@ function removeStoredDraft(storage: Storage, storageKey: string): void {
   }
 }
 
+function isValidStoredModel(value: unknown): value is ModelConfig {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate["providerID"] === "string"
+    && candidate["providerID"].trim().length > 0
+    && typeof candidate["modelID"] === "string"
+    && candidate["modelID"].trim().length > 0
+    && typeof candidate["variant"] === "string"
+  );
+}
+
 function isStoredHomeComposerDraft(value: unknown): value is StoredHomeComposerDraft {
   if (!value || typeof value !== "object") {
     return false;
@@ -100,6 +131,9 @@ function isStoredHomeComposerDraft(value: unknown): value is StoredHomeComposerD
     candidate["workspaceId"] !== undefined
     && (typeof candidate["workspaceId"] !== "string" || candidate["workspaceId"].trim().length === 0)
   ) {
+    return false;
+  }
+  if (candidate["model"] !== undefined && !isValidStoredModel(candidate["model"])) {
     return false;
   }
   return true;
@@ -143,6 +177,7 @@ export function getStoredHomeComposerDraft(): HomeComposerDraftData | null {
     const normalized = normalizeDraft({
       message: parsed.message,
       workspaceId: parsed.workspaceId ?? null,
+      model: parsed.model ?? null,
     });
     if (isSharedWorkspace(normalized.workspaceId) || isDraftEmpty(normalized)) {
       removeStoredDraft(storage, storageKey);
@@ -194,6 +229,7 @@ function persistHomeComposerDraft(normalized: HomeComposerDraftData): void {
     version: HOME_COMPOSER_DRAFT_VERSION,
     message: normalized.message,
     ...(normalized.workspaceId ? { workspaceId: normalized.workspaceId } : {}),
+    ...(normalized.workspaceId && normalized.model ? { model: normalized.model } : {}),
   };
 
   try {
