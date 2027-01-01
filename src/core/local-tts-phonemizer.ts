@@ -360,15 +360,167 @@ export function detectLocalSpeechLanguage(text: string): VoiceLanguageHint {
 const SPEECH_PUNCTUATION_PATTERN = /([!?…—;¿¡]|(?<!\d):|:(?!\d)|(?<!\d),|,(?!\d)|\.(?![A-Za-z0-9ÁÉÍÓÚÜÑáéíóúüñ]))+/g;
 const KOKORO_PUNCTUATION_PRIORITY = ["?", "!", "…", ".", ";", ":", "—", ","] as const;
 
+function stripMarkdownLinksAndImages(input: string): string {
+  let out = "";
+  let i = 0;
+
+  while (i < input.length) {
+    const isImage = input[i] === "!" && input[i + 1] === "[";
+    if (!isImage && input[i] !== "[") {
+      out += input[i];
+      i++;
+      continue;
+    }
+
+    const labelStart = isImage ? i + 2 : i + 1;
+    let labelEnd = -1;
+    let bracketDepth = 1;
+    for (let j = labelStart; j < input.length; j++) {
+      const ch = input[j];
+      if (ch === "\\" && j + 1 < input.length) {
+        j++;
+        continue;
+      }
+      if (ch === "[") {
+        bracketDepth++;
+      } else if (ch === "]") {
+        bracketDepth--;
+        if (bracketDepth === 0) {
+          labelEnd = j;
+          break;
+        }
+      }
+    }
+
+    if (labelEnd === -1 || input[labelEnd + 1] !== "(") {
+      out += input[i];
+      i++;
+      continue;
+    }
+
+    let destStart = labelEnd + 2;
+    while (destStart < input.length && (input[destStart] === " " || input[destStart] === "\t")) {
+      destStart++;
+    }
+
+    let destEnd = -1;
+    let parenDepth = 1;
+    let inAngle = input[destStart] === "<";
+    for (let j = inAngle ? destStart + 1 : destStart; j < input.length; j++) {
+      const ch = input[j];
+      if (ch === "\\" && j + 1 < input.length) {
+        j++;
+        continue;
+      }
+      if (inAngle) {
+        if (ch === ">") {
+          inAngle = false;
+        }
+        continue;
+      }
+      if (ch === "(") {
+        parenDepth++;
+      } else if (ch === ")") {
+        parenDepth--;
+        if (parenDepth === 0) {
+          destEnd = j;
+          break;
+        }
+      }
+    }
+
+    if (destEnd === -1) {
+      out += input[i];
+      i++;
+      continue;
+    }
+
+    const label = input.slice(labelStart, labelEnd);
+    out += stripMarkdownLinksAndImages(label);
+    i = destEnd + 1;
+  }
+
+  return out;
+}
+
+function protectMarkdownCodeSpans(text: string): {
+  prose: string;
+  restore: (normalized: string) => string;
+} {
+  let sentinel = "\uE000";
+  while (text.includes(sentinel)) {
+    sentinel += "\uE001";
+  }
+
+  const codeSpans: string[] = [];
+  let prose = "";
+  let i = 0;
+
+  while (i < text.length) {
+    if (text[i] !== "`") {
+      prose += text[i];
+      i++;
+      continue;
+    }
+
+    let tickCount = 0;
+    while (i + tickCount < text.length && text[i + tickCount] === "`") {
+      tickCount++;
+    }
+
+    const contentStart = i + tickCount;
+    let closeIndex = -1;
+    let j = contentStart;
+    while (j < text.length) {
+      if (text[j] !== "`") {
+        j++;
+        continue;
+      }
+      let runLength = 0;
+      while (j + runLength < text.length && text[j + runLength] === "`") {
+        runLength++;
+      }
+      if (runLength === tickCount) {
+        closeIndex = j;
+        break;
+      }
+      j += runLength;
+    }
+
+    if (closeIndex === -1) {
+      i = contentStart;
+      continue;
+    }
+
+    let inner = text.slice(contentStart, closeIndex);
+    const lineStart = text.lastIndexOf("\n", i - 1) + 1;
+    const isAtLineStart = /^[ \t]*$/.test(text.slice(lineStart, i));
+    if (tickCount >= 3 && isAtLineStart && /\r?\n/.test(inner)) {
+      // Strip fenced-block language header only when at line start and followed by a newline.
+      inner = inner.replace(/^[^\r\n]*\r?\n/, "");
+    }
+    const slot = codeSpans.push(inner.trim()) - 1;
+    prose += `${sentinel}${slot}${sentinel}`;
+    i = closeIndex + tickCount;
+  }
+
+  const restorePattern = new RegExp(
+    `${sentinel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\d+)${sentinel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
+    "g",
+  );
+  return {
+    prose,
+    restore: (normalized: string) => normalized.replace(restorePattern, (_match, idx) => codeSpans[Number(idx)] ?? ""),
+  };
+}
+
 export function normalizeSpeechText(text: string): string {
-  return text
-    .replace(/```[\s\S]*?```/g, (block) => block.replace(/^```[^\n]*\n?|\n?```$/g, " "))
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/`+/g, "")
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+  const { prose, restore } = protectMarkdownCodeSpans(text);
+  const normalizedProse = stripMarkdownLinksAndImages(prose)
     .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, "$2")
-    .replace(/(^|[\s(])\*([^*\s][^*]*?)\*(?=$|[\s.,!?;:)])/g, "$1$2")
+    .replace(/(^|[\s(])\*([^*\s][^*]*?)\*(?=$|[\s.,!?;:)])/g, "$1$2");
+
+  return restore(normalizedProse)
     .replace(/(^|\s)#(?=\d)/g, "$1")
     .replace(/\.{3,}/g, "…")
     .replace(/\s+[–—-]+\s+/g, " — ")
@@ -401,8 +553,8 @@ function splitPunctuationSegments(chunkText: string): Array<{ text: string; punc
       segments.push({ text, punct });
     } else if (punct) {
       const previous = segments[segments.length - 1];
-      if (previous && !previous.punct) {
-        previous.punct = punct;
+      if (previous) {
+        previous.punct = selectStrongestKokoroPunctuation(previous.punct + punct);
       }
     }
   }
