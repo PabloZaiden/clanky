@@ -108,6 +108,39 @@ export class ChatInteractionService implements ChatInteractionPort {
     return this.serializeInput(chatId, () => this.sendMessageUnlocked(chatId, options));
   }
 
+  startMessage(chatId: string, options: ChatMessageOptions): Promise<Chat> {
+    const accepted = Promise.withResolvers<Chat>();
+    let settled = false;
+    const resolveAccepted = (chat: Chat) => {
+      if (settled) return;
+      settled = true;
+      accepted.resolve(chat);
+    };
+    const rejectAccepted = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      accepted.reject(error);
+    };
+
+    void this.serializeInput(chatId, () =>
+      this.sendMessageUnlocked(chatId, options, { onStartupPersisted: resolveAccepted }),
+    ).then(
+      resolveAccepted,
+      (error) => {
+        if (!settled) {
+          rejectAccepted(error);
+          return;
+        }
+        log.warn("Background chat message startup failed", {
+          chatId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      },
+    );
+
+    return accepted.promise;
+  }
+
   recoverProviderLimit(chatId: string, action: "continue" | "schedule" | "cancel"): Promise<Chat> {
     return this.serializeInput(chatId, () => this.providerLimits.recover(chatId, action));
   }
@@ -221,7 +254,11 @@ export class ChatInteractionService implements ChatInteractionPort {
     }
   }
 
-  private async sendMessageUnlocked(chatId: string, options: ChatMessageOptions): Promise<Chat> {
+  private async sendMessageUnlocked(
+    chatId: string,
+    options: ChatMessageOptions,
+    dispatchOptions: { onStartupPersisted?: (chat: Chat) => void } = {},
+  ): Promise<Chat> {
     const chat = await this.state.getChat(chatId);
     if (!chat) {
       throw new Error(`Chat not found: ${chatId}`);
@@ -277,7 +314,7 @@ export class ChatInteractionService implements ChatInteractionPort {
       }
 
       try {
-        return await this.conversation.dispatchMessage(activeChat, input);
+        return await this.conversation.dispatchMessage(activeChat, input, dispatchOptions);
       } catch (error) {
         if (isDomainError(error) && readProviderLimit(error.code, error.details)) {
           const latest = await this.state.getChat(chatId);

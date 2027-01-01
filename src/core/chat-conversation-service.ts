@@ -472,6 +472,7 @@ export class ChatConversationService implements ChatConversationPort {
       if (options.clearQueuedMessageIds || (!deferInitialAppend && mergedSubmissionIds?.length)) {
         this.state.emitChatUpdated(current);
       }
+      options.onStartupPersisted?.(current);
 
       let workingDirectory: ChatDirectoryResolution | undefined;
       if (isExecutionHostChat(current)) {

@@ -141,6 +141,7 @@ export interface DispatchMessageOptions {
   deferUntilAccepted?: boolean;
   requeueOnLimit?: readonly QueuedChatMessage[];
   isProviderContinuation?: boolean;
+  onStartupPersisted?: (chat: Chat) => void;
 }
 
 export type ChatConfigUpdates = Partial<
@@ -390,6 +391,7 @@ export interface ChatInteractionPort {
   reconcileQueuedMessage(chatId: string, queuedMessageId: string): Promise<{ chat: Chat; admission: HarnessInputAdmission }>;
   steerQueuedMessage(chatId: string, queuedMessageId: string): Promise<{ chat: Chat; admission: HarnessInputAdmission }>;
   sendMessage(chatId: string, options: ChatMessageOptions): Promise<Chat>;
+  startMessage(chatId: string, options: ChatMessageOptions): Promise<Chat>;
   enqueueMessageOnly(chatId: string, options: ChatMessageOptions): Promise<Chat>;
   editQueuedMessage(chatId: string, queuedMessageId: string): Promise<{ chat: Chat; queuedMessage: QueuedChatMessage } | null>;
   removeQueuedMessage(chatId: string, queuedMessageId: string): Promise<Chat | null>;
