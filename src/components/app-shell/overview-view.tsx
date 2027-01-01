@@ -347,8 +347,10 @@ export function OverviewView({
     [visibleWorkspaces],
   );
   const quickChatWorkspace = useMemo(
-    () => writableWorkspaces.find((workspace) => workspace.id === quickChatSettings.workspaceId) ?? null,
-    [quickChatSettings.workspaceId, writableWorkspaces],
+    () => allWorkspaces.find(
+      (workspace) => workspace.id === quickChatSettings.workspaceId && !isWorkspaceReadOnly(workspace),
+    ) ?? null,
+    [allWorkspaces, quickChatSettings.workspaceId],
   );
   const quickChatConfigured = Boolean(
     homeDispatches.available
@@ -616,7 +618,7 @@ export function OverviewView({
   const homeDispatchAttentionItems = useMemo(
     () => buildHomeDispatchAttentionNodes({
       dispatches: presented.homeDispatches,
-      workspaces: visibleWorkspaces,
+      workspaces: allWorkspaces,
       chatsById,
       showPrivateItems,
       busyIds: homeDispatches.busyIds,
@@ -643,6 +645,7 @@ export function OverviewView({
       },
     }),
     [
+      allWorkspaces,
       chatsById,
       extraWorkspaceIdsByChoice,
       handleCancelDispatch,
@@ -656,7 +659,6 @@ export function OverviewView({
       presented.homeDispatches,
       quickChatConfigured,
       showPrivateItems,
-      visibleWorkspaces,
     ],
   );
 
