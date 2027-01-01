@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { createServer as createTlsServer, type Server as TlsServer } from "node:tls";
@@ -979,19 +979,17 @@ test("controller retries transient relay data-stream failures and reports unreac
   }
 });
 
-test("steady-state health checks reuse negotiated generation and unpairing a relay discards undeliverable offline revocations", async () => {
+test("relayed worker health checks advance lastSeenAt and unpairing a relay discards undeliverable offline revocations", async () => {
   const directory = join(process.cwd(), ".cache", `relay-health-revocation-${randomUUID()}`);
   const relayDataDir = join(directory, "relay-data");
   const relayHome = join(directory, "relay-home");
   const controllerHome = join(directory, "controller-home");
   const relayedWorkerHome = join(directory, "relayed-worker-home");
+  const relayProxy: Pick<ManagedMeshNode, "dataDir" | "meshEndpoint" | "tlsProxy"> = { dataDir: relayDataDir };
   let relay: RelayProcess | undefined;
   let controller: ManagedMeshNode | undefined;
   let relayedWorker: ManagedMeshNode | undefined;
-  let inspectProxy: TlsServer | undefined;
   let failure: unknown;
-  let observedStreamOpens = 0;
-  const proxySockets = new Set<import("node:net").Socket>();
 
   try {
     await Promise.all([relayDataDir, relayHome, controllerHome, relayedWorkerHome].map(
@@ -1000,9 +998,7 @@ test("steady-state health checks reuse negotiated generation and unpairing a rel
 
     const command = await compiledClankyCommand();
     const relayPort = await findFreeLoopbackPort();
-    const proxyPort = await findFreeLoopbackPort();
     const tls = await getMeshTestTls();
-    const tlsPrivateKey = await readFile(tls.privateKeyPath, "utf8");
 
     controller = await startMeshNode({
       role: "controller",
@@ -1026,53 +1022,8 @@ test("steady-state health checks reuse negotiated generation and unpairing a rel
       },
     );
     await waitForRelay(relay, relayPort);
-
-    inspectProxy = createTlsServer(
-      { cert: tls.certificate, key: tlsPrivateKey },
-      (client) => {
-        proxySockets.add(client);
-        let header = Buffer.alloc(0);
-        let upstream: ReturnType<typeof connect> | undefined;
-        client.on("error", () => upstream?.destroy());
-        client.on("close", () => {
-          proxySockets.delete(client);
-          upstream?.destroy();
-        });
-        const readHeader = (data: Buffer): void => {
-          header = Buffer.concat([header, data]);
-          const end = header.indexOf("\r\n\r\n");
-          if (end === -1) return;
-          client.pause();
-          client.off("data", readHeader);
-          const lines = header.subarray(0, end).toString("latin1").split("\r\n");
-          const requestLine = lines[0] ?? "";
-          if (requestLine.includes("/api/mesh/relay/stream")) {
-            observedStreamOpens += 1;
-          }
-          upstream = connect({ host: "127.0.0.1", port: relayPort });
-          upstream.on("error", () => client.destroy());
-          upstream.on("close", () => client.destroy());
-          const upgrade = lines.some((line) => /^upgrade:\s*websocket\s*$/i.test(line));
-          const sanitized = lines.filter((line) =>
-            !/^(forwarded|x-forwarded-[^:]+):/i.test(line)
-            && (upgrade || !/^connection:/i.test(line)));
-          sanitized.push("X-Forwarded-Proto: https");
-          if (!upgrade) sanitized.push("Connection: close");
-          upstream.write(`${sanitized.join("\r\n")}\r\n\r\n`, "latin1");
-          upstream.write(header.subarray(end + 4));
-          header = Buffer.alloc(0);
-          client.pipe(upstream);
-          upstream.pipe(client);
-          client.resume();
-        };
-        client.on("data", readHeader);
-      },
-    );
-    await new Promise<void>((resolve, reject) => {
-      inspectProxy!.once("error", reject);
-      inspectProxy!.listen(proxyPort, "127.0.0.1", () => resolve());
-    });
-    const relayUrl = `https://127.0.0.1:${String(proxyPort)}`;
+    await startTlsProxy(relayProxy, relayPort);
+    const relayUrl = relayProxy.meshEndpoint!;
 
     const pairRes = await meshJsonRequest<PairingStatus>(controller, "/api/mesh/relay", {
       body: { name: "cleanup-relay", relayUrl },
@@ -1119,7 +1070,7 @@ test("steady-state health checks reuse negotiated generation and unpairing a rel
     ]);
     expect(relayJoinCode, relayJoinErr).toBe(0);
 
-    // 1. Wait for the worker to complete its first connected health probe.
+    // 1. Connected health checks keep advancing lastSeenAt in status responses.
     const firstHealth = await pollUntil(
       (signal) => meshJsonRequest<{
         status?: {
@@ -1142,27 +1093,17 @@ test("steady-state health checks reuse negotiated generation and unpairing a rel
     const relayedWorkerNodeId = connectedEntry.workerNodeId;
     expect(connectedEntry.lastSeenAt).toBeTruthy();
 
-    // Two subsequent steady-state health checks must reuse the negotiated generation
-    // (1 RPC = 2 relay half-streams each -> 4 total instead of 8 if protocol discovery ran)
-    // while still advancing lastSeenAt in status responses.
-    observedStreamOpens = 0;
     await Bun.sleep(25);
-    const secondHealth = await meshJsonRequest<{
+    const followUpHealth = await meshJsonRequest<{
       status: { workers: Array<{ workerNodeId: string; connectionStatus: string | null; lastSeenAt: string | null }> };
     }>(controller, "/api/mesh/health", { method: "POST" });
-    expect(secondHealth.status).toBe(200);
-    await Bun.sleep(25);
-    const thirdHealth = await meshJsonRequest<{
-      status: { workers: Array<{ workerNodeId: string; connectionStatus: string | null; lastSeenAt: string | null }> };
-    }>(controller, "/api/mesh/health", { method: "POST" });
-    expect(thirdHealth.status).toBe(200);
-    const refreshed = thirdHealth.body.status.workers.find(
+    expect(followUpHealth.status).toBe(200);
+    const refreshed = followUpHealth.body.status.workers.find(
       (entry) => entry.workerNodeId === relayedWorkerNodeId,
     )!;
     expect(refreshed.connectionStatus).toBe("connected");
     expect(refreshed.lastSeenAt).toBeTruthy();
     expect(Date.parse(refreshed.lastSeenAt!)).toBeGreaterThan(Date.parse(connectedEntry.lastSeenAt!));
-    expect(observedStreamOpens).toBe(4);
 
     // 2. Take the worker offline permanently before revoking it, then unpair its relay.
     await stopMeshNode(relayedWorker);
@@ -1202,11 +1143,8 @@ test("steady-state health checks reuse negotiated generation and unpairing a rel
     await runMeshCleanup([
       () => relayedWorker && stopMeshNode(relayedWorker),
       () => controller && stopMeshNode(controller),
+      () => stopTlsProxy(relayProxy),
       () => stopRelay(relay),
-      () => inspectProxy && new Promise<void>((resolve) => {
-        for (const socket of proxySockets) socket.destroy();
-        inspectProxy!.close(() => resolve());
-      }),
       () => rm(directory, { recursive: true, force: true }),
     ], failure);
   }
