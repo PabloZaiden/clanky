@@ -1,4 +1,5 @@
 import { availableParallelism, tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 
@@ -23,6 +24,7 @@ interface TestResult {
 }
 
 const rootDirectory = `${import.meta.dir}/..`;
+const activeSetup = new Set<Promise<void>>();
 const activeWorkers = new Set<Bun.Subprocess>();
 const activeDirectories = new Set<string>();
 let interruptingSignal: NodeJS.Signals | null = null;
@@ -162,27 +164,49 @@ function forceKillActiveWorkers(): void {
   }
 }
 
+function removeActiveDirectoriesSync(): void {
+  for (const directory of activeDirectories) {
+    try {
+      rmSync(directory, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup during process exit.
+    }
+  }
+  activeDirectories.clear();
+}
+
 function installRunnerSignalHandlers(): void {
-  process.on("exit", forceKillActiveWorkers);
+  process.on("exit", () => {
+    forceKillActiveWorkers();
+    removeActiveDirectoriesSync();
+  });
   for (const signal of TERMINATION_SIGNALS) {
     const handler = (): void => {
       if (interruptingSignal !== null) {
         forceKillActiveWorkers();
+        removeActiveDirectoriesSync();
         const code = signal === "SIGHUP" ? 1 : signal === "SIGINT" ? 2 : 15;
         process.exit(128 + code);
       }
       interruptingSignal = signal;
-      const workers = [...activeWorkers];
-      for (const worker of workers) {
-        if (worker.exitCode === null && worker.signalCode === null) {
-          try {
-            worker.kill("SIGTERM");
-          } catch {
-            // Worker already exited.
+      const sendTerm = (workers: readonly Bun.Subprocess[]): void => {
+        for (const worker of workers) {
+          if (worker.exitCode === null && worker.signalCode === null) {
+            try {
+              worker.kill("SIGTERM");
+            } catch {
+              // Worker already exited.
+            }
           }
         }
-      }
+      };
+      sendTerm([...activeWorkers]);
       void (async () => {
+        if (activeSetup.size > 0) {
+          await Promise.allSettled([...activeSetup]);
+        }
+        const workers = [...activeWorkers];
+        sendTerm(workers);
         if (workers.length > 0) {
           await Promise.race([
             Promise.allSettled(workers.map((worker) => worker.exited)),
@@ -287,28 +311,24 @@ async function runFile(
     ...(testNamePattern !== undefined ? ["-t", testNamePattern] : []),
     file,
   ];
-  const directory = await mkdtemp(join(tmpdir(), "clanky-test-environment-"));
-  activeDirectories.add(directory);
-  const home = join(directory, "home");
-  await mkdir(home, { mode: 0o700 });
-  const environment: Record<string, string> = {};
-  for (const name of ["PATH", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "TZ", "SYSTEMROOT", "WINDIR"]) {
-    const value = process.env[name];
-    if (value !== undefined) environment[name] = value;
-  }
-  Object.assign(environment, {
-    HOME: home,
-    XDG_CONFIG_HOME: join(home, ".config"),
-    XDG_DATA_HOME: join(home, ".local", "share"),
-    XDG_CACHE_HOME: join(home, ".cache"),
-    XDG_STATE_HOME: join(home, ".local", "state"),
-    CLANKY_DATA_DIR: join(directory, "data"),
-    CLANKY_E2E_PORT_RANGE: portRange,
-    CLANKY_LOG_LEVEL: process.env["CLANKY_LOG_LEVEL"] ?? "fatal",
-  });
+  let directory: string | undefined;
   let processHandle: Bun.Subprocess | undefined;
   try {
-    if (interruptingSignal !== null) {
+    const setup = (async () => {
+      directory = await mkdtemp(join(tmpdir(), "clanky-test-environment-"));
+      activeDirectories.add(directory);
+      if (interruptingSignal !== null) {
+        return;
+      }
+      await mkdir(join(directory, "home"), { mode: 0o700 });
+    })();
+    activeSetup.add(setup);
+    try {
+      await setup;
+    } finally {
+      activeSetup.delete(setup);
+    }
+    if (interruptingSignal !== null || directory === undefined) {
       return {
         file,
         exitCode: 1,
@@ -316,6 +336,22 @@ async function runFile(
         elapsedMs: performance.now() - startedAt,
       };
     }
+    const home = join(directory, "home");
+    const environment: Record<string, string> = {};
+    for (const name of ["PATH", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "TZ", "SYSTEMROOT", "WINDIR"]) {
+      const value = process.env[name];
+      if (value !== undefined) environment[name] = value;
+    }
+    Object.assign(environment, {
+      HOME: home,
+      XDG_CONFIG_HOME: join(home, ".config"),
+      XDG_DATA_HOME: join(home, ".local", "share"),
+      XDG_CACHE_HOME: join(home, ".cache"),
+      XDG_STATE_HOME: join(home, ".local", "state"),
+      CLANKY_DATA_DIR: join(directory, "data"),
+      CLANKY_E2E_PORT_RANGE: portRange,
+      CLANKY_LOG_LEVEL: process.env["CLANKY_LOG_LEVEL"] ?? "fatal",
+    });
     const spawned = Bun.spawn({
       cmd: command,
       cwd: rootDirectory,
@@ -340,8 +376,10 @@ async function runFile(
     if (processHandle !== undefined) {
       activeWorkers.delete(processHandle);
     }
-    await rm(directory, { recursive: true, force: true });
-    activeDirectories.delete(directory);
+    if (directory !== undefined) {
+      await rm(directory, { recursive: true, force: true });
+      activeDirectories.delete(directory);
+    }
   }
 }
 
