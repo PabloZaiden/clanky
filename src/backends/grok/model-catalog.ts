@@ -21,6 +21,32 @@ export interface NormalizedGrokModel {
   maxOutputTokens?: number;
 }
 
+const EFFORT_INTENSITY_RANK: Readonly<Record<string, number>> = {
+  none: 0,
+  minimal: 1,
+  low: 2,
+  medium: 3,
+  high: 4,
+  xhigh: 5,
+  max: 6,
+};
+
+function sortReasoningEfforts(efforts: readonly string[]): string[] {
+  return efforts
+    .map((value, index) => ({
+      value,
+      index,
+      rank: EFFORT_INTENSITY_RANK[value.toLowerCase()],
+    }))
+    .sort((a, b) => {
+      if (a.rank !== undefined && b.rank !== undefined) return a.rank - b.rank;
+      if (a.rank !== undefined) return -1;
+      if (b.rank !== undefined) return 1;
+      return a.index - b.index;
+    })
+    .map((entry) => entry.value);
+}
+
 function formatEffortLabel(effort: string): string {
   if (effort === "xhigh") return "Extra high";
   return effort.charAt(0).toUpperCase() + effort.slice(1);
@@ -57,7 +83,7 @@ function extractReasoningEfforts(
       }
     }
   }
-  return { efforts, defaultEffort };
+  return { efforts: sortReasoningEfforts(efforts), defaultEffort };
 }
 
 function normalizeModel(raw: GrokModelInfoWire): NormalizedGrokModel {
@@ -125,9 +151,13 @@ export class GrokModelCatalog {
     if (!Array.isArray(options) || options.length === 0) return;
     const modelOption = options.find((opt) => opt.id === "model" || opt.category === "model");
     const effortOption = options.find((opt) => opt.id === "reasoning_effort" || opt.category === "thought_level");
-    const efforts = effortOption?.options
-      ?.map((opt: { value: string }) => opt.value)
-      .filter((value: string): value is string => typeof value === "string" && value.length > 0) ?? [];
+    const efforts = sortReasoningEfforts(
+      Array.from(new Set(
+        effortOption?.options
+          ?.map((opt: { value: string }) => opt.value.trim())
+          .filter((value: string): value is string => value.length > 0) ?? [],
+      )),
+    );
 
     if (modelOption?.currentValue && !this.defaultModelId) {
       this.defaultModelId = modelOption.currentValue;
