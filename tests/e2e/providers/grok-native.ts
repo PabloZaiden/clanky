@@ -728,23 +728,50 @@ for await (const rawLine of rl) {
       };
       activeSessions.set(sessionId, session);
       void (async () => {
-        await saveSession(session);
-        // Match real `grok` behavior: discover SDK MCP servers during `session/new` before returning `sessionId`.
-        for (const srv of sdkServers) {
-          await sendReverseRequest("_x.ai/mcp/sdk_call", {
-            serverId: srv.serverId,
-            message: { jsonrpc: "2.0", id: 0, method: "server/discover", params: {} },
+        try {
+          await saveSession(session);
+          // Match real `grok` behavior: discover SDK MCP servers during `session/new` before returning `sessionId`.
+          for (const srv of sdkServers) {
+            const discoverResponse = await sendReverseRequest("_x.ai/mcp/sdk_call", {
+              serverId: srv.serverId,
+              message: { jsonrpc: "2.0", id: 0, method: "server/discover", params: {} },
+            });
+            const nestedError = discoverResponse && typeof discoverResponse === "object"
+              ? (discoverResponse as { error?: { code?: number; message?: string } }).error
+              : undefined;
+            if (nestedError) {
+              activeSessions.delete(sessionId);
+              sendJson({
+                jsonrpc: "2.0",
+                id,
+                error: {
+                  code: typeof nestedError.code === "number" ? nestedError.code : -32603,
+                  message: nestedError.message ?? `SDK MCP discovery failed for ${srv.serverId}`,
+                },
+              });
+              return;
+            }
+          }
+          sendJson({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              sessionId,
+              configOptions: buildConfigOptions(session.model, session.reasoningEffort),
+              models: { currentModelId: session.model, availableModels: MODELS },
+            },
+          });
+        } catch (error) {
+          activeSessions.delete(sessionId);
+          sendJson({
+            jsonrpc: "2.0",
+            id,
+            error: {
+              code: -32603,
+              message: error instanceof Error ? error.message : String(error),
+            },
           });
         }
-        sendJson({
-          jsonrpc: "2.0",
-          id,
-          result: {
-            sessionId,
-            configOptions: buildConfigOptions(session.model, session.reasoningEffort),
-            models: { currentModelId: session.model, availableModels: MODELS },
-          },
-        });
       })();
       break;
     }
