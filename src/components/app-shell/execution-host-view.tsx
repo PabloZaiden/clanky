@@ -5,7 +5,6 @@ import {
   ErrorState,
   FormActions,
   Panel,
-  SelectField,
   TextField,
   useHeaderActions,
   type WebAppRoute,
@@ -25,7 +24,11 @@ import {
   isWorkspaceChat,
   supportsExecutionHostCapability,
 } from "@/shared";
-import { getHarnessAdapterForProvider } from "@/shared/settings";
+import {
+  createAgentSettings,
+  getHarnessAdapterForProvider,
+  isAgentProvider,
+} from "@/shared/settings";
 import { resolveExecutionHostWorkingDirectoryApi } from "../../hooks/executionHostActions";
 import { apiRequest } from "../../lib/api-client";
 import { Button, ChatIcon, SlidersIcon, StateText, TerminalIcon, WorkspaceIdentity } from "../common";
@@ -35,9 +38,9 @@ import { SmoothDataList, SmoothSectionPresence } from "./smooth-list";
 import { isEffectivelyPrivate, shouldObscurePrivateItem } from "../../lib/private-items";
 import { DestinationIcon, DestinationSection } from "./destination-section";
 import {
-  makeModelKey,
+  makeScopedModelKey,
   ModelSelector,
-  parseModelKey,
+  parseScopedModelKey,
 } from "../ModelSelector";
 import type { UseProvisioningJobResult } from "../../hooks/useProvisioningJob";
 import { useExecutionHostModelDiscovery } from "./use-execution-host-model-discovery";
@@ -110,15 +113,7 @@ export function ExecutionHostView({
   const [discoveryDirectory, setDiscoveryDirectory] = useState(
     host.repositoriesBasePath ?? "",
   );
-  const [preferredModel, setPreferredModel] = useState(
-    host.preferredModel
-      ? makeModelKey(
-        host.preferredModel.providerID,
-        host.preferredModel.modelID,
-        host.preferredModel.variant,
-      )
-      : "",
-  );
+  const [manualPreferredModel, setManualPreferredModel] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const hostUsable = host.acceptRemoteExecution;
@@ -197,24 +192,35 @@ export function ExecutionHostView({
   ]);
 
   useEffect(() => {
-    const preferred = host.preferredModel;
-    const model = discovery.models.find((entry) => entry.modelID === preferred?.modelID);
-    setPreferredModel(preferred && preferred.providerID === discovery.provider
-      ? makeModelKey(
-        model?.providerID ?? preferred.providerID,
-        preferred.modelID,
-        preferred.variant,
-      )
-      : "");
+    setManualPreferredModel(null);
   }, [
     apiPath,
-    discovery.models,
-    discovery.provider,
     host.configurationRevision,
     host.preferredModel?.modelID,
     host.preferredModel?.providerID,
     host.preferredModel?.variant,
   ]);
+
+  const hydratedPreferredModel = useMemo(() => {
+    const preferred = host.preferredModel;
+    if (!preferred || !isAgentProvider(preferred.providerID)) {
+      return "";
+    }
+    const adapter = getHarnessAdapterForProvider(preferred.providerID);
+    const group = discovery.providerGroups.find((entry) => entry.adapter === adapter);
+    const matched = group?.models.find((entry) => entry.modelID === preferred.modelID);
+    return makeScopedModelKey(
+      adapter,
+      matched?.providerID ?? preferred.providerID,
+      preferred.modelID,
+      preferred.variant,
+    );
+  }, [
+    discovery.providerGroups,
+    host.preferredModel,
+  ]);
+
+  const preferredModel = manualPreferredModel ?? hydratedPreferredModel;
 
   async function runAction<T>(name: string, action: () => Promise<T>): Promise<T | null> {
     setPendingAction(name);
@@ -230,14 +236,19 @@ export function ExecutionHostView({
   }
 
   async function saveDefaults(repositoriesBasePath: string | null) {
-    const parsedModel = parseModelKey(preferredModel);
+    const parsedSelection = parseScopedModelKey(preferredModel);
     const updated = await runAction("defaults", () =>
       apiRequest<ExecutionHostDescriptor>(`${apiPath}/configuration`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           repositoriesBasePath,
-          preferredModel: parsedModel ? { ...parsedModel, providerID: discovery.provider } : null,
+          preferredModel: parsedSelection
+            ? {
+                ...parsedSelection.model,
+                providerID: createAgentSettings(parsedSelection.adapter).provider,
+              }
+            : null,
           expectedRevision: host.configurationRevision,
         }),
         action: "Save execution-host defaults",
@@ -246,6 +257,7 @@ export function ExecutionHostView({
     if (!updated) {
       return;
     }
+    setManualPreferredModel(null);
     setDirectoryConfigured(updated.repositoriesBasePath !== null);
     if (updated.repositoriesBasePath) {
       setDirectory(updated.repositoriesBasePath);
@@ -361,45 +373,26 @@ export function ExecutionHostView({
             className="font-mono"
           />
           {host.capabilities.commandExecution ? (
-            <>
-              <SelectField
-                id="execution-host-provider"
-                label="Preferred provider"
-                value={discovery.provider}
-                onChange={(event) => {
-                  discovery.setProvider(event.target.value as typeof discovery.provider);
-                  setPreferredModel("");
-                }}
-                disabled={discovery.providersLoading || discovery.providerOptions.length === 0}
+            <div>
+              <label
+                htmlFor="execution-host-model"
+                className="block text-sm font-medium text-gray-700 dark:text-gray-300"
               >
-                {discovery.providerOptions.length === 0 ? (
-                  <option value="">
-                    {discovery.providersLoading ? "Loading providers..." : "No providers available"}
-                  </option>
-                ) : discovery.providerOptions.map((option) => (
-                  <option key={option.id} value={option.id}>{option.label}</option>
-                ))}
-              </SelectField>
-              <div>
-                <label
-                  htmlFor="execution-host-model"
-                  className="block text-sm font-medium text-gray-700 dark:text-gray-300"
-                >
-                  Preferred model
-                </label>
-                <ModelSelector
-                  id="execution-host-model"
-                  value={preferredModel}
-                  onChange={setPreferredModel}
-                  models={discovery.models}
-                  loading={discovery.modelsLoading}
-                  showDisconnected
-                  additionalOptions={[{ value: "", label: "No node preference" }]}
-                  className="wapp-input wapp-input-full mt-2"
-                  emptyText="Choose an available provider and directory"
-                />
-              </div>
-            </>
+                Preferred model
+              </label>
+              <ModelSelector
+                id="execution-host-model"
+                ariaLabel="Preferred model"
+                value={preferredModel}
+                onChange={setManualPreferredModel}
+                providerGroups={discovery.providerGroups}
+                loading={discovery.modelsLoading}
+                showDisconnected
+                additionalOptions={[{ value: "", label: "No node preference" }]}
+                className="wapp-input wapp-input-full mt-2"
+                emptyText="Choose an available directory"
+              />
+            </div>
           ) : null}
           {discovery.error ? <ErrorState description={discovery.error} /> : null}
           <FormActions>

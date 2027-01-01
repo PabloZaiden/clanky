@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createLogger } from "@pablozaiden/webapp/web";
 import type { ModelInfo } from "@/contracts";
 import type {
@@ -12,13 +12,19 @@ import {
 } from "@/shared";
 import {
   createAgentSettings,
+  getHarnessAdapterForProvider,
   isAgentProvider,
   type AgentProvider,
 } from "@/shared/settings";
-import { AGENT_PROVIDER_OPTIONS } from "../../constants/agent-providers";
+import { AGENT_PROVIDER_OPTIONS, getAgentProviderLabel } from "../../constants/agent-providers";
 import { executionHostApiPath } from "../../hooks/executionHostActions";
 import { apiRequest } from "../../lib/api-client";
-import { getAvailableModelKey, parseModelKey } from "../ModelSelector";
+import {
+  getAvailableScopedModelKey,
+  parseScopedModelKey,
+  type ProviderModelGroup,
+  type ProviderModelSelection,
+} from "../ModelSelector";
 import { getMostRecentChat, isCreatedAfter } from "./shell-types";
 
 interface ProviderAvailability {
@@ -26,8 +32,15 @@ interface ProviderAvailability {
   available: boolean;
 }
 
+interface ProviderCatalogEntry {
+  models: ModelInfo[];
+  loading: boolean;
+  error: string | null;
+}
+
+const EMPTY_HOST_CATALOG_ENTRIES: Partial<Record<AgentProvider, ProviderCatalogEntry>> = {};
+
 const log = createLogger("executionHostModelDiscovery");
-const EMPTY_MODELS: ModelInfo[] = [];
 
 function recentHostModel(chats: readonly Chat[], targetKey: string): RecentExecutionHostChatModel | undefined {
   const chat = getMostRecentChat(chats, (item) =>
@@ -53,7 +66,6 @@ export function useExecutionHostModelDiscovery(
 ) {
   const useRecentChatHistory = chats !== undefined;
   const enabled = supportsExecutionHostCapability(host.capabilities, "commandExecution");
-  const [providerSelection, setProviderSelection] = useState<AgentProvider | null>(null);
   const [manualModel, setManualModel] = useState<{
     key: string;
     recent: RecentExecutionHostChatModel | undefined;
@@ -64,7 +76,14 @@ export function useExecutionHostModelDiscovery(
   const [providersLoading, setProvidersLoading] = useState(enabled);
   const [providersError, setProvidersError] = useState<string | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
-  const refreshModels = () => setRefreshToken((value) => value + 1);
+  const [providerReloadTokens, setProviderReloadTokens] = useState<Partial<Record<AgentProvider, number>>>({});
+  const refreshModels = useCallback(() => setRefreshToken((value) => value + 1), []);
+  const retryProvider = useCallback((provider: AgentProvider) => {
+    setProviderReloadTokens((current) => ({
+      ...current,
+      [provider]: (current[provider] ?? 0) + 1,
+    }));
+  }, []);
   const apiPath = executionHostApiPath(host.ref);
 
   useEffect(() => {
@@ -72,7 +91,6 @@ export function useExecutionHostModelDiscovery(
     setProvidersLoading(true);
     setAvailableProviders([]);
     setServerRecent(null);
-    setProviderSelection(null);
     setProvidersError(null);
     if (!enabled) {
       setProvidersLoading(false);
@@ -129,6 +147,174 @@ export function useExecutionHostModelDiscovery(
     return () => controller.abort();
   }, [apiPath, enabled, useRecentChatHistory]);
 
+  const configuredProvider = getExecutionHostAgentProvider(host);
+  const orderedProviders = useMemo<AgentProvider[]>(() => {
+    const ordered = AGENT_PROVIDER_OPTIONS
+      .map((option) => option.id)
+      .filter((provider) => availableProviders.includes(provider));
+    if (ordered.includes(configuredProvider)) {
+      return [configuredProvider, ...ordered.filter((provider) => provider !== configuredProvider)];
+    }
+    return ordered;
+  }, [availableProviders, configuredProvider]);
+
+  const defaultProvider = orderedProviders[0] ?? configuredProvider;
+  const resolvedDirectory = directory.trim();
+  const providersKey = orderedProviders.join(",");
+  const canLoadModels = enabled && !providersLoading && resolvedDirectory !== "" && orderedProviders.length > 0;
+  const requestKey = canLoadModels
+    ? `${apiPath}:${resolvedDirectory}:${providersKey}:${refreshToken}`
+    : "";
+
+  const [catalogState, setCatalogState] = useState<{
+    requestKey: string;
+    entries: Partial<Record<AgentProvider, ProviderCatalogEntry>>;
+  }>({ requestKey: "", entries: {} });
+
+  useEffect(() => {
+    if (!requestKey || orderedProviders.length === 0) {
+      setCatalogState({ requestKey: "", entries: {} });
+      return;
+    }
+
+    const controller = new AbortController();
+    const initialEntries: Partial<Record<AgentProvider, ProviderCatalogEntry>> = {};
+    for (const providerID of orderedProviders) {
+      initialEntries[providerID] = { models: [], loading: true, error: null };
+    }
+    setCatalogState({ requestKey, entries: initialEntries });
+
+    for (const providerID of orderedProviders) {
+      void apiRequest<ModelInfo[]>(`${apiPath}/chat-models`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ providerID, directory: resolvedDirectory }),
+        signal: controller.signal,
+        action: "Discover execution-host models",
+        fallbackMessage: "Failed to discover models on this server",
+      })
+        .then((models) => {
+          if (controller.signal.aborted) return;
+          setCatalogState((current) => {
+            if (current.requestKey !== requestKey) return current;
+            return {
+              requestKey,
+              entries: {
+                ...current.entries,
+                [providerID]: { models, loading: false, error: null },
+              },
+            };
+          });
+        })
+        .catch((discoveryError: unknown) => {
+          if (controller.signal.aborted || (discoveryError instanceof DOMException && discoveryError.name === "AbortError")) {
+            return;
+          }
+          setCatalogState((current) => {
+            if (current.requestKey !== requestKey) return current;
+            return {
+              requestKey,
+              entries: {
+                ...current.entries,
+                [providerID]: { models: [], loading: false, error: String(discoveryError) },
+              },
+            };
+          });
+        });
+    }
+
+    return () => controller.abort();
+  }, [apiPath, orderedProviders, requestKey, resolvedDirectory]);
+
+  const previousProviderReloadTokensRef = useRef<Partial<Record<AgentProvider, number>>>({});
+  useEffect(() => {
+    if (!requestKey || orderedProviders.length === 0) {
+      previousProviderReloadTokensRef.current = providerReloadTokens;
+      return;
+    }
+    const retried = orderedProviders.filter(
+      (providerID) => (providerReloadTokens[providerID] ?? 0) > (previousProviderReloadTokensRef.current[providerID] ?? 0),
+    );
+    previousProviderReloadTokensRef.current = providerReloadTokens;
+    if (retried.length === 0) return;
+
+    const controller = new AbortController();
+    for (const providerID of retried) {
+      setCatalogState((current) => {
+        if (current.requestKey !== requestKey) return current;
+        return {
+          requestKey,
+          entries: {
+            ...current.entries,
+            [providerID]: {
+              models: current.entries[providerID]?.models ?? [],
+              loading: true,
+              error: null,
+            },
+          },
+        };
+      });
+
+      void apiRequest<ModelInfo[]>(`${apiPath}/chat-models`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ providerID, directory: resolvedDirectory }),
+        signal: controller.signal,
+        action: "Discover execution-host models",
+        fallbackMessage: "Failed to discover models on this server",
+      })
+        .then((models) => {
+          if (controller.signal.aborted) return;
+          setCatalogState((current) => {
+            if (current.requestKey !== requestKey) return current;
+            return {
+              requestKey,
+              entries: {
+                ...current.entries,
+                [providerID]: { models, loading: false, error: null },
+              },
+            };
+          });
+        })
+        .catch((discoveryError: unknown) => {
+          if (controller.signal.aborted || (discoveryError instanceof DOMException && discoveryError.name === "AbortError")) {
+            return;
+          }
+          setCatalogState((current) => {
+            if (current.requestKey !== requestKey) return current;
+            return {
+              requestKey,
+              entries: {
+                ...current.entries,
+                [providerID]: { models: [], loading: false, error: String(discoveryError) },
+              },
+            };
+          });
+        });
+    }
+
+    return () => controller.abort();
+  }, [apiPath, orderedProviders, providerReloadTokens, requestKey, resolvedDirectory]);
+
+  const activeEntries = catalogState.requestKey === requestKey
+    ? catalogState.entries
+    : EMPTY_HOST_CATALOG_ENTRIES;
+
+  const providerGroups = useMemo<ProviderModelGroup[]>(() => {
+    if (!canLoadModels) return [];
+    return orderedProviders.map((providerID) => {
+      const entry = activeEntries[providerID];
+      return {
+        adapter: getHarnessAdapterForProvider(providerID),
+        label: getAgentProviderLabel(providerID),
+        models: entry?.models ?? [],
+        loading: entry ? entry.loading : true,
+        error: entry?.error ?? null,
+        onRetry: () => retryProvider(providerID),
+      };
+    });
+  }, [activeEntries, canLoadModels, orderedProviders, retryProvider]);
+
   const recent = useMemo(() => {
     if (manualModel) return manualModel.recent;
     if (!chats) return undefined;
@@ -148,110 +334,75 @@ export function useExecutionHostModelDiscovery(
     }
     return serverRecent ?? undefined;
   }, [chats, host.targetKey, manualModel, serverRecent]);
-  const configuredProvider = getExecutionHostAgentProvider(host);
-  const defaultProvider = availableProviders.includes(configuredProvider)
-    ? configuredProvider : availableProviders[0] ?? configuredProvider;
-  const manualProvider = providerSelection && availableProviders.includes(providerSelection)
-    ? providerSelection : null;
-  const recentAvailable = recent && availableProviders.includes(recent.provider) ? recent : undefined;
-  const requestedProvider = manualProvider ?? recentAvailable?.provider ?? defaultProvider;
-  const { providerID, modelID, variant = "" } = !manualProvider && recentAvailable && requestedProvider !== defaultProvider
-    ? recentAvailable.model : {};
-  const recentModel = useMemo(
-    () => providerID !== undefined && modelID !== undefined ? { providerID, modelID, variant } : undefined,
-    [providerID, modelID, variant],
+
+  const preferredSelection = useMemo<ProviderModelSelection | null>(() => {
+    const preferred = host.preferredModel;
+    if (!preferred || !isAgentProvider(preferred.providerID)) return null;
+    const adapter = getHarnessAdapterForProvider(preferred.providerID);
+    const group = providerGroups.find((entry) => entry.adapter === adapter);
+    // The host stores a harness provider; its catalog can use an upstream model provider ID.
+    const catalogMatch = group?.models.find((entry) => entry.connected && entry.modelID === preferred.modelID);
+    if (!catalogMatch) return null;
+    return {
+      adapter,
+      model: {
+        providerID: catalogMatch.providerID,
+        modelID: preferred.modelID,
+        variant: preferred.variant,
+      },
+    };
+  }, [host.preferredModel, providerGroups]);
+
+  const recentSelection = useMemo<ProviderModelSelection | null>(() => {
+    if (!recent) return null;
+    return {
+      adapter: getHarnessAdapterForProvider(recent.provider),
+      model: recent.model,
+    };
+  }, [recent]);
+
+  const manualSelection = manualModel ? parseScopedModelKey(manualModel.key) : null;
+  const selectedScopedModelKey = manualModel?.key === ""
+    ? ""
+    : (manualSelection && getAvailableScopedModelKey(providerGroups, manualSelection))
+      || (recentSelection && getAvailableScopedModelKey(providerGroups, recentSelection))
+      || (preferredSelection && getAvailableScopedModelKey(providerGroups, preferredSelection))
+      || getAvailableScopedModelKey(providerGroups);
+
+  const selectedSelection = useMemo(
+    () => parseScopedModelKey(selectedScopedModelKey),
+    [selectedScopedModelKey],
   );
-  const resolvedDirectory = directory.trim();
-  const canLoadModels = enabled && !providersLoading && resolvedDirectory !== "" && availableProviders.includes(requestedProvider);
-  const request = useMemo(() => canLoadModels ? {
-    apiPath,
-    directory: resolvedDirectory,
-    provider: requestedProvider,
-    refreshToken,
-    fallback: recentModel ? { provider: defaultProvider, recentModel } : undefined,
-  } : null, [apiPath, canLoadModels, defaultProvider, recentModel, refreshToken, requestedProvider, resolvedDirectory]);
-  const [catalog, setCatalog] = useState<{
-    request: NonNullable<typeof request>;
-    provider: AgentProvider;
-    models: ModelInfo[];
-    error: string | null;
-  } | null>(null);
+  const activeProvider: AgentProvider = selectedSelection
+    ? createAgentSettings(selectedSelection.adapter).provider
+    : defaultProvider;
 
-  useEffect(() => {
-    if (!request) return;
-    const controller = new AbortController();
-    const fetchModels = (providerID: AgentProvider): Promise<ModelInfo[]> =>
-      apiRequest<ModelInfo[]>(`${request.apiPath}/chat-models`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ providerID, directory: request.directory }),
-        signal: controller.signal,
-        action: "Discover execution-host models",
-        fallbackMessage: "Failed to discover models on this server",
-      });
-    void (async () => {
-      let provider = request.provider;
-      const fallback = request.fallback;
-      try {
-        let models = await fetchModels(provider).catch((error: unknown) => {
-          if (!fallback || controller.signal.aborted) throw error;
-          log.warn("Failed to load the recent provider's models; trying the server default", {
-            provider,
-            error: String(error),
-          });
-          return EMPTY_MODELS;
-        });
-        if (controller.signal.aborted) return;
-        if (fallback && !getAvailableModelKey(models, fallback.recentModel)) {
-          provider = fallback.provider;
-          models = await fetchModels(provider);
-        }
-        if (!controller.signal.aborted) {
-          setCatalog({ request, provider, models, error: null });
-        }
-      } catch (discoveryError) {
-        if (!controller.signal.aborted) {
-          setCatalog({ request, provider, models: EMPTY_MODELS, error: String(discoveryError) });
-        }
-      }
-    })();
-    return () => controller.abort();
-  }, [request]);
-
-  const activeCatalog = catalog?.request === request ? catalog : null;
+  const hasAnyModels = providerGroups.some((group) => group.models.length > 0);
+  const anyLoading = canLoadModels && providerGroups.some((group) => group.loading);
+  const allSettled = !canLoadModels || (providerGroups.length > 0 && providerGroups.every((group) => !group.loading));
+  const modelsLoading = providersLoading || (anyLoading && !hasAnyModels);
   const providerOptions = AGENT_PROVIDER_OPTIONS.filter((option) =>
     availableProviders.includes(option.id));
-  const provider = activeCatalog?.provider ?? requestedProvider;
-  const models = activeCatalog?.models ?? EMPTY_MODELS;
-  const preferred = host.preferredModel;
-  // The host stores a harness provider; its catalog can use a model provider ID.
-  const configuredModel = preferred?.providerID === provider
-    ? models.find((model) => model.connected && model.modelID === preferred.modelID)
-    : undefined;
-  const manualSelection = manualModel ? parseModelKey(manualModel.key) : null;
-  const selectedModelKey = manualModel?.key === "" ? "" :
-    (manualSelection && getAvailableModelKey(models, manualSelection))
-      || (recent?.provider === provider && getAvailableModelKey(models, recent.model))
-      || (preferred && configuredModel && getAvailableModelKey(models, {
-        ...preferred, providerID: configuredModel.providerID,
-      }))
-      || getAvailableModelKey(models);
+  const topLevelCatalogError = allSettled && canLoadModels && !hasAnyModels
+    ? (providerGroups.find((group) => group.error)?.error ?? null)
+    : null;
 
   return {
     apiPath,
-    provider,
-    setProvider(next: AgentProvider) {
-      resetModel();
-      setProviderSelection(next);
-    },
-    refreshModels,
+    provider: activeProvider,
+    providerGroups,
     providerOptions,
     providersLoading,
-    selectedModelKey,
+    selectedScopedModelKey,
+    selectedSelection,
     resetModel,
     selectModel: (key: string) => setManualModel({ key, recent }),
-    models,
-    modelsLoading: request !== null && activeCatalog === null,
-    error: providersError ?? activeCatalog?.error ?? null,
+    refreshModels,
+    retryProvider,
+    modelsLoading,
+    anyLoading,
+    allSettled,
+    hasManualSelection: Boolean(manualModel),
+    error: providersError ?? topLevelCatalogError,
   };
 }

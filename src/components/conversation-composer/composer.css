@@ -403,6 +403,10 @@
   .clanky-composer-model-icon {
     display: inline-block;
   }
+  .clanky-composer-model-provider-icon {
+    width: 18px;
+    height: 18px;
+  }
   .clanky-composer-model-label,
   .clanky-composer-model-chevron {
     display: none;
@@ -430,6 +434,10 @@
   }
   .clanky-home-composer .clanky-composer-model-icon {
     display: inline-block;
+  }
+  .clanky-home-composer .clanky-composer-model-provider-icon {
+    width: 18px;
+    height: 18px;
   }
   .clanky-home-composer .clanky-composer-model-label,
   .clanky-home-composer .clanky-composer-model-chevron {

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ErrorState,
-  SelectField,
   TextField,
   useHeaderActions,
   type ActionMenuItem,
@@ -12,13 +11,12 @@ import type {
   ExecutionHostDescriptor,
   Workspace,
 } from "@/shared";
-import { getHarnessAdapterForProvider, isAgentProvider } from "@/shared/settings";
 import { getExecutionHostSourceId } from "@/shared";
 import { ChatOption } from "./chat-option";
 import { DestinationIcon } from "./destination-section";
 import type { CreateExecutionHostChatRequest } from "@/contracts";
 import { resolveExecutionHostWorkingDirectoryApi } from "../../hooks/executionHostActions";
-import { ModelSelector, parseModelKey } from "../ModelSelector";
+import { findProviderGroupModel, ModelSelector, parseScopedModelKey } from "../ModelSelector";
 import { useExecutionHostModelDiscovery } from "./use-execution-host-model-discovery";
 import { ProviderAuthBanner } from "../provider-auth";
 import type { UseChatsResult } from "../../hooks/useChats";
@@ -58,7 +56,7 @@ export function ExecutionHostChatComposer({
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const discovery = useExecutionHostModelDiscovery(host, discoveryDirectory, chats);
-  const { apiPath, selectedModelKey: selectedModel, resetModel } = discovery;
+  const { apiPath, selectedScopedModelKey: selectedModel, resetModel } = discovery;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -94,12 +92,9 @@ export function ExecutionHostChatComposer({
   ]);
 
   const handleSubmit = useCallback(async () => {
-    const model = parseModelKey(selectedModel);
-    if (
-      !model
-      || !discovery.models.some((entry) => entry.connected
-        && entry.providerID === model.providerID && entry.modelID === model.modelID)
-    ) {
+    const selection = parseScopedModelKey(selectedModel);
+    const match = findProviderGroupModel(discovery.providerGroups, selection);
+    if (!selection || !match?.model.connected) {
       setError("Choose a directory and model before creating the chat.");
       return;
     }
@@ -109,11 +104,11 @@ export function ExecutionHostChatComposer({
       const trimmedAgentPath = agentConfigPath.trim();
       const request: CreateExecutionHostChatRequest = {
         name: name.trim() || `${host.name} chat`,
-        adapter: getHarnessAdapterForProvider(discovery.provider),
+        adapter: selection.adapter,
         directory: directory.trim(),
         ...(startWithPlan ? { startWithPlan: true } : {}),
         ...(trimmedAgentPath ? { agentConfig: { path: trimmedAgentPath } } : {}),
-        model,
+        model: selection.model,
       };
       const chat = await onCreateChat(host.ref, request);
       navigateWithinShell({ view: "chat", chatId: chat.config.id });
@@ -125,8 +120,7 @@ export function ExecutionHostChatComposer({
   }, [
     agentConfigPath,
     directory,
-    discovery.models,
-    discovery.provider,
+    discovery.providerGroups,
     host.name,
     host.ref,
     name,
@@ -140,6 +134,7 @@ export function ExecutionHostChatComposer({
     && !directoryLoading
     && !discovery.providersLoading
     && !discovery.modelsLoading
+    && (discovery.allSettled || discovery.hasManualSelection)
     && Boolean(directory.trim())
     && Boolean(selectedModel);
   const formId = useId();
@@ -208,33 +203,6 @@ export function ExecutionHostChatComposer({
           disabled={directoryLoading}
           className="font-mono"
         />
-        <SelectField
-          id="execution-host-chat-provider"
-          label="Provider"
-          fieldWidth="full"
-          value={discovery.provider}
-          onChange={(event) => {
-            const provider = event.target.value;
-            if (isAgentProvider(provider)) {
-              discovery.setProvider(provider);
-            }
-          }}
-          disabled={
-            discovery.providersLoading || discovery.providerOptions.length === 0
-          }
-        >
-          {discovery.providerOptions.length === 0 ? (
-            <option value="">
-              {discovery.providersLoading
-                ? "Loading providers..."
-                : "No providers available"}
-            </option>
-          ) : discovery.providerOptions.map((option) => (
-            <option key={option.id} value={option.id}>
-              {option.label}
-            </option>
-          ))}
-        </SelectField>
         {!discovery.providersLoading && discovery.providerOptions.length > 0 ? (
           <ProviderAuthBanner
             host={host.ref}
@@ -254,11 +222,14 @@ export function ExecutionHostChatComposer({
             id="execution-host-chat-model"
             value={selectedModel}
             onChange={discovery.selectModel}
-            models={discovery.models}
+            providerGroups={discovery.providerGroups}
             loading={discovery.modelsLoading}
+            disabled={submitting || discovery.providersLoading || discovery.providerOptions.length === 0}
             showDisconnected
+            error={discovery.error}
+            onRetry={discovery.refreshModels}
             className="wapp-input wapp-input-full mt-2"
-            emptyText="Choose an available provider and directory"
+            emptyText="Choose an available directory"
           />
         </div>
         <ChatOption label="Start with a plan" icon={<DestinationIcon name="document" />}

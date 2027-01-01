@@ -13,14 +13,13 @@ import { FocusPreservingButton } from "@pablozaiden/webapp/web";
 import {
   formatAttachmentSize,
   MESSAGE_ATTACHMENT_LIMIT,
+  type Chat,
   type ComposerAttachment,
   type HarnessAdapter,
   type ModelConfig,
-  type RecentWorkspaceChatModel,
   type Workspace,
 } from "@/shared";
-import type { ModelInfo } from "@/contracts";
-import { apiRequest } from "../../lib/api-client";
+import { useMultiProviderWorkspaceModels } from "../../hooks/useMultiProviderWorkspaceModels";
 import { revokeComposerAttachments, type AttachmentUploadProgress } from "../../lib/image-attachments";
 import { isEffectivelyPrivate, PRIVATE_SIDEBAR_BADGE, shouldObscurePrivateItem } from "../../lib/private-items";
 import { useVoiceAudioOwner } from "../../lib/voice-audio-ownership";
@@ -39,18 +38,18 @@ import {
 } from "../effort-control";
 import {
   discoverModelVariants,
-  getAvailableModelKey,
-  getDefaultModelVariant,
+  findProviderGroupModel,
+  getAvailableScopedModelKey,
   getModelEffortOptions,
-  makeBaseModelKey,
-  makeModelKey,
-  parseModelKey,
+  makeScopedBaseModelKey,
+  makeScopedModelKey,
+  parseScopedModelKey,
+  type ProviderModelSelection,
 } from "../ModelSelector";
 import { ComposerModelSelector } from "../conversation-composer/composer-model-selector";
 import { useComposerLayout } from "../conversation-composer/use-composer-layout";
 import { useConversationVoice } from "../conversation-composer/use-conversation-voice";
 import { VoiceListeningPanel } from "../conversation-composer/voice-listening-panel";
-import { isCreatedAfter } from "./shell-types";
 import "../conversation-composer/composer.css";
 
 export type HomeComposerTarget =
@@ -63,9 +62,8 @@ interface HomeComposerProps {
   target: HomeComposerTarget | null;
   selectedModelKey: string;
   onSelectedModelKeyChange: (modelKey: string) => void;
-  workspaceAdapter?: HarnessAdapter;
-  quickChatModel?: ModelConfig | null;
-  latestWorkspaceChat?: RecentWorkspaceChatModel | null;
+  quickChatSelection?: ProviderModelSelection | null;
+  workspaceChats?: readonly Chat[];
   quickChatConfigured: boolean;
   hasWritableWorkspaces: boolean;
   showPrivateItems?: boolean;
@@ -83,39 +81,6 @@ interface HomeComposerProps {
     prompt: string;
     attachments: ComposerAttachment[];
   }) => Promise<void>;
-}
-
-interface WorkspaceModelsState {
-  scopeKey: string | null;
-  models: ModelInfo[];
-  recent: RecentWorkspaceChatModel | null;
-  loading: boolean;
-  error: string | null;
-}
-
-const EMPTY_MODELS: ModelInfo[] = [];
-
-function resolvePreferredWorkspaceModelKey(
-  models: readonly ModelInfo[],
-  preferred: ModelConfig | null | undefined,
-  discoveredVariants: Record<string, string[]>,
-): string {
-  if (!preferred) return "";
-  const match = models.find(
-    (entry) => entry.connected
-      && entry.providerID === preferred.providerID
-      && entry.modelID === preferred.modelID,
-  );
-  if (!match) return "";
-  const baseKey = makeBaseModelKey(match.providerID, match.modelID);
-  const knownVariants = discoveredVariants[baseKey] ?? match.variants;
-  if (knownVariants && knownVariants.length > 0) {
-    const nextVariant = knownVariants.includes(preferred.variant)
-      ? preferred.variant
-      : getDefaultModelVariant({ variants: knownVariants });
-    return makeModelKey(match.providerID, match.modelID, nextVariant);
-  }
-  return makeModelKey(match.providerID, match.modelID, preferred.variant);
 }
 
 function formatUploadProgress(progress: AttachmentUploadProgress): string {
@@ -141,9 +106,8 @@ export function HomeComposer({
   target,
   selectedModelKey,
   onSelectedModelKeyChange,
-  workspaceAdapter,
-  quickChatModel = null,
-  latestWorkspaceChat = null,
+  quickChatSelection = null,
+  workspaceChats,
   quickChatConfigured,
   hasWritableWorkspaces,
   showPrivateItems = false,
@@ -160,14 +124,6 @@ export function HomeComposer({
   const [uploadProgress, setUploadProgress] = useState<AttachmentUploadProgress | null>(null);
   const [effortTrayOpen, setEffortTrayOpen] = useState(false);
   const [discoveredVariants, setDiscoveredVariants] = useState<Record<string, string[]>>({});
-  const [modelsReloadToken, setModelsReloadToken] = useState(0);
-  const [modelsState, setModelsState] = useState<WorkspaceModelsState>({
-    scopeKey: null,
-    models: [],
-    recent: null,
-    loading: false,
-    error: null,
-  });
   const attachmentControlRef = useRef<ImageAttachmentControlHandle | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const messageRef = useRef(message);
@@ -182,12 +138,20 @@ export function HomeComposer({
 
   const selectedWorkspace = target?.kind === "workspace" ? target.workspace : null;
   const selectedWorkspaceId = selectedWorkspace?.id ?? null;
-  const resolvedAdapter = selectedWorkspace
-    ? (workspaceAdapter ?? selectedWorkspace.serverSettings.agent.adapter)
-    : undefined;
-  const workspaceScopeKey = selectedWorkspaceId && resolvedAdapter
-    ? `${selectedWorkspaceId}:${resolvedAdapter}`
-    : null;
+
+  const workspaceModels = useMultiProviderWorkspaceModels({
+    workspace: selectedWorkspace,
+    chats: workspaceChats,
+    includeRecent: true,
+  });
+  const {
+    providerGroups,
+    loading: modelsLoading,
+    allSettled: modelsSettled,
+    error: modelsError,
+    recentSelections,
+    refreshAll: refreshWorkspaceModels,
+  } = workspaceModels;
 
   const handleDiscoveredVariants = useCallback((baseKey: string, variants: string[]) => {
     setDiscoveredVariants((current) => ({ ...current, [baseKey]: variants }));
@@ -196,140 +160,62 @@ export function HomeComposer({
   const handleRetryModels = useCallback(() => {
     setSubmissionError(null);
     setDiscoveredVariants({});
-    setModelsReloadToken((token) => token + 1);
-  }, []);
+    refreshWorkspaceModels();
+  }, [refreshWorkspaceModels]);
 
   useEffect(() => {
     setDiscoveredVariants({});
     setEffortTrayOpen(false);
     setSubmissionError(null);
-  }, [workspaceScopeKey]);
+  }, [selectedWorkspaceId]);
 
-  useEffect(() => {
-    if (!selectedWorkspaceId || !resolvedAdapter || !workspaceScopeKey) {
-      setModelsState({
-        scopeKey: null,
-        models: [],
-        recent: null,
-        loading: false,
-        error: null,
-      });
-      return;
-    }
-
-    const controller = new AbortController();
-    const params = new URLSearchParams({
-      workspaceId: selectedWorkspaceId,
-      adapter: resolvedAdapter,
-    });
-    const query = params.toString();
-
-    setModelsState({
-      scopeKey: workspaceScopeKey,
-      models: [],
-      recent: null,
-      loading: true,
-      error: null,
-    });
-
-    void Promise.all([
-      apiRequest<ModelInfo[]>(`/api/models?${query}`, {
-        signal: controller.signal,
-        action: "Load workspace models",
-        fallbackMessage: "Failed to load workspace models",
-      }),
-      apiRequest<{ recent: RecentWorkspaceChatModel | null }>(`/api/models/recent?${query}`, {
-        signal: controller.signal,
-        action: "Load recent workspace model",
-        fallbackMessage: "Failed to load recent workspace model",
-      }).catch(() => ({ recent: null })),
-    ])
-      .then(([models, recentResult]) => {
-        if (controller.signal.aborted) return;
-        setModelsState({
-          scopeKey: workspaceScopeKey,
-          models,
-          recent: recentResult.recent,
-          loading: false,
-          error: null,
-        });
-      })
-      .catch((error) => {
-        if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) {
-          return;
-        }
-        setModelsState({
-          scopeKey: workspaceScopeKey,
-          models: [],
-          recent: null,
-          loading: false,
-          error: error instanceof Error && error.message ? error.message : String(error),
-        });
-      });
-
-    return () => controller.abort();
-  }, [modelsReloadToken, resolvedAdapter, selectedWorkspaceId, workspaceScopeKey]);
-
-  const modelsScopeMatches = Boolean(workspaceScopeKey && modelsState.scopeKey === workspaceScopeKey);
-  const models = modelsScopeMatches ? modelsState.models : EMPTY_MODELS;
-  const modelsLoading = Boolean(workspaceScopeKey) && (!modelsScopeMatches || modelsState.loading);
-  const modelsError = modelsScopeMatches ? modelsState.error : null;
-  const serverRecent = modelsScopeMatches ? modelsState.recent : null;
-
-  const recentWorkspaceModel = useMemo(() => {
-    if (!selectedWorkspace) return null;
-    if (
-      latestWorkspaceChat
-      && (
-        !serverRecent
-        || latestWorkspaceChat.chatId === serverRecent.chatId
-        || isCreatedAfter(
-          { createdAt: latestWorkspaceChat.createdAt, id: latestWorkspaceChat.chatId },
-          { createdAt: serverRecent.createdAt, id: serverRecent.chatId },
-        )
-      )
-    ) {
-      return latestWorkspaceChat.model;
-    }
-    return serverRecent?.model ?? null;
-  }, [latestWorkspaceChat, selectedWorkspace, serverRecent]);
+  const manualSelection = useMemo(
+    () => parseScopedModelKey(selectedModelKey),
+    [selectedModelKey],
+  );
 
   const activeModelKey = useMemo(() => {
-    if (!selectedWorkspace || modelsLoading || models.length === 0) return "";
-    return resolvePreferredWorkspaceModelKey(models, parseModelKey(selectedModelKey), discoveredVariants)
-      || resolvePreferredWorkspaceModelKey(models, quickChatModel, discoveredVariants)
-      || resolvePreferredWorkspaceModelKey(models, recentWorkspaceModel, discoveredVariants)
-      || getAvailableModelKey(models);
+    if (!selectedWorkspace || providerGroups.length === 0) return "";
+    const manualKey = manualSelection
+      ? getAvailableScopedModelKey(providerGroups, manualSelection, discoveredVariants)
+      : "";
+    if (manualKey) return manualKey;
+    for (const recent of recentSelections) {
+      const recentKey = getAvailableScopedModelKey(providerGroups, recent, discoveredVariants);
+      if (recentKey) return recentKey;
+    }
+    const quickChatKey = quickChatSelection
+      ? getAvailableScopedModelKey(providerGroups, quickChatSelection, discoveredVariants)
+      : "";
+    if (quickChatKey) return quickChatKey;
+    return getAvailableScopedModelKey(providerGroups, null, discoveredVariants);
   }, [
     discoveredVariants,
-    models,
-    modelsLoading,
-    quickChatModel,
-    recentWorkspaceModel,
-    selectedModelKey,
+    manualSelection,
+    providerGroups,
+    quickChatSelection,
+    recentSelections,
     selectedWorkspace,
   ]);
 
-  const activeParsedModel = useMemo(() => parseModelKey(activeModelKey), [activeModelKey]);
-  const activeBaseModelKey = activeParsedModel
-    ? makeBaseModelKey(activeParsedModel.providerID, activeParsedModel.modelID)
+  const activeSelection = useMemo(() => parseScopedModelKey(activeModelKey), [activeModelKey]);
+  const activeBaseModelKey = activeSelection
+    ? makeScopedBaseModelKey(
+        activeSelection.adapter,
+        activeSelection.model.providerID,
+        activeSelection.model.modelID,
+      )
     : null;
   const activeModelInfo = useMemo(
-    () => activeParsedModel
-      ? models.find(
-          (entry) => entry.providerID === activeParsedModel.providerID
-            && entry.modelID === activeParsedModel.modelID,
-        )
-      : undefined,
-    [activeParsedModel, models],
+    () => findProviderGroupModel(providerGroups, activeSelection)?.model,
+    [activeSelection, providerGroups],
   );
 
   // Lazily populate variants for the active model if its provider didn't return them upfront.
   useEffect(() => {
     if (
       !selectedWorkspace
-      || !resolvedAdapter
-      || !activeParsedModel
+      || !activeSelection
       || !activeBaseModelKey
       || !activeModelInfo?.connected
     ) {
@@ -342,9 +228,9 @@ export function HomeComposer({
     const controller = new AbortController();
     void discoverModelVariants(
       selectedWorkspace.id,
-      activeParsedModel.modelID,
+      activeSelection.model.modelID,
       controller.signal,
-      resolvedAdapter,
+      activeSelection.adapter,
     )
       .then((data) => {
         if (controller.signal.aborted) return;
@@ -362,10 +248,9 @@ export function HomeComposer({
   }, [
     activeBaseModelKey,
     activeModelInfo,
-    activeParsedModel,
+    activeSelection,
     discoveredVariants,
     handleDiscoveredVariants,
-    resolvedAdapter,
     selectedWorkspace,
   ]);
 
@@ -373,23 +258,23 @@ export function HomeComposer({
     if (!selectedWorkspace || modelsLoading || !activeModelInfo) return [];
     const baseVariants = (activeBaseModelKey ? discoveredVariants[activeBaseModelKey] : undefined)
       ?? activeModelInfo.variants;
-    const mergedVariants = activeParsedModel?.variant
+    const mergedVariants = activeSelection?.model.variant
       && baseVariants
       && baseVariants.length > 0
-      && !baseVariants.includes(activeParsedModel.variant)
-      ? [...baseVariants, activeParsedModel.variant]
+      && !baseVariants.includes(activeSelection.model.variant)
+      ? [...baseVariants, activeSelection.model.variant]
       : baseVariants;
     return getModelEffortOptions(mergedVariants);
   }, [
     activeBaseModelKey,
     activeModelInfo,
-    activeParsedModel?.variant,
+    activeSelection?.model.variant,
     discoveredVariants,
     modelsLoading,
     selectedWorkspace,
   ]);
 
-  const currentEffort = activeParsedModel?.variant ?? "";
+  const currentEffort = activeSelection?.model.variant ?? "";
   const canEditEffort = effortOptions.length >= 2;
   const effortMeta = useMemo(
     () => getEffortVisualMeta(effortOptions, currentEffort),
@@ -411,9 +296,12 @@ export function HomeComposer({
   const controlsDisabled = submitting || (!quickChatConfigured && !hasWritableWorkspaces);
   const canDictate = voice.available && !audioOwner && !controlsDisabled;
   const effortLocked = controlsDisabled || !activeModelInfo?.connected;
-  const workspaceModelReady = Boolean(!modelsLoading && activeParsedModel && activeModelInfo?.connected);
+  const selectionSettled = Boolean(manualSelection) || modelsSettled;
+  const workspaceModelReady = Boolean(
+    !modelsLoading && selectionSettled && activeSelection && activeModelInfo?.connected,
+  );
   const noConnectedModelsError = Boolean(
-    selectedWorkspace && !modelsLoading && !modelsError && !activeModelInfo?.connected,
+    selectedWorkspace && modelsSettled && !modelsError && !activeModelInfo?.connected,
   );
   const canSend = hasContent
     && !submitting
@@ -449,8 +337,8 @@ export function HomeComposer({
     }
 
     if (target.kind === "workspace") {
-      if (modelsLoading) return;
-      if (!activeParsedModel || !activeModelInfo?.connected || !resolvedAdapter) {
+      if (modelsLoading || !selectionSettled) return;
+      if (!activeSelection || !activeModelInfo?.connected) {
         setSubmissionError(modelsError ?? "No connected models are available.");
         return;
       }
@@ -472,11 +360,11 @@ export function HomeComposer({
       } else {
         await onSubmitWorkspace({
           workspace: target.workspace,
-          adapter: resolvedAdapter!,
+          adapter: activeSelection!.adapter,
           model: {
-            providerID: activeParsedModel!.providerID,
-            modelID: activeParsedModel!.modelID,
-            variant: activeParsedModel!.variant,
+            providerID: activeSelection!.model.providerID,
+            modelID: activeSelection!.model.modelID,
+            variant: activeSelection!.model.variant,
           },
           prompt: promptToSend,
           attachments: attachmentsToSend,
@@ -495,13 +383,13 @@ export function HomeComposer({
     }
   }, [
     activeModelInfo?.connected,
-    activeParsedModel,
+    activeSelection,
     modelsError,
     modelsLoading,
     onOpenWorkspacePicker,
     onSubmitAuto,
     onSubmitWorkspace,
-    resolvedAdapter,
+    selectionSettled,
     submitting,
     target,
   ]);
@@ -630,11 +518,12 @@ export function HomeComposer({
                     disabled={effortLocked}
                     ariaLabel="Reasoning effort"
                     onChange={(nextEffort) => {
-                      if (!activeParsedModel) return;
+                      if (!activeSelection) return;
                       onSelectedModelKeyChange(
-                        makeModelKey(
-                          activeParsedModel.providerID,
-                          activeParsedModel.modelID,
+                        makeScopedModelKey(
+                          activeSelection.adapter,
+                          activeSelection.model.providerID,
+                          activeSelection.model.modelID,
                           nextEffort,
                         ),
                       );
@@ -666,14 +555,12 @@ export function HomeComposer({
                 </button>
                 {selectedWorkspace ? (
                   <ComposerModelSelector
-                    key={workspaceScopeKey ?? selectedWorkspace.id}
-                    workspaceId={selectedWorkspace.id}
-                    adapter={resolvedAdapter}
+                    key={selectedWorkspace.id}
                     currentModelKey=""
                     showCurrentModelOption={false}
                     value={activeModelKey}
                     onChange={onSelectedModelKeyChange}
-                    models={models}
+                    providerGroups={providerGroups}
                     discoveredVariants={discoveredVariants}
                     onDiscoveredVariants={handleDiscoveredVariants}
                     loading={modelsLoading}

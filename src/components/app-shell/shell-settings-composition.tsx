@@ -7,7 +7,6 @@ import {
   type HarnessAdapter,
   type Workspace,
 } from "@/shared";
-import { getHarnessAdapterLabel } from "../harness-runtime-selector";
 import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 import { DEFAULT_QUICK_CHAT_SETTINGS } from "@/shared/preferences";
 import {
@@ -320,32 +319,6 @@ export function buildShellSettingsSections({
             </div>
           ),
         },
-        ...(quickChatWorkspaceAgents.length > 1 ? [{
-          id: "quick-chat-provider",
-          title: "Provider",
-          labelFor: "quick-chat-provider",
-          content: (
-            <SettingsSelect
-              id="quick-chat-provider"
-              aria-label="Quick Chat provider"
-              value={effectiveQuickChatAdapter}
-              onChange={(event) => void quickChatSettings.updateSettings({
-                workspaceId: quickChatSettings.settings.workspaceId,
-                adapter: (event.currentTarget.value as HarnessAdapter) || null,
-                model: null,
-                useWorktree: quickChatSettings.settings.useWorktree,
-                homeRoutingGuidance: quickChatSettings.settings.homeRoutingGuidance,
-              })}
-              disabled={quickChatSettings.loading || quickChatSettings.saving || !selectedQuickChatWorkspace}
-            >
-              {quickChatWorkspaceAgents.map((agent) => (
-                <option key={agent.adapter} value={agent.adapter}>
-                  {getHarnessAdapterLabel(agent.adapter)}
-                </option>
-              ))}
-            </SettingsSelect>
-          ),
-        }] : []),
         {
           id: "quick-chat-model",
           title: "Model",

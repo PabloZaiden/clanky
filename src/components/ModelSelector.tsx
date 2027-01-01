@@ -1,234 +1,63 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ModelInfo } from "@/contracts";
-import type { HarnessAdapter, ModelConfig } from "@/shared";
+import { createAgentSettings, type HarnessAdapter } from "@/shared/settings";
 import { createLogger } from "@pablozaiden/webapp/web";
-import { apiRequest } from "../lib/api-client";
+import { ProviderIcon } from "./common";
+import { ActionIcon } from "./common/Icons";
 import { EffortSlider } from "./effort-control";
+import { ModelPickerSheet, type ModelAdditionalOption } from "./model-picker-sheet";
+import {
+  discoverModelVariants,
+  findProviderGroupModel,
+  getBaseModelDisplayName,
+  getModelEffortOptions,
+  getScopedModelDisplayInfo,
+  makeBaseModelKey,
+  makeModelKey,
+  makeScopedBaseModelKey,
+  makeScopedModelKey,
+  parseModelKey,
+  parseScopedModelKey,
+  type ProviderModelGroup,
+} from "./model-utils";
 
-// ─── Shared model utilities ───────────────────────────────────────────────────
+export {
+  discoverModelVariants,
+  findProviderGroupModel,
+  getAvailableModelKey,
+  getAvailableScopedModelKey,
+  getBaseModelDisplayName,
+  getDefaultModelVariant,
+  getModelDisplayName,
+  getModelEffortOptions,
+  getModelOptions,
+  getScopedModelDisplayInfo,
+  groupModelsByProvider,
+  isModelEnabled,
+  makeBaseModelKey,
+  makeModelKey,
+  makeScopedBaseModelKey,
+  makeScopedModelKey,
+  modelVariantExists,
+  parseModelKey,
+  parseScopedModelKey,
+  resolveModelVariantForSwitch,
+  scopedModelVariantExists,
+  sortModelVariants,
+  type ProviderModelGroup,
+  type ProviderModelSelection,
+} from "./model-utils";
 
 const log = createLogger("ModelSelector");
 
-export function makeBaseModelKey(providerID: string, modelID: string): string {
-  return `${encodeURIComponent(providerID)}:${encodeURIComponent(modelID)}`;
-}
-
-export function makeModelKey(providerID: string, modelID: string, variant?: string): string {
-  return `${encodeURIComponent(providerID)}:${encodeURIComponent(modelID)}:${encodeURIComponent(variant ?? "")}`;
-}
-
-export function parseModelKey(key: string): { providerID: string; modelID: string; variant: string } | null {
-  const parts = key.split(":");
-  if (parts.length < 2 || parts.length > 3 || !parts[0] || !parts[1]) return null;
-  try {
-    const providerID = decodeURIComponent(parts[0]);
-    const modelID = decodeURIComponent(parts[1]);
-    const variant = parts.length === 3 ? decodeURIComponent(parts[2] ?? "") : "";
-    if (!providerID || !modelID) return null;
-    return { providerID, modelID, variant };
-  } catch {
-    return null;
-  }
-}
-
-export function isModelEnabled(models: ModelInfo[], parsed: ModelConfig | null): boolean {
-  if (!parsed) return false;
-  const model = models.find((m) => m.providerID === parsed.providerID && m.modelID === parsed.modelID);
-  return model?.connected ?? false;
-}
-
-/**
- * Deduplicate provider-reported variants while preserving the provider's native
- * ordering, placing the empty default ("") first when present.
- */
-export function sortModelVariants(variants: readonly string[]): string[] {
-  const unique: string[] = [];
-  let hasDefault = false;
-  for (const variant of variants) {
-    if (variant === "") {
-      hasDefault = true;
-      continue;
-    }
-    if (!unique.includes(variant)) {
-      unique.push(variant);
-    }
-  }
-  return hasDefault ? ["", ...unique] : unique;
-}
-
-/**
- * Return selectable effort/variant stops for a model in provider order, or []
- * when the model does not expose multiple effort levels.
- */
-export function getModelEffortOptions(variants?: readonly string[] | null): string[] {
-  if (!variants || variants.length === 0) return [];
-  const ordered = sortModelVariants(variants);
-  return ordered.length >= 2 ? ordered : [];
-}
-
-/** Return the model's default variant from its provider-reported variant list. */
-export function getDefaultModelVariant(model: Pick<ModelInfo, "variants">): string {
-  const ordered = model.variants?.length ? sortModelVariants(model.variants) : [];
-  if (ordered.length === 0) return "";
-  return ordered.includes("") ? "" : (ordered[0] ?? "");
-}
-
-/**
- * Preserve the currently chosen effort when switching models if the target
- * model supports that exact provider value; otherwise use the target's default.
- */
-export function resolveModelVariantForSwitch(
-  nextModel: Pick<ModelInfo, "variants">,
-  currentVariant: string,
-): string {
-  const variants = nextModel.variants?.length ? sortModelVariants(nextModel.variants) : [];
-  if (variants.length === 0) return "";
-  if (currentVariant && variants.includes(currentVariant)) {
-    return currentVariant;
-  }
-  return variants.includes("") ? "" : (variants[0] ?? "");
-}
-
-export function getAvailableModelKey(models: ModelInfo[], preference?: ModelConfig | null): string {
-  if (!preference) {
-    const firstConnected = models.find((entry) => entry.connected);
-    return firstConnected
-      ? makeModelKey(firstConnected.providerID, firstConnected.modelID, getDefaultModelVariant(firstConnected))
-      : "";
-  }
-
-  const exactMatch = models.find((entry) => entry.connected
-    && entry.providerID === preference.providerID
-    && entry.modelID === preference.modelID
-    && (entry.variants?.length ? entry.variants.includes(preference.variant) : !preference.variant));
-  if (exactMatch) {
-    return makeModelKey(exactMatch.providerID, exactMatch.modelID, preference.variant);
-  }
-
-  // If the preferred model is still connected but its saved effort is no longer
-  // offered, keep the same model at its default effort before falling back.
-  const sameModel = models.find((entry) => entry.connected
-    && entry.providerID === preference.providerID
-    && entry.modelID === preference.modelID);
-  if (sameModel) {
-    return makeModelKey(sameModel.providerID, sameModel.modelID, getDefaultModelVariant(sameModel));
-  }
-
-  return "";
-}
-
-export function getBaseModelDisplayName(models: ModelInfo[], modelKey: string): string {
-  if (!modelKey) return "Default";
-  const parsed = parseModelKey(modelKey);
-  if (!parsed) return "Unknown";
-  const model = models.find((m) => m.providerID === parsed.providerID && m.modelID === parsed.modelID);
-  return model?.modelName ?? parsed.modelID ?? "Unknown";
-}
-
-export function getModelDisplayName(models: ModelInfo[], modelKey: string): string {
-  if (!modelKey) return "Default";
-  const parsed = parseModelKey(modelKey);
-  if (!parsed) return "Unknown";
-  const baseName = getBaseModelDisplayName(models, modelKey);
-  return parsed.variant ? `${baseName} (${parsed.variant})` : baseName;
-}
-
-/** Check if a specific model+variant combination exists in the models list. */
-export function modelVariantExists(
-  models: ModelInfo[],
-  providerID: string,
-  modelID: string,
-  variant: string,
-): boolean {
-  const model = models.find((m) => m.providerID === providerID && m.modelID === modelID);
-  if (!model) return false;
-  if (!model.variants || model.variants.length === 0) {
-    return true;
-  }
-  return model.variants.includes(variant);
-}
-
-// ─── Model grouping/sorting ──────────────────────────────────────────────────
-
-interface GroupedModels {
-  modelsByProvider: Record<string, ModelInfo[]>;
-  /** Provider names that have at least one connected model, sorted alphabetically. */
-  connectedProviders: string[];
-  /** Provider names where no models are connected, sorted alphabetically. */
-  disconnectedProviders: string[];
-}
-
-/** Group models by provider, sort within each group, and classify providers. */
-export function groupModelsByProvider(models: ModelInfo[]): GroupedModels {
-  const modelsByProvider = models.reduce<Record<string, ModelInfo[]>>(
-    (acc, model) => {
-      const key = model.providerName;
-      if (!acc[key]) {
-        acc[key] = [];
-      }
-      acc[key].push(model);
-      return acc;
-    },
-    {},
-  );
-
-  const connectedProviders: string[] = [];
-  const disconnectedProviders: string[] = [];
-  for (const provider of Object.keys(modelsByProvider).sort((a, b) => a.localeCompare(b))) {
-    const providerModels = modelsByProvider[provider];
-    if (providerModels) {
-      providerModels.sort((a, b) => a.modelName.localeCompare(b.modelName));
-      const group = providerModels.some((model) => model.connected) ? connectedProviders : disconnectedProviders;
-      group.push(provider);
-    }
-  }
-
-  return { modelsByProvider, connectedProviders, disconnectedProviders };
-}
-
-// ─── Option rendering ────────────────────────────────────────────────────────
-
-export function getModelOptions(model: ModelInfo) {
-  const variants = model.variants?.length ? sortModelVariants(model.variants) : [""];
-  return variants.map((variant) => ({
-    value: makeModelKey(model.providerID, model.modelID, variant),
-    label: variant ? `${model.modelName} (${variant})` : model.modelName,
-  }));
-}
-
-export function discoverModelVariants(
-  workspaceId: string,
-  modelID: string,
-  signal: AbortSignal,
-  adapter?: HarnessAdapter,
-) {
-  const params = new URLSearchParams({ workspaceId, modelID });
-  if (adapter) {
-    params.set("adapter", adapter);
-  }
-  return apiRequest<{ variants?: string[] }>(`/api/models/variants?${params.toString()}`, {
-    signal,
-    action: "Discover model variants",
-    fallbackMessage: "Failed to discover model variants",
-  });
-}
-
-function renderBaseModelOption(model: ModelInfo) {
-  const baseKey = makeBaseModelKey(model.providerID, model.modelID);
-  return (
-    <option key={baseKey} value={baseKey} disabled={!model.connected}>
-      {model.modelName}
-    </option>
-  );
-}
-
-// ─── ModelSelector component ─────────────────────────────────────────────────
-
 export interface ModelSelectorProps {
-  /** Currently selected model key (providerID:modelID:variant). */
+  /** Currently selected model key (unscoped in single-provider mode, scoped adapter|providerID:modelID:variant in multi-provider mode). */
   value: string;
   onChange: (modelKey: string) => void;
-  models: ModelInfo[];
+  /** Single-provider model list (used when providerGroups is omitted). */
+  models?: ModelInfo[];
+  /** Multi-provider grouped catalog. When provided, value and onChange use scoped keys. */
+  providerGroups?: readonly ProviderModelGroup[];
   loading?: boolean;
   disabled?: boolean;
   /** Show disconnected providers (with disabled options). */
@@ -236,17 +65,15 @@ export interface ModelSelectorProps {
   /** Placeholder shown when no model is selected. */
   placeholder?: string;
   /** Extra options rendered before provider groups. */
-  additionalOptions?: Array<{
-    value: string;
-    label: string;
-    disabled?: boolean;
-  }>;
+  additionalOptions?: readonly ModelAdditionalOption[];
   emptyText?: string;
+  error?: string | null;
+  onRetry?: () => void;
   className?: string;
   id?: string;
-  /** Accessible name applied directly to the select when no external label is used. */
+  /** Accessible name applied directly to the trigger button when no external label is used. */
   ariaLabel?: string;
-  /** Workspace context for lazy per-model variant discovery. */
+  /** Workspace context for lazy per-model variant discovery in single-provider mode. */
   variantDiscovery?: {
     workspaceId: string;
     adapter?: HarnessAdapter;
@@ -254,227 +81,299 @@ export interface ModelSelectorProps {
 }
 
 export function ModelSelector(props: ModelSelectorProps) {
-  const key = props.variantDiscovery
-    ? `${props.variantDiscovery.workspaceId}:${props.variantDiscovery.adapter ?? ""}`
-    : undefined;
-  return <WorkspaceModelSelector key={key} {...props} />;
+  const scopeKey = props.providerGroups
+    ? props.providerGroups.map((group) => `${group.workspaceId ?? ""}:${group.adapter}`).join(",")
+    : props.variantDiscovery
+      ? `${props.variantDiscovery.workspaceId}:${props.variantDiscovery.adapter ?? ""}`
+      : undefined;
+  return <SheetModelSelector key={scopeKey} {...props} />;
 }
 
-function WorkspaceModelSelector({
+function SheetModelSelector({
   value,
   onChange,
-  models,
+  models = [],
+  providerGroups,
   loading = false,
   disabled = false,
   showDisconnected = false,
   placeholder = "Select a model...",
   additionalOptions = [],
   emptyText = "Select a workspace to load models",
+  error = null,
+  onRetry,
   className = "",
   id,
   ariaLabel,
   variantDiscovery,
 }: ModelSelectorProps) {
+  const [open, setOpen] = useState(false);
   const [variantOverrides, setVariantOverrides] = useState<Record<string, string[]>>({});
-  const parsedValue = useMemo(() => parseModelKey(value), [value]);
-  const selectedVariantKey = parsedValue
-    ? makeBaseModelKey(parsedValue.providerID, parsedValue.modelID)
-    : null;
-  const variantWorkspaceId = variantDiscovery?.workspaceId;
-  const variantAdapter = variantDiscovery?.adapter;
+  const isGrouped = providerGroups !== undefined;
+
+  const isAdditionalSelection = additionalOptions.some((option) => option.value === value);
+  const selectedAdditional = isAdditionalSelection
+    ? additionalOptions.find((option) => option.value === value)
+    : undefined;
+
+  const parsedScoped = useMemo(
+    () => (isGrouped && !isAdditionalSelection ? parseScopedModelKey(value) : null),
+    [isAdditionalSelection, isGrouped, value],
+  );
+  const parsedSingle = useMemo(
+    () => (!isGrouped && !isAdditionalSelection ? parseModelKey(value) : null),
+    [isAdditionalSelection, isGrouped, value],
+  );
+
+  const selectedGroupedEntry = useMemo(
+    () => (isGrouped && parsedScoped ? findProviderGroupModel(providerGroups, parsedScoped) : null),
+    [isGrouped, parsedScoped, providerGroups],
+  );
+
+  const selectedSingleModel = useMemo(
+    () => (!isGrouped && parsedSingle
+      ? models.find(
+          (model) => model.providerID === parsedSingle.providerID && model.modelID === parsedSingle.modelID,
+        ) ?? null
+      : null),
+    [isGrouped, models, parsedSingle],
+  );
+
+  const activeDiscovery = useMemo(() => {
+    if (isGrouped && parsedScoped && selectedGroupedEntry?.model.connected && selectedGroupedEntry.group.workspaceId) {
+      return {
+        workspaceId: selectedGroupedEntry.group.workspaceId,
+        adapter: selectedGroupedEntry.group.adapter,
+        providerID: parsedScoped.model.providerID,
+        modelID: parsedScoped.model.modelID,
+        variant: parsedScoped.model.variant,
+        overrideKey: makeScopedBaseModelKey(
+          selectedGroupedEntry.group.adapter,
+          parsedScoped.model.providerID,
+          parsedScoped.model.modelID,
+        ),
+        knownVariants: variantOverrides[
+          makeScopedBaseModelKey(
+            selectedGroupedEntry.group.adapter,
+            parsedScoped.model.providerID,
+            parsedScoped.model.modelID,
+          )
+        ] ?? selectedGroupedEntry.model.variants,
+      };
+    }
+    if (!isGrouped && parsedSingle && selectedSingleModel?.connected && variantDiscovery?.workspaceId) {
+      const overrideKey = makeBaseModelKey(parsedSingle.providerID, parsedSingle.modelID);
+      return {
+        workspaceId: variantDiscovery.workspaceId,
+        adapter: variantDiscovery.adapter,
+        providerID: parsedSingle.providerID,
+        modelID: parsedSingle.modelID,
+        variant: parsedSingle.variant,
+        overrideKey,
+        knownVariants: variantOverrides[overrideKey] ?? selectedSingleModel.variants,
+      };
+    }
+    return null;
+  }, [
+    isGrouped,
+    parsedScoped,
+    parsedSingle,
+    selectedGroupedEntry,
+    selectedSingleModel,
+    variantDiscovery?.adapter,
+    variantDiscovery?.workspaceId,
+    variantOverrides,
+  ]);
 
   useEffect(() => {
-    if (!variantWorkspaceId || !parsedValue || !selectedVariantKey) {
-      return;
-    }
-
-    const selectedModel = models.find((model) =>
-      model.providerID === parsedValue.providerID
-      && model.modelID === parsedValue.modelID
-      && model.connected
-    );
-    if (!selectedModel) {
-      return;
-    }
-
-    const knownVariants = variantOverrides[selectedVariantKey] ?? selectedModel.variants;
-    if (knownVariants && knownVariants.length > 0) {
-      return;
-    }
+    if (!activeDiscovery) return;
+    if (activeDiscovery.knownVariants && activeDiscovery.knownVariants.length > 0) return;
 
     const controller = new AbortController();
     void (async () => {
       try {
         const data = await discoverModelVariants(
-          variantWorkspaceId,
-          parsedValue.modelID,
+          activeDiscovery.workspaceId,
+          activeDiscovery.modelID,
           controller.signal,
-          variantAdapter,
-        ).catch((error) => {
-          if (!(error instanceof DOMException && error.name === "AbortError")) {
-            log.warn("Failed to lazily discover model variants", { error: String(error) });
+          activeDiscovery.adapter,
+        ).catch((err) => {
+          if (!(err instanceof DOMException && err.name === "AbortError")) {
+            log.warn("Failed to lazily discover model variants", { error: String(err) });
           }
           return null;
         });
-        if (!data) {
-          if (!controller.signal.aborted) {
-            setVariantOverrides((current) => ({
-              ...current,
-              [selectedVariantKey]: [""],
-            }));
-          }
-          return;
-        }
-        if (controller.signal.aborted) {
-          return;
-        }
-        const variants = data.variants && data.variants.length > 0 ? data.variants : [""];
+        if (controller.signal.aborted) return;
+        const variants = data?.variants && data.variants.length > 0 ? data.variants : [""];
         setVariantOverrides((current) => ({
           ...current,
-          [selectedVariantKey]: variants,
+          [activeDiscovery.overrideKey]: variants,
         }));
-        if (parsedValue.variant === "" && variants.length > 0 && !variants.includes("")) {
-          onChange(makeModelKey(parsedValue.providerID, parsedValue.modelID, variants[0]!));
+        if (activeDiscovery.variant === "" && variants.length > 0 && !variants.includes("")) {
+          const nextKey = isGrouped && activeDiscovery.adapter
+            ? makeScopedModelKey(activeDiscovery.adapter, activeDiscovery.providerID, activeDiscovery.modelID, variants[0]!)
+            : makeModelKey(activeDiscovery.providerID, activeDiscovery.modelID, variants[0]!);
+          onChange(nextKey);
         }
-      } catch (error) {
-        if (error instanceof DOMException && error.name === "AbortError") {
-          return;
-        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
         log.warn("Failed to lazily discover model variants", {
-          providerID: parsedValue.providerID,
-          modelID: parsedValue.modelID,
-          error: String(error),
+          providerID: activeDiscovery.providerID,
+          modelID: activeDiscovery.modelID,
+          error: String(err),
         });
       }
     })();
 
     return () => controller.abort();
-  }, [
-    models,
-    onChange,
-    parsedValue,
-    selectedVariantKey,
-    variantAdapter,
-    variantOverrides,
-    variantWorkspaceId,
-  ]);
+  }, [activeDiscovery, isGrouped, onChange]);
 
-  const displayModels = useMemo(() => models.map((model) => {
-    const key = makeBaseModelKey(model.providerID, model.modelID);
-    const override = variantOverrides[key];
-    const variants = override ?? model.variants;
-    if (
-      parsedValue
-      && parsedValue.variant
-      && !override
-      && parsedValue.providerID === model.providerID
-      && parsedValue.modelID === model.modelID
-      && (!variants || !variants.includes(parsedValue.variant))
-    ) {
-      return {
-        ...model,
-        variants: [...(variants ?? [""]), parsedValue.variant],
-      };
+  const handleDiscoveredVariants = useCallback((variantKey: string, variants: string[]) => {
+    setVariantOverrides((current) => ({ ...current, [variantKey]: variants }));
+  }, []);
+
+  const hasAnyLoadedModels = isGrouped
+    ? providerGroups.some((group) => group.models.length > 0)
+    : models.length > 0;
+  const allGroupsLoading = isGrouped
+    ? (loading || (providerGroups.length > 0 && providerGroups.every((group) => group.loading && group.models.length === 0)))
+    : loading;
+  const hasAnyOptions = additionalOptions.length > 0
+    || hasAnyLoadedModels
+    || (isGrouped && providerGroups.some((group) => Boolean(group.error) || group.loading));
+  const isTriggerDisabled = disabled || (allGroupsLoading && !hasAnyLoadedModels && additionalOptions.length === 0) || (!allGroupsLoading && !hasAnyOptions);
+
+  const selectedModelVariants = useMemo(() => {
+    if (isGrouped && parsedScoped && selectedGroupedEntry) {
+      const key = makeScopedBaseModelKey(
+        selectedGroupedEntry.group.adapter,
+        selectedGroupedEntry.model.providerID,
+        selectedGroupedEntry.model.modelID,
+      );
+      const baseVariants = variantOverrides[key] ?? selectedGroupedEntry.model.variants;
+      if (parsedScoped.model.variant && !variantOverrides[key] && (!baseVariants || !baseVariants.includes(parsedScoped.model.variant))) {
+        return [...(baseVariants ?? [""]), parsedScoped.model.variant];
+      }
+      return baseVariants;
     }
-    return override ? { ...model, variants: override } : model;
-  }), [models, parsedValue, variantOverrides]);
+    if (!isGrouped && parsedSingle && selectedSingleModel) {
+      const key = makeBaseModelKey(selectedSingleModel.providerID, selectedSingleModel.modelID);
+      const baseVariants = variantOverrides[key] ?? selectedSingleModel.variants;
+      if (parsedSingle.variant && !variantOverrides[key] && (!baseVariants || !baseVariants.includes(parsedSingle.variant))) {
+        return [...(baseVariants ?? [""]), parsedSingle.variant];
+      }
+      return baseVariants;
+    }
+    return undefined;
+  }, [isGrouped, parsedScoped, parsedSingle, selectedGroupedEntry, selectedSingleModel, variantOverrides]);
 
-  const { modelsByProvider, connectedProviders, disconnectedProviders } =
-    groupModelsByProvider(displayModels);
-  const hasOptions = additionalOptions.length > 0 || displayModels.length > 0;
-  const isSelectDisabled = disabled || loading || !hasOptions;
-
-  const isAdditionalSelection = additionalOptions.some((option) => option.value === value);
-  const selectedModel = !isAdditionalSelection && parsedValue
-    ? displayModels.find((model) =>
-      model.providerID === parsedValue.providerID && model.modelID === parsedValue.modelID)
-    : undefined;
-  const selectValue = isAdditionalSelection
-    ? value
-    : selectedModel
-      ? makeBaseModelKey(selectedModel.providerID, selectedModel.modelID)
-      : "";
-  const effortOptions = !loading && selectedModel
-    ? getModelEffortOptions(selectedModel.variants)
+  const effortOptions = !allGroupsLoading && (selectedGroupedEntry?.model ?? selectedSingleModel)
+    ? getModelEffortOptions(selectedModelVariants)
     : [];
-  const currentEffort = parsedValue?.variant ?? "";
+  const currentEffort = parsedScoped?.model.variant ?? parsedSingle?.variant ?? "";
+  const selectedModelConnected = isGrouped
+    ? Boolean(selectedGroupedEntry?.model.connected)
+    : Boolean(selectedSingleModel?.connected);
 
-  function handleModelSelectChange(nextSelectValue: string): void {
-    if (!nextSelectValue || additionalOptions.some((option) => option.value === nextSelectValue)) {
-      onChange(nextSelectValue);
-      return;
-    }
-    const nextModel = displayModels.find(
-      (model) => makeBaseModelKey(model.providerID, model.modelID) === nextSelectValue,
-    );
-    if (!nextModel) {
-      onChange("");
-      return;
-    }
-    const nextVariant = resolveModelVariantForSwitch(nextModel, currentEffort);
-    onChange(makeModelKey(nextModel.providerID, nextModel.modelID, nextVariant));
+  const groupedDisplay = isGrouped && !selectedAdditional && parsedScoped
+    ? getScopedModelDisplayInfo(providerGroups, value)
+    : null;
+  const showProviderLabel = Boolean(isGrouped && providerGroups.length > 1 && groupedDisplay?.providerLabel);
+  const triggerAdapter = groupedDisplay?.adapter ?? variantDiscovery?.adapter;
+
+  let triggerLabel: string;
+  let isPlaceholder = false;
+  if (allGroupsLoading && !hasAnyLoadedModels && !selectedAdditional) {
+    triggerLabel = "Loading models…";
+    isPlaceholder = true;
+  } else if (selectedAdditional) {
+    triggerLabel = selectedAdditional.label;
+    isPlaceholder = selectedAdditional.value === "";
+  } else if (groupedDisplay) {
+    triggerLabel = groupedDisplay.modelName;
+  } else if (!isGrouped && parsedSingle) {
+    triggerLabel = getBaseModelDisplayName(models, value);
+  } else if (!hasAnyOptions) {
+    triggerLabel = emptyText;
+    isPlaceholder = true;
+  } else {
+    triggerLabel = placeholder;
+    isPlaceholder = true;
   }
 
   return (
     <>
-      <select
+      <button
         id={id}
+        type="button"
         aria-label={ariaLabel}
-        value={selectValue}
-        onChange={(e) => handleModelSelectChange(e.target.value)}
-        disabled={isSelectDisabled}
-        className={className}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        disabled={isTriggerDisabled}
+        onClick={() => setOpen(true)}
+        className={`${className} clanky-model-field-trigger`.trim()}
       >
-        {loading && <option value="">Loading models...</option>}
-        {!loading && !hasOptions && <option value="">{emptyText}</option>}
-        {!loading && hasOptions && (
-          <>
-            {!additionalOptions.some((option) => option.value === "") && (
-              <option value="">{placeholder}</option>
-            )}
-            {additionalOptions.map((option) => (
-              <option key={option.value} value={option.value} disabled={option.disabled}>
-                {option.label}
-              </option>
-            ))}
-            {connectedProviders.map((provider) => {
-              const providerModels = modelsByProvider[provider] ?? [];
-              return (
-                <optgroup key={provider} label={provider}>
-                  {providerModels.map(renderBaseModelOption)}
-                </optgroup>
-              );
-            })}
-            {showDisconnected &&
-              disconnectedProviders.map((provider) => {
-                const providerModels = modelsByProvider[provider] ?? [];
-                return (
-                  <optgroup
-                    key={provider}
-                    label={`${provider} (not connected)`}
-                  >
-                    {providerModels.map(renderBaseModelOption)}
-                  </optgroup>
-                );
-              })}
-            {displayModels.length > 0 && connectedProviders.length === 0 && (
-              <option disabled>
-                No connected providers available
-              </option>
-            )}
-          </>
-        )}
-      </select>
-      {selectedModel && effortOptions.length >= 2 ? (
+        <span className="clanky-model-field-trigger-main">
+          {triggerAdapter && !isPlaceholder && !selectedAdditional ? (
+            <ProviderIcon provider={createAgentSettings(triggerAdapter).provider} size="h-4 w-4" />
+          ) : null}
+          <span
+            className={`clanky-model-field-trigger-label${isPlaceholder ? " clanky-model-field-trigger-placeholder" : ""}`}
+          >
+            {triggerLabel}
+          </span>
+        </span>
+        <span className="clanky-model-field-trigger-meta">
+          {showProviderLabel ? (
+            <span className="clanky-model-field-trigger-provider">
+              {groupedDisplay?.providerLabel}
+            </span>
+          ) : null}
+          <ActionIcon name="down" size="size-4" className="shrink-0 text-[var(--wapp-muted)]" />
+        </span>
+      </button>
+
+      <ModelPickerSheet
+        isOpen={open}
+        onClose={() => setOpen(false)}
+        models={isGrouped ? undefined : models}
+        providerGroups={providerGroups}
+        workspaceId={variantDiscovery?.workspaceId}
+        adapter={variantDiscovery?.adapter}
+        additionalOptions={additionalOptions}
+        value={value}
+        onChange={onChange}
+        discoveredVariants={variantOverrides}
+        onDiscoveredVariants={handleDiscoveredVariants}
+        loading={allGroupsLoading}
+        disabled={disabled}
+        showDisconnected={showDisconnected}
+        emptyText={emptyText}
+        error={error}
+        onRetry={onRetry}
+      />
+
+      {effortOptions.length >= 2 && (selectedGroupedEntry || selectedSingleModel) ? (
         <EffortSlider
           id={id ? `${id}-effort` : undefined}
           label="Effort"
           options={effortOptions}
           value={currentEffort}
-          disabled={isSelectDisabled || !selectedModel.connected}
+          disabled={disabled || !selectedModelConnected}
           className="clanky-effort-form-section"
           onChange={(nextEffort) => {
-            onChange(makeModelKey(selectedModel.providerID, selectedModel.modelID, nextEffort));
+            if (isGrouped && selectedGroupedEntry) {
+              onChange(
+                makeScopedModelKey(
+                  selectedGroupedEntry.group.adapter,
+                  selectedGroupedEntry.model.providerID,
+                  selectedGroupedEntry.model.modelID,
+                  nextEffort,
+                ),
+              );
+            } else if (selectedSingleModel) {
+              onChange(makeModelKey(selectedSingleModel.providerID, selectedSingleModel.modelID, nextEffort));
+            }
           }}
         />
       ) : null}
