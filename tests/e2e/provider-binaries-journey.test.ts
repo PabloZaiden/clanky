@@ -1,0 +1,581 @@
+import { expect, test } from "bun:test";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { E2EApplication } from "./support/application";
+import {
+  compiledClankyCommand,
+  enrollMeshWorker,
+  meshJsonRequest,
+  runMeshCleanup,
+  startMeshNode,
+  stopMeshNode,
+  type ManagedMeshNode,
+} from "./support/mesh-cluster";
+import { pollUntil } from "./support/polling";
+import { MESH_OPERATION_TIMEOUT_MS } from "./support/timeouts";
+
+interface ProviderBinaryStatus {
+  adapter: "copilot" | "codex" | "opencode2" | "claude";
+  provider: "copilot" | "codex" | "opencode" | "claude";
+  installed: boolean;
+  installedVersion: string | null;
+  latestVersion: string | null;
+  latestVersionError?: string | null;
+  status: "up_to_date" | "update_available" | "not_installed" | "unknown";
+  executablePath: string | null;
+  updateCommand: string | null;
+  canUpdate: boolean;
+  updateUnavailableReason?: string | null;
+  checkedAt: string;
+  error?: string | null;
+}
+
+interface ProviderBinariesStatusResponse {
+  checkedAt: string;
+  binaries: ProviderBinaryStatus[];
+}
+
+interface UpdateProviderBinaryResponse {
+  binary: ProviderBinaryStatus;
+  previousVersion: string | null;
+  updated: boolean;
+  command: string;
+  exitCode: number;
+  output?: string | null;
+}
+
+interface FakeRegistry {
+  url: string;
+  versions: Record<string, string>;
+  stop: () => void;
+}
+
+function startFakeNpmRegistry(
+  initialVersions: Record<string, string>,
+  options: { delayMs?: number } = {},
+): FakeRegistry {
+  const versions = { ...initialVersions };
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const url = new URL(req.url);
+      if (!url.pathname.endsWith("/latest")) {
+        return new Response("Not found", { status: 404 });
+      }
+      if (options.delayMs && options.delayMs > 0) {
+        await Bun.sleep(options.delayMs);
+      }
+      const encodedName = url.pathname.slice(1, -"/latest".length);
+      const packageName = decodeURIComponent(encodedName);
+      const version = versions[packageName];
+      if (!version) {
+        return new Response("Not found", { status: 404 });
+      }
+      return Response.json({ name: packageName, version });
+    },
+  });
+  return {
+    url: `http://127.0.0.1:${String(server.port)}`,
+    versions,
+    stop: () => server.stop(true),
+  };
+}
+
+async function writeExecutable(path: string, content: string): Promise<void> {
+  await writeFile(path, content, { encoding: "utf8", mode: 0o755 });
+  await chmod(path, 0o755);
+}
+
+async function installFakeProviderBinaries(binDir: string, stateDir: string): Promise<void> {
+  await mkdir(binDir, { recursive: true });
+  await mkdir(stateDir, { recursive: true });
+
+  const copilotState = join(stateDir, "copilot.version");
+  const opencodeState = join(stateDir, "opencode.version");
+  const codexState = join(stateDir, "codex.version");
+  await writeFile(copilotState, "1.0.100", "utf8");
+  await writeFile(opencodeState, "2.6.0", "utf8");
+  await writeFile(codexState, "0.180.0", "utf8");
+
+  await writeExecutable(
+    join(binDir, "copilot"),
+    `#!/bin/sh
+set -eu
+if [ "\${1:-}" = "--version" ]; then
+  printf 'GitHub Copilot CLI %s\\n' "$(cat '${copilotState}')"
+  exit 0
+fi
+if [ "\${1:-}" = "update" ]; then
+  printf '1.0.129' > '${copilotState}'
+  printf 'Updated Copilot CLI to 1.0.129\\n'
+  exit 0
+fi
+echo "unexpected copilot args: $*" >&2
+exit 2
+`,
+  );
+
+  await writeExecutable(
+    join(binDir, "opencode2"),
+    `#!/bin/sh
+set -eu
+if [ "\${1:-}" = "--version" ]; then
+  cat '${opencodeState}'
+  printf '\\n'
+  exit 0
+fi
+if [ "\${1:-}" = "upgrade" ]; then
+  printf '2.7.0' > '${opencodeState}'
+  printf 'Upgraded OpenCode to 2.7.0\\n'
+  exit 0
+fi
+echo "unexpected opencode2 args: $*" >&2
+exit 2
+`,
+  );
+
+  await writeExecutable(
+    join(binDir, "codex"),
+    `#!/bin/sh
+set -eu
+if [ "\${1:-}" = "--version" ]; then
+  printf 'codex-cli %s\\n' "$(cat '${codexState}')"
+  exit 0
+fi
+if [ "\${1:-}" = "update" ]; then
+  printf '0.181.0' > '${codexState}'
+  printf 'Updated Codex CLI to 0.181.0\\n'
+  exit 0
+fi
+echo "unexpected codex args: $*" >&2
+exit 2
+`,
+  );
+
+  await writeExecutable(
+    join(binDir, "claude"),
+    `#!/bin/sh
+set -eu
+if [ "\${1:-}" = "--version" ]; then
+  printf '2.1.300 (Claude Code)\\n'
+  exit 0
+fi
+if [ "\${1:-}" = "update" ]; then
+  echo "Simulated claude update failure: read-only install" >&2
+  exit 1
+fi
+echo "unexpected claude args: $*" >&2
+exit 2
+`,
+  );
+}
+
+test.concurrent("workspace and local execution host check provider binary versions and run native update commands", async () => {
+  const registry = startFakeNpmRegistry({
+    "@github/copilot": "1.0.129",
+    "@openai/codex": "0.180.0",
+    "@opencode/cli": "2.7.0",
+    "@anthropic-ai/claude-code": "2.1.358",
+  });
+  const application = await E2EApplication.create();
+  const customBinDir = join(application.runDirectory, "fake-provider-bins");
+  const stateDir = join(application.runDirectory, "fake-provider-state");
+
+  try {
+    await installFakeProviderBinaries(customBinDir, stateDir);
+    await application.start({
+      env: {
+        PATH: `${customBinDir}${delimiter}${application.providerBinDirectory}${delimiter}${process.env["PATH"] ?? ""}`,
+        npm_config_registry: registry.url,
+      },
+    });
+
+    const localHost = (await application.json<Array<{ ref: { kind: string; nodeId?: string } }>>("/api/execution-hosts"))
+      .data.find((entry) => entry.ref.kind === "local");
+    if (!localHost?.ref.nodeId) throw new Error("Local execution host unavailable");
+    const localHostBinariesPath = `/api/execution-hosts/local/${encodeURIComponent(localHost.ref.nodeId)}/provider-binaries`;
+
+    const workspace = (await application.json<{ id: string }>("/api/workspaces", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Binary check workspace",
+        directory: application.runDirectory,
+        executionHost: localHost.ref,
+        workspaceType: "directory",
+        allowWorktrees: false,
+        allowClankyContext: false,
+        serverSettings: {
+          agent: { adapter: "copilot", provider: "copilot" },
+          agents: [
+            { adapter: "copilot", provider: "copilot" },
+            { adapter: "opencode2", provider: "opencode" },
+          ],
+        },
+      }),
+    }, 201)).data;
+
+    // 1. Workspace check returns only enabled providers with native update commands.
+    const wsInitial = (await application.json<ProviderBinariesStatusResponse>(
+      `/api/workspaces/${workspace.id}/provider-binaries`,
+    )).data;
+    expect(wsInitial.binaries.map((b) => b.adapter)).toEqual(["copilot", "opencode2"]);
+    expect(wsInitial.binaries[0]).toMatchObject({
+      adapter: "copilot",
+      provider: "copilot",
+      installed: true,
+      installedVersion: "1.0.100",
+      latestVersion: "1.0.129",
+      status: "update_available",
+      updateCommand: "copilot update",
+      canUpdate: true,
+    });
+    expect(wsInitial.binaries[1]).toMatchObject({
+      adapter: "opencode2",
+      provider: "opencode",
+      installed: true,
+      installedVersion: "2.6.0",
+      latestVersion: "2.7.0",
+      status: "update_available",
+      updateCommand: "opencode2 upgrade",
+      canUpdate: true,
+    });
+
+    // 2. Updating a provider not enabled on the workspace is rejected.
+    const disabledUpdate = await application.json<{ error: string }>(
+      `/api/workspaces/${workspace.id}/provider-binaries/update`,
+      {
+        method: "POST",
+        body: JSON.stringify({ adapter: "codex" }),
+      },
+      400,
+    );
+    expect(disabledUpdate.data.error).toBe("provider_binary_not_enabled");
+
+    // 3. Updating copilot & opencode2 via workspace endpoint runs each native command and re-probes.
+    const copilotUpdate = (await application.json<UpdateProviderBinaryResponse>(
+      `/api/workspaces/${workspace.id}/provider-binaries/update`,
+      {
+        method: "POST",
+        body: JSON.stringify({ adapter: "copilot" }),
+      },
+    )).data;
+    expect(copilotUpdate).toMatchObject({
+      updated: true,
+      previousVersion: "1.0.100",
+      command: "copilot update",
+      exitCode: 0,
+      binary: {
+        adapter: "copilot",
+        installedVersion: "1.0.129",
+        latestVersion: "1.0.129",
+        status: "up_to_date",
+      },
+    });
+
+    const opencodeUpdate = (await application.json<UpdateProviderBinaryResponse>(
+      `/api/workspaces/${workspace.id}/provider-binaries/update`,
+      {
+        method: "POST",
+        body: JSON.stringify({ adapter: "opencode2" }),
+      },
+    )).data;
+    expect(opencodeUpdate).toMatchObject({
+      updated: true,
+      previousVersion: "2.6.0",
+      command: "opencode2 upgrade",
+      exitCode: 0,
+      binary: {
+        adapter: "opencode2",
+        installedVersion: "2.7.0",
+        latestVersion: "2.7.0",
+        status: "up_to_date",
+      },
+    });
+
+    // 4. Execution host endpoint checks all 4 providers and surfaces native command errors.
+    const hostStatus = (await application.json<ProviderBinariesStatusResponse>(
+      localHostBinariesPath,
+    )).data;
+    const byAdapter = new Map(hostStatus.binaries.map((item) => [item.adapter, item]));
+    expect(byAdapter.get("copilot")?.status).toBe("up_to_date");
+    expect(byAdapter.get("opencode2")?.status).toBe("up_to_date");
+    expect(byAdapter.get("codex")).toMatchObject({
+      installedVersion: "0.180.0",
+      latestVersion: "0.180.0",
+      status: "up_to_date",
+      updateCommand: "codex update",
+    });
+    expect(byAdapter.get("claude")).toMatchObject({
+      installedVersion: "2.1.300",
+      latestVersion: "2.1.358",
+      status: "update_available",
+      updateCommand: "claude update",
+    });
+
+    const claudeUpdate = (await application.json<UpdateProviderBinaryResponse>(
+      `${localHostBinariesPath}/update`,
+      {
+        method: "POST",
+        body: JSON.stringify({ adapter: "claude" }),
+      },
+    )).data;
+    expect(claudeUpdate.updated).toBe(false);
+    expect(claudeUpdate.exitCode).toBe(1);
+    expect(claudeUpdate.command).toBe("claude update");
+    expect(claudeUpdate.output).toContain("Simulated claude update failure");
+    expect(claudeUpdate.binary.installedVersion).toBe("2.1.300");
+    expect(claudeUpdate.binary.status).toBe("update_available");
+
+    // 5. Refresh flag bypasses registry cache and picks up newly published versions.
+    registry.versions["@openai/codex"] = "0.181.0";
+    const cachedCheck = (await application.json<ProviderBinariesStatusResponse>(
+      localHostBinariesPath,
+    )).data;
+    expect(cachedCheck.binaries.find((b) => b.adapter === "codex")?.latestVersion).toBe("0.180.0");
+
+    const refreshedCheck = (await application.json<ProviderBinariesStatusResponse>(
+      `${localHostBinariesPath}?refresh=true`,
+    )).data;
+    expect(refreshedCheck.binaries.find((b) => b.adapter === "codex")).toMatchObject({
+      installedVersion: "0.180.0",
+      latestVersion: "0.181.0",
+      status: "update_available",
+    });
+  } finally {
+    registry.stop();
+    await application.cleanup();
+  }
+});
+
+test.concurrent("enrolled Mesh worker checks and updates provider binaries via native commands", async () => {
+  const registry = startFakeNpmRegistry({
+    "@github/copilot": "1.0.129",
+    "@openai/codex": "0.181.0",
+    "@opencode/cli": "2.7.0",
+    "@anthropic-ai/claude-code": "2.1.358",
+  });
+  const root = await mkdtemp(join(tmpdir(), "clanky-mesh-binaries-"));
+  const workerBinDir = join(root, "worker-bin");
+  const workerStateDir = join(root, "worker-state");
+  const controllerHome = join(root, "controller-home");
+  const workerHome = join(root, "worker-home");
+  const nodes: ManagedMeshNode[] = [];
+
+  try {
+    await Promise.all([
+      installFakeProviderBinaries(workerBinDir, workerStateDir),
+      mkdir(controllerHome, { mode: 0o700 }),
+      mkdir(workerHome, { mode: 0o700 }),
+    ]);
+    const command = await compiledClankyCommand();
+
+    const startups = [
+      startMeshNode({
+        role: "controller",
+        command,
+        environment: {
+          HOME: controllerHome,
+          npm_config_registry: registry.url,
+          BASH_ENV: undefined,
+          ENV: undefined,
+        },
+      }).then((node) => {
+        nodes.push(node);
+        return node;
+      }),
+      startMeshNode({
+        role: "worker",
+        command,
+        outboundOnly: true,
+        instanceName: "binaries-mesh-worker",
+        environment: {
+          HOME: workerHome,
+          PATH: `${workerBinDir}${delimiter}${process.env["PATH"] ?? ""}`,
+          BASH_ENV: undefined,
+          ENV: undefined,
+        },
+      }).then((node) => {
+        nodes.push(node);
+        return node;
+      }),
+    ] as const;
+
+    await Promise.allSettled(startups);
+    const [controller, worker] = await Promise.all(startups);
+    await enrollMeshWorker(controller, worker);
+
+    const hosts = await pollUntil(
+      async (signal) => await meshJsonRequest<Array<{ ref: { kind: string; nodeId?: string } }>>(
+        controller,
+        "/api/execution-hosts",
+        { signal },
+      ),
+      (response) => response.status === 200
+        && response.body.some((entry) => entry.ref.kind === "mesh"),
+      {
+        description: "enrolled mesh worker host",
+        timeoutMs: MESH_OPERATION_TIMEOUT_MS,
+      },
+    );
+    const meshHost = hosts.body.find((entry) => entry.ref.kind === "mesh")!;
+    const basePath = `/api/execution-hosts/mesh/${encodeURIComponent(meshHost.ref.nodeId!)}/provider-binaries`;
+
+    const check = await meshJsonRequest<ProviderBinariesStatusResponse>(controller, basePath);
+    expect(check.status).toBe(200);
+    const codex = check.body.binaries.find((entry) => entry.adapter === "codex");
+    expect(codex).toMatchObject({
+      adapter: "codex",
+      installed: true,
+      installedVersion: "0.180.0",
+      latestVersion: "0.181.0",
+      status: "update_available",
+      updateCommand: "codex update",
+      canUpdate: true,
+    });
+
+    const update = await meshJsonRequest<UpdateProviderBinaryResponse>(
+      controller,
+      `${basePath}/update`,
+      {
+        method: "POST",
+        body: { adapter: "codex" },
+      },
+    );
+    expect(update.status).toBe(200);
+    expect(update.body).toMatchObject({
+      updated: true,
+      previousVersion: "0.180.0",
+      command: "codex update",
+      exitCode: 0,
+      binary: {
+        adapter: "codex",
+        installedVersion: "0.181.0",
+        latestVersion: "0.181.0",
+        status: "up_to_date",
+      },
+    });
+  } finally {
+    registry.stop();
+    await runMeshCleanup([
+      ...nodes.map((node) => () => stopMeshNode(node)),
+      () => rm(root, { recursive: true, force: true }),
+    ]);
+  }
+}, MESH_OPERATION_TIMEOUT_MS);
+
+test.concurrent("disables updates for Clanky-managed Codex runtime and isolates shared registry cancellation", async () => {
+  const registry = startFakeNpmRegistry(
+    {
+      "@github/copilot": "1.0.129",
+      "@openai/codex": "0.181.0",
+      "@opencode/cli": "2.7.0",
+      "@anthropic-ai/claude-code": "2.1.358",
+    },
+    { delayMs: 250 },
+  );
+  const application = await E2EApplication.create();
+  try {
+    const runtimeRoot = join(application.runDirectory, "runtime");
+    const runtimeBinDir = join(runtimeRoot, "bin");
+    const managedCodexBinDir = join(runtimeRoot, "codex-linux-x64", "node_modules", ".bin");
+    const stateDir = join(application.runDirectory, "fake-state");
+    await mkdir(runtimeBinDir, { recursive: true });
+    await mkdir(managedCodexBinDir, { recursive: true });
+    await mkdir(stateDir, { recursive: true });
+
+    const codexUpdateMarker = join(stateDir, "codex-update-called");
+    await writeExecutable(
+      join(managedCodexBinDir, "codex"),
+      `#!/bin/sh
+set -eu
+if [ "\${1:-}" = "--version" ]; then
+  printf 'codex-cli 0.180.0\\n'
+  exit 0
+fi
+if [ "\${1:-}" = "update" ]; then
+  printf 'called' > '${codexUpdateMarker}'
+  exit 0
+fi
+exit 2
+`,
+    );
+    await symlink("../codex-linux-x64/node_modules/.bin/codex", join(runtimeBinDir, "codex"));
+    await writeExecutable(
+      join(runtimeBinDir, "copilot"),
+      `#!/bin/sh
+set -eu
+if [ "\${1:-}" = "--version" ]; then
+  printf 'GitHub Copilot CLI 1.0.100\\n'
+  exit 0
+fi
+exit 0
+`,
+    );
+
+    await application.start({
+      env: {
+        PATH: `${runtimeBinDir}${delimiter}${application.providerBinDirectory}${delimiter}${process.env["PATH"] ?? ""}`,
+        npm_config_registry: registry.url,
+      },
+    });
+
+    const localHost = (await application.json<Array<{ ref: { kind: string; nodeId?: string } }>>(
+      "/api/execution-hosts",
+    )).data.find((entry) => entry.ref.kind === "local");
+    expect(localHost?.ref.nodeId).toBeTruthy();
+    const localHostBinariesPath =
+      `/api/execution-hosts/local/${encodeURIComponent(localHost!.ref.nodeId!)}/provider-binaries`;
+
+    // 1. Concurrent cold-cache checks: cancelling the first request must not fail the second.
+    const abortFirst = new AbortController();
+    const firstRequest = fetch(`${application.baseUrl}${localHostBinariesPath}`, {
+      signal: abortFirst.signal,
+    }).catch(() => null);
+    await Bun.sleep(40);
+    const secondRequest = application.json<ProviderBinariesStatusResponse>(localHostBinariesPath);
+    await Bun.sleep(20);
+    abortFirst.abort();
+    await firstRequest;
+
+    const hostStatus = (await secondRequest).data;
+    const copilot = hostStatus.binaries.find((entry) => entry.adapter === "copilot");
+    const codex = hostStatus.binaries.find((entry) => entry.adapter === "codex");
+
+    expect(copilot).toMatchObject({
+      installed: true,
+      installedVersion: "1.0.100",
+      latestVersion: "1.0.129",
+      status: "update_available",
+      canUpdate: true,
+      updateCommand: "copilot update",
+    });
+
+    // 2. Clanky-managed Codex runtime reports update_available but disables in-place update.
+    expect(codex).toMatchObject({
+      adapter: "codex",
+      installed: true,
+      installedVersion: "0.180.0",
+      latestVersion: "0.181.0",
+      status: "update_available",
+      canUpdate: false,
+      updateCommand: null,
+    });
+    expect(codex?.updateUnavailableReason).toContain("codex update");
+
+    const rejected = await application.json<{ error: string }>(
+      `${localHostBinariesPath}/update`,
+      {
+        method: "POST",
+        body: JSON.stringify({ adapter: "codex" }),
+      },
+      409,
+    );
+    expect(rejected.data.error).toBe("provider_binary_update_unsupported");
+    expect(await Bun.file(codexUpdateMarker).exists()).toBe(false);
+  } finally {
+    registry.stop();
+    await application.cleanup();
+  }
+});

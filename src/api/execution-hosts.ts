@@ -22,11 +22,15 @@ import {
   ListCliSessionsQuerySchema,
   ListCliSessionsResponseSchema,
   ProviderAuthSessionSnapshotSchema,
+  ProviderBinariesStatusQuerySchema,
+  ProviderBinariesStatusResponseSchema,
   RecentExecutionHostModelResponseSchema,
   ResolveExecutionHostWorkingDirectoryRequestSchema,
   StartProviderAuthSessionRequestSchema,
   SubmitProviderAuthSessionInputRequestSchema,
   UpdateExecutionHostConfigurationSchema,
+  UpdateProviderBinaryRequestSchema,
+  UpdateProviderBinaryResponseSchema,
 } from "@/contracts/schemas";
 import {
   AGENT_PROVIDER_IDS,
@@ -41,6 +45,7 @@ import { executionHostDiscoveryService } from "../core/execution-host-discovery-
 import { getModelsForExecutionHost } from "../core/model-discovery";
 import { executionHostConfigurationService } from "../core/execution-host-configuration-service";
 import { providerAuthService } from "../core/provider-auth-service";
+import { providerBinaryService } from "../core/provider-binaries";
 
 const log = createLogger("api:execution-hosts");
 const shortHostKindMessage = "Invalid execution host kind.";
@@ -878,6 +883,105 @@ export const executionHostRoutes = defineRoutes({
           fallback: {
             error: "cli_sessions_list_failed",
             message: "Failed to list CLI sessions.",
+            status: 500,
+          },
+        });
+      }
+    },
+  },
+  "/api/execution-hosts/:kind/:id/provider-binaries": {
+    auth: "user",
+    sameOrigin: "mutations",
+    description: "Check installed and latest versions of native provider CLI binaries on an execution host.",
+    responseSchema: ProviderBinariesStatusResponseSchema,
+    operations: {
+      GET: {
+        requestSchema: undefined,
+        querySchema: ProviderBinariesStatusQuerySchema,
+        responseSchema: ProviderBinariesStatusResponseSchema,
+        automation: { policy: "read" },
+      },
+    },
+    async GET(req, ctx): Promise<Response> {
+      const ref = requireHostRef(ctx.params["kind"]!, ctx.params["id"]!);
+      if (ref instanceof Response) return ref;
+
+      const rawQuery: Record<string, string> = {};
+      for (const [key, value] of new URL(req.url).searchParams.entries()) {
+        rawQuery[key] = value;
+      }
+      const query = validateRequest(ProviderBinariesStatusQuerySchema, rawQuery);
+      if (!query.success) return query.response;
+
+      try {
+        const result = await providerBinaryService.getExecutionHostStatus(ref, {
+          refresh: query.data.refresh === "true",
+          userId: ctx.requireUser().id,
+          signal: req.signal,
+        });
+        return Response.json(result);
+      } catch (error) {
+        log.error("Failed to check execution-host provider binaries", {
+          kind: ref.kind,
+          error: String(error),
+        });
+        return domainErrorResponse(error, {
+          policy: "execution-hosts",
+          fallback: {
+            error: "provider_binaries_check_failed",
+            message: "Failed to check provider binaries.",
+            status: 500,
+          },
+        });
+      }
+    },
+  },
+  "/api/execution-hosts/:kind/:id/provider-binaries/update": {
+    auth: "user",
+    sameOrigin: "mutations",
+    description: "Update a native provider CLI binary on an execution host.",
+    requestSchema: UpdateProviderBinaryRequestSchema,
+    responseSchema: UpdateProviderBinaryResponseSchema,
+    operations: {
+      POST: {
+        requestSchema: UpdateProviderBinaryRequestSchema,
+        querySchema: undefined,
+        responseSchema: UpdateProviderBinaryResponseSchema,
+        automation: {
+          policy: "confirm",
+          reason: "Runs the provider CLI update command on the selected execution host.",
+        },
+      },
+    },
+    async POST(req, ctx): Promise<Response> {
+      ctx.server?.timeout(req, 0);
+      const ref = requireHostRef(ctx.params["kind"]!, ctx.params["id"]!);
+      if (ref instanceof Response) return ref;
+
+      const validation = await parseAndValidate(UpdateProviderBinaryRequestSchema, req);
+      if (!validation.success) return validation.response;
+
+      try {
+        const result = await providerBinaryService.updateExecutionHostBinary(
+          ref,
+          validation.data.adapter,
+          {
+            userId: ctx.requireUser().id,
+            signal: req.signal,
+          },
+        );
+        return Response.json(result);
+      } catch (error) {
+        log.error("Failed to update execution-host provider binary", {
+          kind: ref.kind,
+          adapter: validation.data.adapter,
+          error: String(error),
+        });
+        return domainErrorResponse(error, {
+          policy: "execution-hosts",
+          fallback: {
+            error: "provider_binary_update_failed",
+            message: "Failed to update provider binary.",
             status: 500,
           },
         });

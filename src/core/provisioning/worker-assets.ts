@@ -89,7 +89,7 @@ function workerPaths(hostRoot: string, containerRoot: string): WorkerPaths {
   };
 }
 
-const NATIVE_RUNTIME_PACKAGES = {
+export const NATIVE_RUNTIME_PACKAGES = {
   copilot: { package: "@github/copilot", executable: "copilot" },
   codex: { package: "@openai/codex", executable: "codex" },
   opencode2: { package: "@opencode/cli", executable: "opencode" },
@@ -98,7 +98,7 @@ const NATIVE_RUNTIME_PACKAGES = {
 
 const DEV_CONTAINERS_NODE_BIN = "/usr/local/share/nvm/current/bin";
 
-function buildNodePathFallback(): string {
+export function buildNodePathFallback(): string {
   return `if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
   node_bin=${shellQuote(DEV_CONTAINERS_NODE_BIN)}
   if [ -x "$node_bin/node" ] && [ -x "$node_bin/npm" ]; then

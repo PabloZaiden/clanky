@@ -8,6 +8,7 @@ import {
   useHeaderActions, type SettingsCategory, type SettingsSearchItem,
 } from "@pablozaiden/webapp/web";
 import { ServerSettingsForm } from "../server-settings-form";
+import { ProviderBinariesPanel } from "../provider-binaries";
 import { WorkspaceMcpSection } from "../workspace-mcp";
 import { WorkspaceSecretsSection } from "../workspace-secrets";
 import {
@@ -22,6 +23,8 @@ import {
   WORKSPACE_DESCRIPTION_MAX_LENGTH,
   WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE,
 } from "@/shared/workspace";
+import { serializeExecutionHostRef } from "@/shared/execution-host";
+import { getWorkspaceAgents } from "@/shared/settings";
 import { DeleteWorkspaceSection } from "./delete-workspace-section";
 import { GeneralSettingsSection } from "./general-settings-section";
 import { InstructionsSettingsSection } from "./instructions-settings-section";
@@ -258,6 +261,14 @@ export function WorkspaceSettingsForm({
       targetId: "ws-directory",
     },
     {
+      id: "ws-provider-binaries",
+      categoryId: "execution",
+      title: "Provider binaries",
+      subtitle: "Execution",
+      keywords: ["binary", "binaries", "cli", "version", "update", "upgrade", "copilot", "claude", "codex", "opencode"],
+      targetId: "ws-provider-binaries",
+    },
+    {
       id: "ws-mcp-servers",
       categoryId: "mcp",
       title: "MCP Servers",
@@ -331,6 +342,20 @@ export function WorkspaceSettingsForm({
           </div>
         </fieldset>
       </form>
+      <div hidden={category !== "execution"}>
+        {category === "execution" ? (
+          <ProviderBinariesPanel
+            surface="section"
+            settingId="ws-provider-binaries"
+            disabled={busy}
+            target={{
+              kind: "workspace",
+              workspaceId: workspace.id,
+              reloadKey: `${serializeExecutionHostRef(workspace.executionHostBinding.host)}:${getWorkspaceAgents(workspace.serverSettings).map((entry) => entry.adapter).join(",")}`,
+            }}
+          />
+        ) : null}
+      </div>
       <div hidden={category !== "mcp"}>
         {category === "mcp" ? <WorkspaceMcpSection workspaceId={workspace.id} /> : null}
       </div>
