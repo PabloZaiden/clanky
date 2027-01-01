@@ -33,15 +33,10 @@ const TERMINATION_SIGNALS: readonly NodeJS.Signals[] = process.platform === "win
   : ["SIGINT", "SIGTERM", "SIGHUP"];
 const DEFAULT_MAX_WORKERS = 8;
 const HEAVY_TEST_PRIORITY = [
-  "tests/e2e/provider-quota-journey.test.ts",
   "tests/e2e/mesh-journey.test.ts",
-  "tests/e2e/workspace-mcp-journey.test.ts",
-  "tests/e2e/provider-auth-journey.test.ts",
-  "tests/e2e/cli-session-import-journey.test.ts",
-  "tests/e2e/relay-persistence.test.ts",
-  "tests/e2e/multirepo-journey.test.ts",
-  "tests/e2e/live-voice-journey.test.ts",
   "tests/e2e/native-provider-journey.test.ts",
+  "tests/e2e/multirepo-journey.test.ts",
+  "tests/e2e/automation-journey.test.ts",
 ] as const;
 const E2E_PORT_RANGE_START = 16_000;
 const E2E_PORT_RANGE_END = 31_999;
@@ -58,6 +53,10 @@ const architectureRules: ArchitectureRule[] = [
   {
     description: "imports production source code",
     pattern: /\b(?:from|import(?:\s*\()?)\s*["'](?:[^"']*\/)?src(?:\/|["'])/,
+  },
+  {
+    description: "imports repository build or release scripts",
+    pattern: /\b(?:from|import(?:\s*\()?)\s*["'](?:[^"']*\/)?scripts(?:\/|["'])/,
   },
   {
     description: "uses the production source alias",

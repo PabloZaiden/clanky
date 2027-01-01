@@ -25,7 +25,16 @@ you found, what remains and what to do next.
 
 ## Rules by task
 
-- **Bug fixes:** Reproduce locally first unless the user explicitly waives it.
+- **Bug fixes:** Reproduce locally first with a disposable script unless the
+  user explicitly waives it, and remove reproduction artifacts afterward. Do not
+  keep regression tests for fixed bugs.
+- **Tests:** Do not add or expand automated tests by default, even for new
+  features or bug fixes; follow the
+  [coverage decision gate](docs/development/testing.md#decide-whether-a-scenario-belongs).
+  Committed tests are only small black-box E2E sanity checks of common user
+  workflows, never regression, unit, script, internal-behavior, or edge-case
+  matrix tests. Obtain explicit approval before adding a new journey or
+  broadening an existing one.
 - **Review findings:** Before investigating or fixing, show a concrete trigger
   and observable impact. Distinguish regressions from existing behavior.
   Include plausible failures and operator mistakes in supported workflows;

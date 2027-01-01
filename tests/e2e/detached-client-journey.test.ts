@@ -11,108 +11,21 @@ interface Tokens {
 }
 
 async function verifyStaticArtifacts(origin: string): Promise<void> {
-  for (const mount of ["/", "/client/"]) {
-    const page = await fetch(`${origin}${mount}`, { signal: operationSignal() });
-    expect(page.status).toBe(200);
-    expect(page.headers.get("content-type")).toContain("text/html");
-    const html = await page.text();
-    const references = [...html.matchAll(/\b(?:src|href)="([^"]+)"/g)]
-      .map(match => new URL(match[1]!, page.url))
-      .filter(url => url.origin === origin && !url.hash);
-    expect(references.some(url => /\.m?js$/.test(url.pathname)), `Entry script under ${mount}`).toBe(true);
-    for (const asset of references) {
-      expect(asset.pathname).toStartWith(mount);
-      const response = await fetch(asset, { signal: operationSignal() });
-      expect(response.status, asset.pathname).toBe(200);
-      expect((await response.arrayBuffer()).byteLength, asset.pathname).toBeGreaterThan(0);
-    }
-    const bootstrap = await fetch(new URL("webapp-client.json", page.url), { signal: operationSignal() });
-    expect(bootstrap.status).toBe(200);
-    expect(await bootstrap.json()).toMatchObject({ mode: "remote", version: expect.any(String) });
-  }
-}
-
-async function verifyControllerFrontendPackage(
-  remote: (path: string, options?: RequestInit) => Promise<Response>,
-): Promise<void> {
-  const buildInfoHead = await remote("/api/frontend/build-info.json", { method: "HEAD" });
-  expect(buildInfoHead.status).toBe(200);
-  expect(buildInfoHead.headers.get("cache-control")).toContain("no-store");
-  await buildInfoHead.body?.cancel();
-
-  const buildInfoResponse = await remote("/api/frontend/build-info.json");
-  expect(buildInfoResponse.status).toBe(200);
-  expect(buildInfoResponse.headers.get("content-type")).toContain("application/json");
-  expect(buildInfoResponse.headers.get("cache-control")).toContain("no-store");
-  expect(buildInfoResponse.headers.get("access-control-allow-origin")).toBe("*");
-  const buildInfo = await buildInfoResponse.json() as {
-    revision: string;
-    version: string;
-    builtAt: string;
-    update: { manifest: string; bytes: number; sha256: string };
-  };
-  expect(buildInfo.revision).toMatch(/^[a-f0-9]{40}$/);
-  expect(buildInfo.version.length).toBeGreaterThan(0);
-  expect(buildInfo.builtAt.length).toBeGreaterThan(0);
-  expect(buildInfo.update.manifest).toBe("frontend-update.json");
-
-  const manifestResponse = await remote(`/api/frontend/${buildInfo.update.manifest}`);
-  expect(manifestResponse.status).toBe(200);
-  expect(manifestResponse.headers.get("cache-control")).toContain("no-store");
-  const manifestBytes = new Uint8Array(await manifestResponse.arrayBuffer());
-  expect(manifestBytes.byteLength).toBe(buildInfo.update.bytes);
-  expect(new Bun.CryptoHasher("sha256").update(manifestBytes).digest("hex")).toBe(buildInfo.update.sha256);
-
-  const manifest = JSON.parse(new TextDecoder().decode(manifestBytes)) as {
-    revision: string;
-    version: string;
-    files: Array<{ path: string; bytes: number; sha256: string }>;
-  };
-  expect(manifest.revision).toBe(buildInfo.revision);
-  expect(manifest.version).toBe(buildInfo.version);
-
-  const paths = new Set(manifest.files.map(file => file.path));
-  for (const required of [
-    "index.html",
-    "favicon.svg",
-    "privacy/index.html",
-    "api/index.html",
-    "api/webapp-client.json",
-    "collaboration/index.html",
-    "collaboration/webapp-client.json",
-  ]) {
-    expect(paths.has(required)).toBe(true);
-  }
-
-  for (const entry of manifest.files) {
-    const response = await remote(`/api/frontend/${entry.path}`);
-    expect(response.status).toBe(200);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    expect(bytes.byteLength).toBe(entry.bytes);
-    expect(new Bun.CryptoHasher("sha256").update(bytes).digest("hex")).toBe(entry.sha256);
-    if (entry.path === "api/webapp-client.json") {
-      expect(JSON.parse(new TextDecoder().decode(bytes))).toEqual({
-        mode: "remote",
-        version: buildInfo.version,
-      });
-    } else if (entry.path === "collaboration/webapp-client.json") {
-      expect(JSON.parse(new TextDecoder().decode(bytes))).toEqual({
-        mode: "external",
-        version: buildInfo.version,
-      });
-    }
-  }
-
-  for (const rejected of [
-    "/api/frontend/",
-    "/api/frontend/missing-file.txt",
-    "/api/frontend/..%2Fpackage.json",
-    "/api/frontend/api/..%2F..%2Fpackage.json",
-  ]) {
-    const response = await remote(rejected);
-    expect(response.status).toBe(404);
-    await response.body?.cancel();
-  }
+  const page = await fetch(`${origin}/`, { signal: operationSignal() });
+  expect(page.status).toBe(200);
+  expect(page.headers.get("content-type")).toContain("text/html");
+  const html = await page.text();
+  const references = [...html.matchAll(/\b(?:src|href)="([^"]+)"/g)]
+    .map(match => new URL(match[1]!, page.url))
+    .filter(url => url.origin === origin && !url.hash);
+  const entryScript = references.find(url => /\.m?js$/.test(url.pathname));
+  expect(entryScript).toBeDefined();
+  const scriptResponse = await fetch(entryScript!, { signal: operationSignal() });
+  expect(scriptResponse.status).toBe(200);
+  expect((await scriptResponse.arrayBuffer()).byteLength).toBeGreaterThan(0);
+  const bootstrap = await fetch(new URL("webapp-client.json", page.url), { signal: operationSignal() });
+  expect(bootstrap.status).toBe(200);
+  expect(await bootstrap.json()).toMatchObject({ mode: "remote", version: expect.any(String) });
 }
 
 test("a statically hosted client authorizes, works with private files and retires its own session", async () => {
@@ -124,7 +37,7 @@ test("a statically hosted client authorizes, works with private files and retire
       hostname: "127.0.0.1",
       port: 0,
       async fetch(request) {
-        const path = new URL(request.url).pathname.replace(/^\/client\//, "/").replace(/\/$/, "/index.html");
+        const path = new URL(request.url).pathname.replace(/\/$/, "/index.html");
         const file = Bun.file(join(root, path));
         return await file.exists() ? new Response(file) : new Response("Not found", { status: 404 });
       },
@@ -150,7 +63,6 @@ test("a statically hosted client authorizes, works with private files and retire
       requestHostname: "localhost",
       env: { CLANKY_API_ONLY: "true" },
     });
-    await verifyControllerFrontendPackage(remote);
     const cookies = new CookieJar();
     await bootstrapOwner(application, cookies);
     const clientId = `detached-${crypto.randomUUID()}`;
@@ -165,30 +77,10 @@ test("a statically hosted client authorizes, works with private files and retire
       grant_type: "urn:ietf:params:oauth:grant-type:device_code",
       device_code: device.device_code, client_id: clientId,
     });
-    const jwtHeader = JSON.parse(Buffer.from(tokens.access_token.split(".")[0]!, "base64url").toString("utf8"));
-    expect(jwtHeader.alg).toBe("ES384");
-    const migration = await requestWithCookies(application, cookies, "/api/mesh/crypto-migration");
-    expect(migration.status).toBe(200);
-    expect(await migration.json()).toMatchObject({
-      complete: true, deviceAuthJwt: { activeAlgorithm: "ES384", migrated: true },
-    });
     const config = await remote("/api/config", {}, tokens.access_token);
     expect(config.headers.get("access-control-allow-origin")).toBe("*");
     expect(await config.json()).toMatchObject({ currentUser: { username: "e2e-owner" } });
 
-    const preflight = await remote("/api/workspaces", {
-      method: "OPTIONS",
-      headers: {
-        "access-control-request-method": "POST",
-        "access-control-request-headers": "authorization,content-type",
-      },
-    });
-    expect(preflight.status).toBe(204);
-    expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
-    expect(preflight.headers.get("access-control-allow-methods")?.split(/\s*,\s*/)).toContain("POST");
-    const allowedHeaders = preflight.headers.get("access-control-allow-headers")?.toLowerCase().split(/\s*,\s*/);
-    expect(allowedHeaders).toContain("authorization");
-    expect(allowedHeaders).toContain("content-type");
     const directory = join(application.runDirectory, "project");
     await mkdir(directory);
     const document = "Private work from a detached client.\n";
