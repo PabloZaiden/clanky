@@ -105,6 +105,11 @@ export class ChatPullRequestCache {
     return this.entryHasPullRequests(this.targets.get(pullRequestTargetKey(ownerId, chatId)));
   }
 
+  hasMismatchedAssociation(target: ChatPullRequestTarget): boolean {
+    const previous = this.targets.get(pullRequestTargetKey(target.ownerId, target.chatId));
+    return previous !== undefined && previous.association !== target.association;
+  }
+
   get(target: ChatPullRequestTarget): ChatPullRequest[] {
     const entry = this.targets.get(pullRequestTargetKey(target.ownerId, target.chatId));
     if (entry?.association !== target.association) return [];

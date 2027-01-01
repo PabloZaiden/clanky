@@ -12,7 +12,11 @@
 import type { Database } from "bun:sqlite";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { isIntrospectableTableName } from "../schema-inventory";
-import { chatRetentionIndexes, chatRetentionSchema } from "../chat-retention-schema";
+import {
+  CHAT_TURN_STATS_WORKSPACE_FINISHED_INDEX,
+  chatRetentionIndexes,
+  chatRetentionSchema,
+} from "../chat-retention-schema";
 import { automationWorkflowSchema } from "../automations/schema";
 import { chatAgentProfileSchema } from "../chat-agent-bundles";
 import {
@@ -1304,7 +1308,7 @@ export const migrations: Migration[] = [
     name: "add_chat_turn_stats_workspace_index",
     up(db) {
       if (!tableExists(db, "chat_turn_stats")) return;
-      for (const statement of chatRetentionIndexes()) db.run(statement);
+      db.run(CHAT_TURN_STATS_WORKSPACE_FINISHED_INDEX);
     },
   },
 ];

@@ -247,9 +247,19 @@ export class ChatDirectoryService {
   ): Promise<boolean> {
     const ownerId = requireExecutionOwnerUserId();
     const { workspaces, ...cacheOptions } = options;
-    const target = await this.pullRequestTarget(chat, ownerId, true, workspaces);
+    let effectiveChat = chat;
+    let target = await this.pullRequestTarget(effectiveChat, ownerId, true, workspaces);
     if (!target) return false;
-    const active = isChatBusyStatus(chat.state.status) || hasActiveChatBackgroundWork(chat.state);
+    if (chatPullRequestCache.hasMismatchedAssociation(target)) {
+      if (workspaces && isWorkspaceChat(effectiveChat)) workspaces.delete(getChatWorkspaceId(effectiveChat));
+      const current = await this.state.getChatSummary(chat.config.id);
+      if (!current) return false;
+      if (workspaces && isWorkspaceChat(current)) workspaces.delete(getChatWorkspaceId(current));
+      effectiveChat = current;
+      target = await this.pullRequestTarget(effectiveChat, ownerId, true);
+      if (!target) return false;
+    }
+    const active = isChatBusyStatus(effectiveChat.state.status) || hasActiveChatBackgroundWork(effectiveChat.state);
     await chatPullRequestCache.refresh(target, async (repository, freshAfter) => {
       const account = await getAccountStore().getUserById(target.ownerId);
       if (!account || account.disabledAt) return null;

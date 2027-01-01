@@ -39,13 +39,18 @@ export async function mergeHarnessProjection(
     const current = parseStoredHarnessBinding(row.session_binding_json, context.id);
     if (!current || current.nativeId !== binding.nativeId || current.adapter !== binding.adapter || current.ownerId !== binding.ownerId || current.contextId !== binding.contextId) return "invalid";
     const state = parseStoredHarnessState(row.harness_state_json, context.id);
-    const next = { ...state, ...projection };
-    const comparableState = state?.activity?.observation === "available" && next.activity?.observation === "available"
-      ? { ...state, activity: { ...state.activity, observedAt: next.activity.observedAt } }
-      : state;
+    const nextJson = JSON.stringify({ ...state, ...projection });
+    const next = JSON.parse(nextJson) as HarnessConversationState;
+    const comparableState = state
+      ? JSON.parse(JSON.stringify(
+        state.activity?.observation === "available" && next.activity?.observation === "available"
+          ? { ...state, activity: { ...state.activity, observedAt: next.activity.observedAt } }
+          : state,
+      ))
+      : undefined;
     if (isDeepStrictEqual(comparableState, next)) return "unchanged";
     await tx.run("UPDATE chats SET harness_state_json = $1, state_revision = state_revision + 1 WHERE id = $2 AND user_id = $3",
-      [JSON.stringify(next), context.id, userId]);
+      [nextJson, context.id, userId]);
     return "changed";
   });
   if (result === "changed") invalidateChatMetadata(db, userId, context.id);

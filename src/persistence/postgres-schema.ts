@@ -1,5 +1,9 @@
 import type { SqlExecutor } from "./sql-connection";
-import { chatRetentionIndexes, chatRetentionSchema } from "./chat-retention-schema";
+import {
+  CHAT_TURN_STATS_WORKSPACE_FINISHED_INDEX,
+  chatRetentionIndexes,
+  chatRetentionSchema,
+} from "./chat-retention-schema";
 import { automationWorkflowSchema } from "./automations/schema";
 import { chatAgentProfileSchema } from "./chat-agent-bundles";
 import {
@@ -970,6 +974,7 @@ const schema = [
   )`,
 
   ...chatRetentionSchema("postgres"),
+  CHAT_TURN_STATS_WORKSPACE_FINISHED_INDEX,
   ...automationWorkflowSchema("postgres"),
   ...chatAgentProfileSchema("postgres"),
   ...homeDispatchesSchema("postgres"),
@@ -1573,6 +1578,6 @@ export async function upgradeControllerPostgresFrom130(transaction: SqlExecutor)
 
 export async function upgradeControllerPostgresFrom131(transaction: SqlExecutor): Promise<void> {
   if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
-  for (const statement of chatRetentionIndexes()) await transaction.run(statement);
+  await transaction.run(CHAT_TURN_STATS_WORKSPACE_FINISHED_INDEX);
   await recordPostgresUpgrade(transaction, CONTROLLER_POSTGRES_SCHEMA_VERSION);
 }

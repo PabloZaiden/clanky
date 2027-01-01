@@ -159,7 +159,7 @@ export async function listWorkspaces(): Promise<Workspace[]> {
   const params = scopedWorkspaceId ? [userId, scopedWorkspaceId] : [userId];
   const rows = await getSqlExecutor().all<Record<string, unknown>>(
     selectWorkspacesSql(whereClause, {
-      sqlite: "ORDER BY CASE WHEN last_used_at IS NULL THEN 1 ELSE 0 END ASC, last_used_at DESC, workspace.name COLLATE NOCASE ASC, workspace.id ASC",
+      sqlite: "ORDER BY last_used_at DESC, workspace.name COLLATE NOCASE ASC, workspace.id ASC",
       postgres: 'ORDER BY workspace_last_used.last_used_at DESC NULLS LAST, lower(workspace.name COLLATE "C") ASC, workspace.id ASC',
     }),
     params,
