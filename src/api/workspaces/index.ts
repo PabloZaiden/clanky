@@ -18,6 +18,7 @@ import { workspaceMcpRoutes } from "./mcp-servers";
 import { workspaceSecretsRoutes } from "./secrets";
 import { workspaceAgentsRoutes } from "./agents";
 import { workspaceSubscriptionLimitsRoutes } from "./subscription-limits";
+import { workspaceProviderBinariesRoutes } from "./provider-binaries";
 
 export const workspacesRoutes = defineRoutes({
   ...workspaceFilesRoutes,
@@ -30,4 +31,5 @@ export const workspacesRoutes = defineRoutes({
   ...workspaceSecretsRoutes,
   ...workspaceAgentsRoutes,
   ...workspaceSubscriptionLimitsRoutes,
+  ...workspaceProviderBinariesRoutes,
 });

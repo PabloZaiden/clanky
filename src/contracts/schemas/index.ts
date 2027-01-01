@@ -10,6 +10,7 @@ export * from "./home-dispatch";
 export * from "./environments";
 export * from "./github-references";
 export * from "./provider-auth";
+export * from "./provider-binaries";
 export * from "./cli-session-import";
 export { CollaborationOperationCatalogSchema } from "./collaboration-operation";
 export { CodePreviewOptionsSchema, CodePreviewHelloSchema, PreviewUpstreamOptionsSchema } from "./preview";

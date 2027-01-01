@@ -32,6 +32,7 @@ export * from "./model";
 export * from "./preferences";
 export * from "./prompt-templates";
 export * from "./provider-auth";
+export * from "./provider-binaries";
 export * from "./provisioning";
 export * from "./settings";
 export * from "./execution-host-discovery";
