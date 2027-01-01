@@ -98,9 +98,10 @@ const MODELS = [
       supportsReasoningEffort: true,
       reasoningEffort: "medium",
       reasoningEfforts: [
-        { id: "low", value: "low", label: "Low", default: false },
-        { id: "medium", value: "medium", label: "Medium", default: true },
+        { id: "xhigh", value: "xhigh", label: "Extra High", default: false },
         { id: "high", value: "high", label: "High", default: false },
+        { id: "medium", value: "medium", label: "Medium", default: true },
+        { id: "low", value: "low", label: "Low", default: false },
       ],
     },
   },
@@ -114,8 +115,8 @@ const MODELS = [
       supportsReasoningEffort: true,
       reasoningEffort: "low",
       reasoningEfforts: [
-        { id: "low", value: "low", label: "Low", default: true },
         { id: "high", value: "high", label: "High", default: false },
+        { id: "low", value: "low", label: "Low", default: true },
       ],
     },
   },
@@ -138,9 +139,10 @@ function buildConfigOptions(model: string, reasoningEffort: string) {
       type: "select",
       currentValue: reasoningEffort,
       options: [
-        { value: "low", name: "Low" },
-        { value: "medium", name: "Medium" },
+        { value: "xhigh", name: "Extra High" },
         { value: "high", name: "High" },
+        { value: "medium", name: "Medium" },
+        { value: "low", name: "Low" },
       ],
     },
   ];
@@ -862,7 +864,7 @@ for await (const rawLine of rl) {
         });
         break;
       }
-      if (configId === "reasoning_effort" && !["low", "medium", "high"].includes(rawVal)) {
+      if (configId === "reasoning_effort" && !["low", "medium", "high", "xhigh"].includes(rawVal)) {
         sendJson({
           jsonrpc: "2.0",
           id,
