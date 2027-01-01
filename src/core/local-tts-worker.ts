@@ -126,8 +126,15 @@ function compileRules(
   };
 }
 
+const ESPEAK_LANGUAGE_SWITCH_PATTERN = /\([a-z]{2,3}(?:-[a-z0-9]+)*\)/g;
+
 function applyIpaRules(rawIpa: string, rules: Array<[RegExp, string]>): string {
-  let out = rawIpa.replace(/_/g, "").replace(/[\r\n]+/g, " ").trim();
+  let out = rawIpa
+    .replace(ESPEAK_LANGUAGE_SWITCH_PATTERN, " ")
+    .replace(/_/g, "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   for (const [regex, replacement] of rules) {
     out = out.replace(regex, replacement);
   }
@@ -282,7 +289,7 @@ export async function runLocalTtsWorkerCli(): Promise<number> {
           runPhonemes.push(mapped);
         }
       }
-      const joined = runPhonemes.join(" ").replace(/\s+([.,!?;:])/g, "$1").trim();
+      const joined = runPhonemes.join(" ").replace(/\s+([.,!?;:…])/g, "$1").trim();
       const segments = splitPhonemeSegments(joined, payload.vocab, payload.maxChunkTokens);
       for (const segment of segments) {
         if (segment.length > 0) {
@@ -319,7 +326,7 @@ export async function runLocalTtsWorkerCli(): Promise<number> {
         const tokens = tokenSegments[i]!;
         const inputIds = BigInt64Array.from([0n, ...tokens.map((id) => BigInt(id)), 0n]);
         const rowIndex = Math.min(Math.max(tokens.length - 1, 0), payload.maxStyleRow);
-        const style = voiceData.subarray(rowIndex * 256, (rowIndex + 1) * 256);
+        const style = voiceData.slice(rowIndex * 256, (rowIndex + 1) * 256);
         const output = session.run(
           {
             input_ids: new SimpleOrtTensor("int64", inputIds, [1, inputIds.length]),
