@@ -4,7 +4,7 @@ import {
   type ExecutionHostDescriptor,
   type Workspace,
 } from "@/shared";
-import { createAgentSettings } from "@/shared/settings";
+import { createAgentSettings, getHarnessAdapterForProvider } from "@/shared/settings";
 import type { ChatAgentConfigInput, DiscoveredAgentConfig } from "@/shared/agent-profile";
 import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 import { listWorkspaceAgents } from "../../lib/workspace-agents-api";
@@ -114,17 +114,25 @@ export function ComposeChatView({
     chats,
     includeRecent: true,
   });
-  const effectiveSelectedModel = selectedModel || workspaceModels.resolveDefaultScopedModelKey();
+  const manualSelection = useMemo(
+    () => (selectedModel ? parseScopedModelKey(selectedModel) : null),
+    [selectedModel],
+  );
+  const resolvedManualModel = manualSelection
+    ? getAvailableScopedModelKey(workspaceModels.providerGroups, manualSelection)
+    : "";
+  const effectiveSelectedModel = resolvedManualModel || workspaceModels.resolveDefaultScopedModelKey();
   const parsedSelection = useMemo(
     () => parseScopedModelKey(effectiveSelectedModel),
     [effectiveSelectedModel],
   );
   const effectiveAdapter = parsedSelection?.adapter ?? selectedWorkspace?.serverSettings.agent.adapter;
-  const effectiveProvider = effectiveAdapter
-    ? createAgentSettings(effectiveAdapter).provider
-    : selectedWorkspace?.serverSettings.agent.provider;
+  const configuredProviders = useMemo(
+    () => workspaceModels.providerGroups.map((group) => createAgentSettings(group.adapter).provider),
+    [workspaceModels.providerGroups],
+  );
   const modelOptionsLoading = Boolean(selectedWorkspace) && workspaceModels.loading;
-  const modelSelectionReady = Boolean(selectedModel) || workspaceModels.allSettled;
+  const modelSelectionReady = Boolean(resolvedManualModel) || workspaceModels.allSettled;
   const multiGit = selectedWorkspace?.workspaceType === "multi-git";
   const repositoryBases = groupBases && groupBases.workspaceId === selectedWorkspace?.id ? groupBases.value : [];
   const directRepositoryBranchCount = repositoryBases.filter((base) => base.useSelectedBranch === true).length;
@@ -450,13 +458,13 @@ export function ComposeChatView({
           <ErrorState title="Unable to load workspaces" description={workspaceError} />
         )}
 
-        {selectedWorkspace && effectiveProvider ? (
+        {selectedWorkspace && configuredProviders.length > 0 ? (
           <ProviderAuthBanner
             host={selectedWorkspace.executionHostBinding.host}
             hostName={selectedHost?.name}
-            providerID={effectiveProvider}
-            onAuthenticated={() => {
-              workspaceModels.refreshAll();
+            providerIDs={configuredProviders}
+            onAuthenticated={(providerID) => {
+              workspaceModels.retryAdapter(getHarnessAdapterForProvider(providerID));
             }}
           />
         ) : null}

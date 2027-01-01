@@ -84,20 +84,114 @@ export function useMultiProviderWorkspaceModels({
     entries: Partial<Record<HarnessAdapter, AdapterCatalogState>>;
   }>({ scopeKey: "", entries: {} });
   const [reloadVersion, setReloadVersion] = useState(0);
-  const [adapterReloadVersions, setAdapterReloadVersions] = useState<Partial<Record<HarnessAdapter, number>>>({});
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
+  const retryControllersRef = useRef<Map<HarnessAdapter, AbortController>>(new Map());
+
+  const abortAllRetries = useCallback(() => {
+    for (const controller of retryControllersRef.current.values()) {
+      controller.abort();
+    }
+    retryControllersRef.current.clear();
+  }, []);
 
   const refreshAll = useCallback(() => {
     setReloadVersion((value) => value + 1);
   }, []);
 
   const retryAdapter = useCallback((adapter: HarnessAdapter) => {
-    setAdapterReloadVersions((current) => ({
-      ...current,
-      [adapter]: (current[adapter] ?? 0) + 1,
-    }));
-  }, []);
+    const activeScopeKey = scopeKeyRef.current;
+    if (!workspaceId || !activeScopeKey) return;
+
+    retryControllersRef.current.get(adapter)?.abort();
+    const controller = new AbortController();
+    retryControllersRef.current.set(adapter, controller);
+
+    setCatalogByScope((current) => {
+      if (current.scopeKey !== activeScopeKey) return current;
+      return {
+        scopeKey: activeScopeKey,
+        entries: {
+          ...current.entries,
+          [adapter]: {
+            models: current.entries[adapter]?.models ?? [],
+            recent: current.entries[adapter]?.recent ?? null,
+            loading: true,
+            error: null,
+          },
+        },
+      };
+    });
+
+    const params = new URLSearchParams({ workspaceId, adapter });
+    const query = params.toString();
+    const modelsPromise = apiRequest<ModelInfo[]>(`/api/models?${query}`, {
+      signal: controller.signal,
+      action: "Load workspace models",
+      fallbackMessage: "Failed to load workspace models",
+    });
+    const recentPromise = includeRecent
+      ? apiRequest<{ recent: RecentWorkspaceChatModel | null }>(`/api/models/recent?${query}`, {
+          signal: controller.signal,
+          action: "Load recent workspace model",
+          fallbackMessage: "Failed to load recent workspace model",
+        }).catch(() => ({ recent: null }))
+      : Promise.resolve({ recent: null });
+
+    void Promise.all([modelsPromise, recentPromise])
+      .then(([models, recentResult]) => {
+        if (controller.signal.aborted || scopeKeyRef.current !== activeScopeKey) return;
+        setCatalogByScope((current) => {
+          if (current.scopeKey !== activeScopeKey) return current;
+          return {
+            scopeKey: activeScopeKey,
+            entries: {
+              ...current.entries,
+              [adapter]: {
+                models,
+                recent: recentResult.recent,
+                loading: false,
+                error: null,
+              },
+            },
+          };
+        });
+      })
+      .catch((err: unknown) => {
+        if (
+          controller.signal.aborted
+          || scopeKeyRef.current !== activeScopeKey
+          || (err instanceof DOMException && err.name === "AbortError")
+        ) {
+          return;
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        onErrorRef.current?.(adapter, message);
+        setCatalogByScope((current) => {
+          if (current.scopeKey !== activeScopeKey) return current;
+          return {
+            scopeKey: activeScopeKey,
+            entries: {
+              ...current.entries,
+              [adapter]: {
+                models: [],
+                recent: null,
+                loading: false,
+                error: message,
+              },
+            },
+          };
+        });
+      })
+      .finally(() => {
+        if (retryControllersRef.current.get(adapter) === controller) {
+          retryControllersRef.current.delete(adapter);
+        }
+      });
+  }, [includeRecent, workspaceId]);
 
   useEffect(() => {
+    abortAllRetries();
     if (!workspaceId || !scopeKey || orderedAdapters.length === 0) {
       setCatalogByScope({ scopeKey: "", entries: {} });
       return;
@@ -169,101 +263,11 @@ export function useMultiProviderWorkspaceModels({
         });
     }
 
-    return () => controller.abort();
-  }, [adaptersKey, includeRecent, orderedAdapters, reloadVersion, scopeKey, workspaceId]);
-
-  // Individual adapter retries without reloading healthy adapters
-  const previousAdapterVersionsRef = useRef<Partial<Record<HarnessAdapter, number>>>({});
-  useEffect(() => {
-    if (!workspaceId || !scopeKey || orderedAdapters.length === 0) {
-      previousAdapterVersionsRef.current = adapterReloadVersions;
-      return;
-    }
-
-    const retriedAdapters = orderedAdapters.filter(
-      (adapter) => (adapterReloadVersions[adapter] ?? 0) > (previousAdapterVersionsRef.current[adapter] ?? 0),
-    );
-    previousAdapterVersionsRef.current = adapterReloadVersions;
-    if (retriedAdapters.length === 0) return;
-
-    const controller = new AbortController();
-    for (const adapter of retriedAdapters) {
-      setCatalogByScope((current) => {
-        if (current.scopeKey !== scopeKey) return current;
-        return {
-          scopeKey,
-          entries: {
-            ...current.entries,
-            [adapter]: {
-              models: current.entries[adapter]?.models ?? [],
-              recent: current.entries[adapter]?.recent ?? null,
-              loading: true,
-              error: null,
-            },
-          },
-        };
-      });
-
-      const params = new URLSearchParams({ workspaceId, adapter });
-      const query = params.toString();
-      const modelsPromise = apiRequest<ModelInfo[]>(`/api/models?${query}`, {
-        signal: controller.signal,
-        action: "Load workspace models",
-        fallbackMessage: "Failed to load workspace models",
-      });
-      const recentPromise = includeRecent
-        ? apiRequest<{ recent: RecentWorkspaceChatModel | null }>(`/api/models/recent?${query}`, {
-            signal: controller.signal,
-            action: "Load recent workspace model",
-            fallbackMessage: "Failed to load recent workspace model",
-          }).catch(() => ({ recent: null }))
-        : Promise.resolve({ recent: null });
-
-      void Promise.all([modelsPromise, recentPromise])
-        .then(([models, recentResult]) => {
-          if (controller.signal.aborted) return;
-          setCatalogByScope((current) => {
-            if (current.scopeKey !== scopeKey) return current;
-            return {
-              scopeKey,
-              entries: {
-                ...current.entries,
-                [adapter]: {
-                  models,
-                  recent: recentResult.recent,
-                  loading: false,
-                  error: null,
-                },
-              },
-            };
-          });
-        })
-        .catch((err: unknown) => {
-          if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
-            return;
-          }
-          const message = err instanceof Error ? err.message : String(err);
-          onErrorRef.current?.(adapter, message);
-          setCatalogByScope((current) => {
-            if (current.scopeKey !== scopeKey) return current;
-            return {
-              scopeKey,
-              entries: {
-                ...current.entries,
-                [adapter]: {
-                  models: [],
-                  recent: null,
-                  loading: false,
-                  error: message,
-                },
-              },
-            };
-          });
-        });
-    }
-
-    return () => controller.abort();
-  }, [adapterReloadVersions, includeRecent, orderedAdapters, scopeKey, workspaceId]);
+    return () => {
+      controller.abort();
+      abortAllRetries();
+    };
+  }, [abortAllRetries, adaptersKey, includeRecent, orderedAdapters, reloadVersion, scopeKey, workspaceId]);
 
   const activeEntries = catalogByScope.scopeKey === scopeKey
     ? catalogByScope.entries
@@ -271,6 +275,7 @@ export function useMultiProviderWorkspaceModels({
 
   const providerGroups = useMemo<ProviderModelGroup[]>(() => {
     if (!workspaceId) return [];
+    const authHost = workspace?.executionHostBinding.host ?? null;
     return orderedAdapters.map((adapter) => {
       const state = activeEntries[adapter];
       return {
@@ -280,10 +285,11 @@ export function useMultiProviderWorkspaceModels({
         loading: state ? state.loading : true,
         error: state?.error ?? null,
         workspaceId,
+        authHost,
         onRetry: () => retryAdapter(adapter),
       };
     });
-  }, [activeEntries, orderedAdapters, retryAdapter, workspaceId]);
+  }, [activeEntries, orderedAdapters, retryAdapter, workspace?.executionHostBinding.host, workspaceId]);
 
   const recentSelections = useMemo<ProviderModelSelection[]>(() => {
     if (!workspaceId || !includeRecent || orderedAdapters.length === 0) return [];

@@ -174,12 +174,14 @@ export function HomeComposer({
     [selectedModelKey],
   );
 
+  const resolvedManualKey = useMemo(() => {
+    if (!selectedWorkspace || !manualSelection || providerGroups.length === 0) return "";
+    return getAvailableScopedModelKey(providerGroups, manualSelection, discoveredVariants);
+  }, [discoveredVariants, manualSelection, providerGroups, selectedWorkspace]);
+
   const activeModelKey = useMemo(() => {
     if (!selectedWorkspace || providerGroups.length === 0) return "";
-    const manualKey = manualSelection
-      ? getAvailableScopedModelKey(providerGroups, manualSelection, discoveredVariants)
-      : "";
-    if (manualKey) return manualKey;
+    if (resolvedManualKey) return resolvedManualKey;
     for (const recent of recentSelections) {
       const recentKey = getAvailableScopedModelKey(providerGroups, recent, discoveredVariants);
       if (recentKey) return recentKey;
@@ -191,10 +193,10 @@ export function HomeComposer({
     return getAvailableScopedModelKey(providerGroups, null, discoveredVariants);
   }, [
     discoveredVariants,
-    manualSelection,
     providerGroups,
     quickChatSelection,
     recentSelections,
+    resolvedManualKey,
     selectedWorkspace,
   ]);
 
@@ -296,7 +298,7 @@ export function HomeComposer({
   const controlsDisabled = submitting || (!quickChatConfigured && !hasWritableWorkspaces);
   const canDictate = voice.available && !audioOwner && !controlsDisabled;
   const effortLocked = controlsDisabled || !activeModelInfo?.connected;
-  const selectionSettled = Boolean(manualSelection) || modelsSettled;
+  const selectionSettled = Boolean(resolvedManualKey) || modelsSettled;
   const workspaceModelReady = Boolean(
     !modelsLoading && selectionSettled && activeSelection && activeModelInfo?.connected,
   );

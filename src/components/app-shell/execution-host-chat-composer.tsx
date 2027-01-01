@@ -207,8 +207,8 @@ export function ExecutionHostChatComposer({
           <ProviderAuthBanner
             host={host.ref}
             hostName={host.name}
-            providerID={discovery.provider}
-            onAuthenticated={() => discovery.refreshModels()}
+            providerIDs={discovery.providerOptions.map((option) => option.id)}
+            onAuthenticated={(providerID) => discovery.retryProvider(providerID)}
           />
         ) : null}
         <div>

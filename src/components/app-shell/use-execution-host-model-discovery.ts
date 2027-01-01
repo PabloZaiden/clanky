@@ -76,14 +76,7 @@ export function useExecutionHostModelDiscovery(
   const [providersLoading, setProvidersLoading] = useState(enabled);
   const [providersError, setProvidersError] = useState<string | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
-  const [providerReloadTokens, setProviderReloadTokens] = useState<Partial<Record<AgentProvider, number>>>({});
   const refreshModels = useCallback(() => setRefreshToken((value) => value + 1), []);
-  const retryProvider = useCallback((provider: AgentProvider) => {
-    setProviderReloadTokens((current) => ({
-      ...current,
-      [provider]: (current[provider] ?? 0) + 1,
-    }));
-  }, []);
   const apiPath = executionHostApiPath(host.ref);
 
   useEffect(() => {
@@ -170,8 +163,19 @@ export function useExecutionHostModelDiscovery(
     requestKey: string;
     entries: Partial<Record<AgentProvider, ProviderCatalogEntry>>;
   }>({ requestKey: "", entries: {} });
+  const requestKeyRef = useRef(requestKey);
+  requestKeyRef.current = requestKey;
+  const retryControllersRef = useRef<Map<AgentProvider, AbortController>>(new Map());
+
+  const abortAllRetries = useCallback(() => {
+    for (const controller of retryControllersRef.current.values()) {
+      controller.abort();
+    }
+    retryControllersRef.current.clear();
+  }, []);
 
   useEffect(() => {
+    abortAllRetries();
     if (!requestKey || orderedProviders.length === 0) {
       setCatalogState({ requestKey: "", entries: {} });
       return;
@@ -223,78 +227,81 @@ export function useExecutionHostModelDiscovery(
         });
     }
 
-    return () => controller.abort();
-  }, [apiPath, orderedProviders, requestKey, resolvedDirectory]);
+    return () => {
+      controller.abort();
+      abortAllRetries();
+    };
+  }, [abortAllRetries, apiPath, orderedProviders, requestKey, resolvedDirectory]);
 
-  const previousProviderReloadTokensRef = useRef<Partial<Record<AgentProvider, number>>>({});
-  useEffect(() => {
-    if (!requestKey || orderedProviders.length === 0) {
-      previousProviderReloadTokensRef.current = providerReloadTokens;
-      return;
-    }
-    const retried = orderedProviders.filter(
-      (providerID) => (providerReloadTokens[providerID] ?? 0) > (previousProviderReloadTokensRef.current[providerID] ?? 0),
-    );
-    previousProviderReloadTokensRef.current = providerReloadTokens;
-    if (retried.length === 0) return;
+  const retryProvider = useCallback((providerID: AgentProvider) => {
+    const activeRequestKey = requestKeyRef.current;
+    if (!activeRequestKey || !resolvedDirectory) return;
 
+    retryControllersRef.current.get(providerID)?.abort();
     const controller = new AbortController();
-    for (const providerID of retried) {
-      setCatalogState((current) => {
-        if (current.requestKey !== requestKey) return current;
-        return {
-          requestKey,
-          entries: {
-            ...current.entries,
-            [providerID]: {
-              models: current.entries[providerID]?.models ?? [],
-              loading: true,
-              error: null,
-            },
+    retryControllersRef.current.set(providerID, controller);
+
+    setCatalogState((current) => {
+      if (current.requestKey !== activeRequestKey) return current;
+      return {
+        requestKey: activeRequestKey,
+        entries: {
+          ...current.entries,
+          [providerID]: {
+            models: current.entries[providerID]?.models ?? [],
+            loading: true,
+            error: null,
           },
-        };
-      });
+        },
+      };
+    });
 
-      void apiRequest<ModelInfo[]>(`${apiPath}/chat-models`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ providerID, directory: resolvedDirectory }),
-        signal: controller.signal,
-        action: "Discover execution-host models",
-        fallbackMessage: "Failed to discover models on this server",
-      })
-        .then((models) => {
-          if (controller.signal.aborted) return;
-          setCatalogState((current) => {
-            if (current.requestKey !== requestKey) return current;
-            return {
-              requestKey,
-              entries: {
-                ...current.entries,
-                [providerID]: { models, loading: false, error: null },
-              },
-            };
-          });
-        })
-        .catch((discoveryError: unknown) => {
-          if (controller.signal.aborted || (discoveryError instanceof DOMException && discoveryError.name === "AbortError")) {
-            return;
-          }
-          setCatalogState((current) => {
-            if (current.requestKey !== requestKey) return current;
-            return {
-              requestKey,
-              entries: {
-                ...current.entries,
-                [providerID]: { models: [], loading: false, error: String(discoveryError) },
-              },
-            };
-          });
+    void apiRequest<ModelInfo[]>(`${apiPath}/chat-models`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ providerID, directory: resolvedDirectory }),
+      signal: controller.signal,
+      action: "Discover execution-host models",
+      fallbackMessage: "Failed to discover models on this server",
+    })
+      .then((models) => {
+        if (controller.signal.aborted || requestKeyRef.current !== activeRequestKey) return;
+        setCatalogState((current) => {
+          if (current.requestKey !== activeRequestKey) return current;
+          return {
+            requestKey: activeRequestKey,
+            entries: {
+              ...current.entries,
+              [providerID]: { models, loading: false, error: null },
+            },
+          };
         });
-    }
-
-    return () => controller.abort();
-  }, [apiPath, orderedProviders, providerReloadTokens, requestKey, resolvedDirectory]);
+      })
+      .catch((discoveryError: unknown) => {
+        if (
+          controller.signal.aborted
+          || requestKeyRef.current !== activeRequestKey
+          || (discoveryError instanceof DOMException && discoveryError.name === "AbortError")
+        ) {
+          return;
+        }
+        setCatalogState((current) => {
+          if (current.requestKey !== activeRequestKey) return current;
+          return {
+            requestKey: activeRequestKey,
+            entries: {
+              ...current.entries,
+              [providerID]: { models: [], loading: false, error: String(discoveryError) },
+            },
+          };
+        });
+      })
+      .finally(() => {
+        if (retryControllersRef.current.get(providerID) === controller) {
+          retryControllersRef.current.delete(providerID);
+        }
+      });
+  }, [apiPath, resolvedDirectory]);
 
   const activeEntries = catalogState.requestKey === requestKey
     ? catalogState.entries
@@ -310,10 +317,12 @@ export function useExecutionHostModelDiscovery(
         models: entry?.models ?? [],
         loading: entry ? entry.loading : true,
         error: entry?.error ?? null,
+        authHost: host.ref,
+        authHostName: host.name,
         onRetry: () => retryProvider(providerID),
       };
     });
-  }, [activeEntries, canLoadModels, orderedProviders, retryProvider]);
+  }, [activeEntries, canLoadModels, host.name, host.ref, orderedProviders, retryProvider]);
 
   const recent = useMemo(() => {
     if (manualModel) return manualModel.recent;
@@ -362,9 +371,12 @@ export function useExecutionHostModelDiscovery(
   }, [recent]);
 
   const manualSelection = manualModel ? parseScopedModelKey(manualModel.key) : null;
+  const resolvedManualModelKey = manualSelection
+    ? getAvailableScopedModelKey(providerGroups, manualSelection)
+    : "";
   const selectedScopedModelKey = manualModel?.key === ""
     ? ""
-    : (manualSelection && getAvailableScopedModelKey(providerGroups, manualSelection))
+    : resolvedManualModelKey
       || (recentSelection && getAvailableScopedModelKey(providerGroups, recentSelection))
       || (preferredSelection && getAvailableScopedModelKey(providerGroups, preferredSelection))
       || getAvailableScopedModelKey(providerGroups);
@@ -402,7 +414,7 @@ export function useExecutionHostModelDiscovery(
     modelsLoading,
     anyLoading,
     allSettled,
-    hasManualSelection: Boolean(manualModel),
+    hasManualSelection: Boolean(manualModel?.key === "" || resolvedManualModelKey),
     error: providersError ?? topLevelCatalogError,
   };
 }

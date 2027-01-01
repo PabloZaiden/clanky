@@ -240,7 +240,7 @@ function SheetModelSelector({
     : loading;
   const hasAnyOptions = additionalOptions.length > 0
     || hasAnyLoadedModels
-    || (isGrouped && providerGroups.some((group) => Boolean(group.error) || group.loading));
+    || (isGrouped && providerGroups.some((group) => Boolean(group.error) || group.loading || Boolean(group.onRetry)));
   const isTriggerDisabled = disabled || (allGroupsLoading && !hasAnyLoadedModels && additionalOptions.length === 0) || (!allGroupsLoading && !hasAnyOptions);
 
   const selectedModelVariants = useMemo(() => {

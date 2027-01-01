@@ -66,16 +66,19 @@ export function QuickChatModelRowContent({
     ),
   );
 
-  const additionalOptions = useMemo(
-    () => savedModelUnavailable
-      ? [{
-          value: selectedModelKey,
-          label: "Saved model is unavailable",
-          disabled: true,
-        }]
-      : [],
-    [savedModelUnavailable, selectedModelKey],
-  );
+  const additionalOptions = useMemo(() => {
+    const options: Array<{ value: string; label: string; disabled?: boolean }> = [
+      { value: "", label: "No quick chat model" },
+    ];
+    if (savedModelUnavailable) {
+      options.push({
+        value: selectedModelKey,
+        label: "Saved model is unavailable",
+        disabled: true,
+      });
+    }
+    return options;
+  }, [savedModelUnavailable, selectedModelKey]);
 
   async function handleModelChange(modelKey: string): Promise<void> {
     const parsed = parseScopedModelKey(modelKey);

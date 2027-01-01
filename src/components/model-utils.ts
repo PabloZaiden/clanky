@@ -1,5 +1,6 @@
 import type { ModelInfo } from "@/contracts";
 import type { ModelConfig } from "@/shared";
+import type { ExecutionHostRef } from "@/shared/execution-host";
 import { HARNESS_ADAPTER_IDS, type HarnessAdapter } from "@/shared/settings";
 import { apiRequest } from "../lib/api-client";
 
@@ -11,6 +12,8 @@ export interface ProviderModelGroup {
   error?: string | null;
   onRetry?: () => void;
   workspaceId?: string;
+  authHost?: ExecutionHostRef | null;
+  authHostName?: string;
 }
 
 export interface ProviderModelSelection {

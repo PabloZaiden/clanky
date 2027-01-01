@@ -5,6 +5,7 @@ import { createAgentSettings, type HarnessAdapter } from "@/shared/settings";
 import { Button, ProviderIcon, SlidersIcon } from "./common";
 import { ActionIcon } from "./common/Icons";
 import { ActivitySpinner } from "./log-viewer/activity-spinner";
+import { ProviderAuthBanner } from "./provider-auth";
 import {
   discoverModelVariants,
   getBaseModelDisplayName,
@@ -321,8 +322,18 @@ export function ModelPickerSheet({
                     >
                       {group.error || "No models available"}
                     </p>
-                    {group.onRetry ? (
+                    {group.authHost ? (
                       <div className="mt-1 px-2">
+                        <ProviderAuthBanner
+                          host={group.authHost}
+                          hostName={group.authHostName}
+                          providerID={agentProvider}
+                          onAuthenticated={group.onRetry ? () => group.onRetry?.() : undefined}
+                        />
+                      </div>
+                    ) : null}
+                    {group.onRetry ? (
+                      <div className="mt-1.5 px-2">
                         <Button type="button" size="sm" disabled={disabled} onClick={group.onRetry}>
                           Retry
                         </Button>

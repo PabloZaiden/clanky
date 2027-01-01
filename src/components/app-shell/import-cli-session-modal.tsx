@@ -45,6 +45,7 @@ import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 import { formatRelativeTime } from "../../utils/format";
 import {
   findProviderGroupModel,
+  getAvailableScopedModelKey,
   ModelSelector,
   parseScopedModelKey,
 } from "../ModelSelector";
@@ -234,8 +235,8 @@ function ExecutionHostTargetFields({
         <ProviderAuthBanner
           host={host.ref}
           hostName={host.name}
-          providerID={discovery.provider}
-          onAuthenticated={() => discovery.retryProvider(discovery.provider)}
+          providerIDs={discovery.providerOptions.map((option) => option.id)}
+          onAuthenticated={(providerID) => discovery.retryProvider(providerID)}
         />
       ) : null}
 
@@ -755,17 +756,26 @@ export function ImportCliSessionModal({
     }
   }, [baseBranch, branchDataReady, resolvedBaseBranch, targetWorkspace]);
 
+  const manualSelection = useMemo(
+    () => (selectedModel ? parseScopedModelKey(selectedModel) : null),
+    [selectedModel],
+  );
+  const resolvedManualModel = useMemo(
+    () => (manualSelection ? getAvailableScopedModelKey(workspaceModels.providerGroups, manualSelection) : ""),
+    [manualSelection, workspaceModels.providerGroups],
+  );
   const effectiveSelectedModel = useMemo(
-    () => selectedModel || workspaceModels.resolveDefaultScopedModelKey(),
-    [selectedModel, workspaceModels],
+    () => resolvedManualModel || workspaceModels.resolveDefaultScopedModelKey(),
+    [resolvedManualModel, workspaceModels],
   );
   const effectiveSelection = useMemo(
     () => parseScopedModelKey(effectiveSelectedModel),
     [effectiveSelectedModel],
   );
-  const effectiveTargetProvider = effectiveSelection
-    ? createAgentSettings(effectiveSelection.adapter).provider
-    : targetWorkspace?.serverSettings.agent.provider;
+  const configuredTargetProviders = useMemo(
+    () => workspaceModels.providerGroups.map((group) => createAgentSettings(group.adapter).provider),
+    [workspaceModels.providerGroups],
+  );
 
   const suggestedExecutionHostDirectory = useMemo(() => {
     if (
@@ -781,7 +791,7 @@ export function ImportCliSessionModal({
 
   const workspaceModelReady = Boolean(
     !workspaceModels.loading
-    && (Boolean(selectedModel) || workspaceModels.allSettled)
+    && (Boolean(resolvedManualModel) || workspaceModels.allSettled)
     && effectiveSelection
     && findProviderGroupModel(workspaceModels.providerGroups, effectiveSelection)?.model.connected,
   );
@@ -1124,17 +1134,13 @@ export function ImportCliSessionModal({
 
           {destinationKind === "workspace" ? (
             <>
-              {targetWorkspace && effectiveTargetProvider ? (
+              {targetWorkspace && configuredTargetProviders.length > 0 ? (
                 <ProviderAuthBanner
                   host={targetWorkspace.executionHostBinding.host}
                   hostName={targetHost?.name}
-                  providerID={effectiveTargetProvider}
-                  onAuthenticated={() => {
-                    if (effectiveSelection) {
-                      workspaceModels.retryAdapter(effectiveSelection.adapter);
-                    } else {
-                      workspaceModels.refreshAll();
-                    }
+                  providerIDs={configuredTargetProviders}
+                  onAuthenticated={(providerID) => {
+                    workspaceModels.retryAdapter(getHarnessAdapterForProvider(providerID));
                   }}
                 />
               ) : null}
