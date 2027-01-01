@@ -285,7 +285,7 @@ automatic distribution** enabled. Configure these additional repository inputs:
 The job reuses `CLANKY_APPLE_NOTARY_KEY_P8`, `CLANKY_APPLE_NOTARY_KEY_ID` and
 `CLANKY_APPLE_NOTARY_ISSUER_ID` as the existing team App Store Connect API key.
 A Developer-role key can upload builds; it must actually have access to the app,
-group and build APIs. Keep unrelated signing/OTA credentials and profiles intact.
+group and build APIs. Keep unrelated signing credentials and profiles intact.
 
 `bun scripts/ios-testflight.ts vX.Y.Z[-prerelease]` owns TestFlight uploads:
 it passes the full release version to the canonical bundled-web build without
@@ -477,7 +477,7 @@ Check certificate/profile expiry and API-key authorization before publication.
 Renew or replace expired or revoked credentials, and regenerate profiles when
 their certificate or authorized app
 capabilities change. Update matching CI inputs together without replacing
-unrelated Mac Developer ID identities or Ad Hoc/OTA profiles.
+unrelated Mac Developer ID identities or Ad Hoc profiles.
 
 Keep a recoverable backup in encrypted storage or an approved secret manager:
 signing certificates with their private keys and intermediate chains, exact
@@ -792,7 +792,7 @@ authentication and execution-host configuration described in
 [harness adapters](harnesses.md). Remote hosts retain their existing
 requirements. The app does not install agents, Git, Docker or the Dev Containers CLI.
 
-### Build on Linux; sign and package on a Mac
+### Build for Mac on Linux
 
 With the same Swift/xtool tools and private Darwin SDK used by the
 [iOS Linux workflow](#compile-on-linux-simulate-or-sign-and-install-on-a-mac):
@@ -809,53 +809,6 @@ The installed app requires neither Bun nor a separate CLI installation.
 
 Successful cross-compilation does not establish runtime compatibility;
 validate the app on a compatible Mac.
-
-[`scripts/macos-app.py`](../scripts/macos-app.py), exposed as `bun run macos:app`,
-provides the artifact-only signing workflow. It requires Python 3.9+ standard
-library, the Linux build tools and the Mac's existing signing tools. Keep
-environment values in a private parameter JSON outside the checkout, using
-[`macos-app.example.json`](../scripts/macos-app.example.json) as its shape.
-All configured paths must be absolute and traversal-free; symlink checks run
-only on their owning host. The artifact directory belongs to Linux; the remote
-artifact directory and Xcode directory belong to the Mac.
-Select an existing, currently usable code-signing identity; account setup,
-certificate creation and keychain permission remain explicit user/OS gates.
-This private workflow does not promise Developer ID distribution or notarization.
-
-From a clean source revision, choose a fresh direct child of the configured
-Linux `artifactDirectory` as `RUN`:
-
-```bash
-bun run macos:app requests --config "$PARAMETERS" --work "$RUN" --stage preflight
-bun run macos:app prepare --config "$PARAMETERS" --work "$RUN"
-bun run macos:app requests --config "$PARAMETERS" --work "$RUN" --stage sign
-bun run macos:app requests --config "$PARAMETERS" --work "$RUN" --stage download
-bun run macos:app verify --config "$PARAMETERS" --work "$RUN"
-```
-
-Each `requests` invocation generates an ordered `steps` array and the exact
-operations to describe before executing through the authenticated
-[native file transport](control-chats.md#what-the-agent-can-do). Complete every
-stage, including its receipt download, before proceeding. Stop on failure,
-pending confirmation or uncertain outcome; do not replay a mutation.
-`requests --stage status` generates a fresh inspection receipt after an
-interruption without repeating signing. Frozen parameters, driver and UUID-helper
-bytes cannot change within a run.
-
-Only the driver, UUID helper, private parameters and built artifacts go to the
-Mac, never Swift sources, a Clanky checkout or Bun dependencies. Use
-`bun run macos:app --help` for the current options. Receipts and verified
-artifacts remain in the private run directories; the driver does not install,
-launch or delete applications.
-
-Extract the complete ZIP and copy the app to the intended Mac location.
-Keep the same app identity and replace the whole bundle to preserve existing
-preferences and WebKit data; do not uninstall or modify the embedded controller
-in place. This workflow does not start the controller, change the iOS installer,
-create a download service, publish a release or implement automatic updates.
-Gatekeeper may still reject a privately signed, unnotarized download.
-`verified.json` confirms artifact delivery, not launch, UI behavior or notarization.
-Validate execution separately on a compatible Mac using isolated app data.
 
 ## iPhone and iPad development
 
@@ -1071,11 +1024,10 @@ private; transfer only the intended app archive and its checksum.
 For registered Clanky hosts, use authenticated native binary-file operations:
 `bodyFile` supplies streamed raw archive bytes and `responseFile` receives
 downloads on the originating execution host. See the canonical
-[native file transport](control-chats.md#what-the-agent-can-do). The private
-OTA tooling below generates the exact transfer and execution requests; discover
-their live schemas before executing them. The file explorer remains an option
-for human transfers. Do not encode binaries in JSON, extract CLI credentials
-or invent an API-key bridge. A different transport requires its own approval.
+[native file transport](control-chats.md#what-the-agent-can-do). The file explorer
+remains an option for human transfers. Do not encode binaries in JSON, extract CLI
+credentials or invent an API-key bridge. A different transport requires its own
+approval.
 
 Verify against the trusted source digest before extraction on the Mac. Use a
 fresh destination instead of partially overwriting an old bundle:
@@ -1286,103 +1238,19 @@ expiry and app/device limits still apply. In the installed app, connect to the
 existing Clanky API's reachable HTTPS address, not the build Mac's loopback
 address.
 
-## Scripted private iOS OTA builds
-
-The complete repeatable implementation is
-[`scripts/ios-ota.py`](../scripts/ios-ota.py), exposed as `bun run ios:ota`.
-It uses Python 3.9+ standard library plus the existing Linux build tools and
-macOS signing tools. Only this standalone driver, parameter JSON and built
-artifacts go to the Mac, never the application checkout or Bun dependencies.
-Keep environment values in a private parameter file outside the repository,
-using [`ios-ota.example.json`](../scripts/ios-ota.example.json) as the shape.
-Workspace custom instructions or
-[local-only configuration](development.md#local-only-information) supplies its
-location. It contains values only, not commands or copies of this implementation.
-
-This is private Ad Hoc distribution using the existing app identity, profile,
-signing key and trusted root. Account/profile creation, licensed SDK access,
-keychain permission and phone pairing remain explicit user/OS prerequisites.
-Ordinary updates must not replace signing material or the trust root.
-
-From a clean source revision, choose a fresh direct child of the configured
-Linux `artifactDirectory` as `RUN`. These are script entrypoints, not commands
-to reconstruct on the signing host:
-
-```bash
-bun run ios:ota requests --config "$PARAMETERS" --work "$RUN" --stage preflight
-bun run ios:ota prepare --config "$PARAMETERS" --work "$RUN"
-bun run ios:ota requests --config "$PARAMETERS" --work "$RUN" --stage sign
-bun run ios:ota requests --config "$PARAMETERS" --work "$RUN" --stage publish
-bun run ios:ota verify --config "$PARAMETERS" --work "$RUN"
-bun run ios:ota requests --config "$PARAMETERS" --work "$RUN" --stage cleanup
-bun run ios:ota cleanup --config "$PARAMETERS" --work "$RUN" --confirm cleanup
-```
-
-Execute generated requests unchanged, in their returned order, through the
-authorized [native file transport](control-chats.md#what-the-agent-can-do).
-Complete each stage and its receipt download before continuing. Stop on
-failure, pending confirmation or uncertain outcome; do not replay mutations
-or reconstruct signing/deployment logic in ad hoc commands.
-
-`verified.json` contains the installation URL, not a claim that the phone
-installed it. Open that URL in Safari on the private network/VPN and install
-over the existing app without uninstalling or clearing its data.
-For ordinary private Ad Hoc deployment, finish with the configured installation
-page serving the verified build and return that page's URL. Signing alone or
-leaving a loose IPA is not a completed deployment. Stop at an unpublished
-signed artifact only when explicitly requested.
-
-### Explicit installer administration
-
-Installer setup, certificate renewal, rollback and stopping the service require
-separate approval, not an ordinary build's authorization. Use
-`bun run ios:ota --help` for the current stages and options.
-If preflight reports `needsSetup`, complete the approved `setup` stage before
-publication. First CA initialization requires an empty TLS directory and no
-pinned root; pin the returned fingerprint and start a fresh run before building.
-New trust also requires installing the public certificate profile and enabling
-full trust on iOS; a Safari warning bypass is insufficient.
-
-Keep private keys outside served files. After an interruption, inspect `status`
-and reconcile receipts rather than repeating publication. Cleanup may remove
-known temporary files, not the run root, published releases, rollback data,
-CA or signing material. Receipts remain available for inspection.
-
 ### Deploy an existing CI build
 
 In GitHub Actions, run [Build unsigned iOS device app](../.github/workflows/ios-unsigned.yml)
-on a ref that contains the workflow. It uses GitHub's Apple Silicon `xcode-27`
-runner because regular `macos-26` runners lack the required iOS 27.1 SDK.
-It builds for physical iPhones and iPads, not the simulator, requires no
-Apple signing credentials, and uploads only the
+on a ref that contains the workflow. It builds for physical iPhones and iPads,
+not the simulator, requires no Apple signing credentials, and uploads only the
 `apple-app-ios-arm64` Actions artifact, which contains
 `Clanky-ios-arm64-unsigned.tar.gz`, its checksum and `build.json`.
 
-The artifact can replace local compilation. Download it into a private
-directory outside the checkout and select its exact expected source revision.
-After completing the ordinary `preflight` requests, prepare it instead of
-rebuilding:
-
-```bash
-bun run ios:ota prepare --config "$PARAMETERS" --work "$RUN" \
-  --ci-artifact "$CI_ARTIFACT_DIRECTORY" --source-revision "$EXPECTED_REVISION"
-```
-
-Then complete the ordinary sign, publish and verify stages above. An unsigned
-CI artifact still requires the matching physical-device signing identity and
-profile; it is not directly installable.
-
-When an unpublished signed IPA is explicitly requested, replace publication
-and trusted installer verification with:
-
-```bash
-bun run ios:ota requests --config "$PARAMETERS" --work "$RUN" --stage download
-bun run ios:ota verify --config "$PARAMETERS" --work "$RUN" --signed-only
-```
-
-`verified-signed.json` returns the verified IPA's private path. This leaves the
-installer and devices unchanged. Retain the unpublished run for later
-deployment; the ordinary cleanup flow requires a published run.
+Download the artifact into a private directory outside the checkout, verify its
+checksum and `build.json` source revision, then sign and install it using the
+[physical signing and installation steps](#physical-signing-and-installation-gates)
+above. An unsigned CI artifact still requires the matching physical-device
+signing identity and profile; it is not directly installable.
 
 ## Connections and web behavior
 
