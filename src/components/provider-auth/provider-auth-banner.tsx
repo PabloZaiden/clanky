@@ -4,7 +4,7 @@
  * fails with `harness_authentication_required`.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { CodeValue } from "@pablozaiden/webapp/web";
 import { serializeExecutionHostRef, type ExecutionHostRef } from "@/shared/execution-host";
 import type { ProviderAuthStatus } from "@/shared/provider-auth";
@@ -17,20 +17,46 @@ import { ProviderSignInModal } from "./provider-sign-in-modal";
 export interface ProviderAuthBannerProps {
   host: ExecutionHostRef | null;
   hostName?: string;
-  providerID: AgentProvider | null;
+  providerID?: AgentProvider | null;
+  providerIDs?: readonly AgentProvider[];
   /** When true (e.g. after a runtime auth error), show even before status finishes or if status is unknown. */
   forceVisible?: boolean;
   readOnly?: boolean;
-  onAuthenticated?: () => void;
+  onAuthenticated?: (providerID: AgentProvider) => void;
 }
 
-export function ProviderAuthBanner({ host, providerID, readOnly, ...props }: ProviderAuthBannerProps) {
-  if (!host || !providerID || readOnly) return null;
+export function ProviderAuthBanner({
+  host,
+  providerID,
+  providerIDs,
+  readOnly,
+  ...props
+}: ProviderAuthBannerProps) {
+  const normalizedProviders = useMemo<AgentProvider[]>(() => {
+    const unique: AgentProvider[] = [];
+    const seen = new Set<AgentProvider>();
+    if (providerIDs) {
+      for (const id of providerIDs) {
+        if (!seen.has(id)) {
+          seen.add(id);
+          unique.push(id);
+        }
+      }
+    }
+    if (providerID && !seen.has(providerID)) {
+      seen.add(providerID);
+      unique.push(providerID);
+    }
+    return unique;
+  }, [providerID, providerIDs]);
+
+  if (!host || normalizedProviders.length === 0 || readOnly) return null;
+  const providersKey = normalizedProviders.join(",");
   return (
     <TargetAuthBanner
-      key={`${serializeExecutionHostRef(host)}:${providerID}`}
+      key={`${serializeExecutionHostRef(host)}:${providersKey}`}
       host={host}
-      providerID={providerID}
+      providers={normalizedProviders}
       {...props}
     />
   );
@@ -39,34 +65,37 @@ export function ProviderAuthBanner({ host, providerID, readOnly, ...props }: Pro
 function TargetAuthBanner({
   host,
   hostName,
-  providerID,
+  providers,
   forceVisible = false,
   onAuthenticated,
-}: ProviderAuthBannerProps & { host: ExecutionHostRef; providerID: AgentProvider }) {
+}: Omit<ProviderAuthBannerProps, "host" | "providerID" | "providerIDs" | "readOnly"> & {
+  host: ExecutionHostRef;
+  providers: readonly AgentProvider[];
+}) {
   const [supported, setSupported] = useState(true);
-  const [status, setStatus] = useState<ProviderAuthStatus | null>(null);
-  const [signInOpen, setSignInOpen] = useState(false);
-  const [reauthenticated, setReauthenticated] = useState(false);
+  const [statuses, setStatuses] = useState<ProviderAuthStatus[]>([]);
+  const [activeSignInProvider, setActiveSignInProvider] = useState<AgentProvider | null>(null);
+  const [reauthenticatedProviders, setReauthenticatedProviders] = useState<Set<AgentProvider>>(() => new Set());
 
   useEffect(() => {
-    setReauthenticated(false);
+    setReauthenticatedProviders(new Set());
   }, [forceVisible]);
 
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
       const response = await getExecutionHostProviderAuthStatus(host, {
-        providers: [providerID],
+        providers: [...providers],
         signal,
       });
       if (signal?.aborted) return;
       setSupported(response.supported);
-      setStatus(response.providers.find((entry) => entry.providerID === providerID) ?? null);
+      setStatuses(response.providers);
     } catch {
       if (!signal?.aborted) {
-        setStatus(null);
+        setStatuses([]);
       }
     }
-  }, [host, providerID]);
+  }, [host, providers]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -74,50 +103,75 @@ function TargetAuthBanner({
     return () => controller.abort();
   }, [load]);
 
-  const isUnauthenticated = status?.state === "unauthenticated";
-  const shouldShow = isUnauthenticated || (forceVisible && !reauthenticated);
-  if (!shouldShow) return null;
+  const visibleEntries = useMemo(() => {
+    return providers
+      .map((providerID) => {
+        const status = statuses.find((entry) => entry.providerID === providerID) ?? null;
+        const isUnauthenticated = status?.state === "unauthenticated";
+        const shouldShow = isUnauthenticated
+          || (forceVisible && providers.length === 1 && !reauthenticatedProviders.has(providerID));
+        return shouldShow ? { providerID, status } : null;
+      })
+      .filter((entry): entry is { providerID: AgentProvider; status: ProviderAuthStatus | null } => entry !== null);
+  }, [forceVisible, providers, reauthenticatedProviders, statuses]);
 
-  const label = getAgentProviderLabel(providerID);
-  const canSignIn = Boolean(supported && status?.signInSupported);
-  const manualCommand = status?.manualCommand
-    ?? (providerID === "claude" ? "claude auth login" : null);
+  if (visibleEntries.length === 0) return null;
+
+  const activeSignInStatus = activeSignInProvider
+    ? statuses.find((entry) => entry.providerID === activeSignInProvider) ?? null
+    : null;
 
   return (
     <>
-      <div
-        role="status"
-        className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm dark:border-amber-900/60 dark:bg-amber-950/30"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-medium text-amber-900 dark:text-amber-200">
-            {label} requires sign-in{hostName ? ` on ${hostName}` : ""}
-          </span>
-          <div className="flex shrink-0 items-center gap-2">
-            {canSignIn ? (
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => setSignInOpen(true)}
-              >
-                Sign In
-              </Button>
-            ) : manualCommand ? (
-              <CodeValue value={manualCommand} />
-            ) : null}
-          </div>
-        </div>
+      <div className="space-y-2">
+        {visibleEntries.map(({ providerID, status }) => {
+          const label = getAgentProviderLabel(providerID);
+          const canSignIn = Boolean(supported && status?.signInSupported);
+          const manualCommand = status?.manualCommand
+            ?? (providerID === "claude" ? "claude auth login" : null);
+          return (
+            <div
+              key={providerID}
+              role="status"
+              className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm dark:border-amber-900/60 dark:bg-amber-950/30"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-amber-900 dark:text-amber-200">
+                  {label} requires sign-in{hostName ? ` on ${hostName}` : ""}
+                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  {canSignIn ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => setActiveSignInProvider(providerID)}
+                    >
+                      Sign In
+                    </Button>
+                  ) : manualCommand ? (
+                    <CodeValue value={manualCommand} />
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          );
+        })}
       </div>
 
       <ProviderSignInModal
         host={host}
         hostName={hostName}
-        providerStatus={signInOpen ? status : null}
-        onClose={() => setSignInOpen(false)}
-        onCompleted={() => {
-          setReauthenticated(true);
+        providerStatus={activeSignInStatus}
+        onClose={() => setActiveSignInProvider(null)}
+        onCompleted={(completedProvider) => {
+          setReauthenticatedProviders((current) => {
+            const next = new Set(current);
+            next.add(completedProvider);
+            return next;
+          });
+          setActiveSignInProvider(null);
           void load();
-          onAuthenticated?.();
+          onAuthenticated?.(completedProvider);
         }}
       />
     </>

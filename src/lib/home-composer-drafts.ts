@@ -1,7 +1,7 @@
 import { clientScopedStorageKey, getClientStorageScope } from "@/platform/web/client-session";
 import { getDemoStorage } from "@/client-sdk/demo/storage";
 import { createLogger } from "@pablozaiden/webapp/web";
-import type { ModelConfig } from "@/shared";
+import { HARNESS_ADAPTER_IDS, type HarnessAdapter, type ModelConfig } from "@/shared";
 import { decodeCollaborationResourceReference } from "../shared/collaboration-reference";
 
 const log = createLogger("homeComposerDrafts");
@@ -13,6 +13,7 @@ const HOME_COMPOSER_DRAFT_DEBOUNCE_MS = 400;
 export interface HomeComposerDraftData {
   message: string;
   workspaceId: string | null;
+  adapter?: HarnessAdapter | null;
   model?: ModelConfig | null;
   memoryOnly?: boolean;
 }
@@ -21,6 +22,7 @@ interface StoredHomeComposerDraft {
   version: typeof HOME_COMPOSER_DRAFT_VERSION;
   message: string;
   workspaceId?: string;
+  adapter?: HarnessAdapter;
   model?: ModelConfig;
 }
 
@@ -51,13 +53,20 @@ function normalizeModel(input: ModelConfig | null | undefined): ModelConfig | nu
   };
 }
 
+function normalizeAdapter(input: HarnessAdapter | null | undefined): HarnessAdapter | null {
+  if (!input) return null;
+  return HARNESS_ADAPTER_IDS.includes(input) ? input : null;
+}
+
 function normalizeDraft(input: HomeComposerDraftData): HomeComposerDraftData {
   const workspaceId = input.workspaceId?.trim() ? input.workspaceId.trim() : null;
   const model = workspaceId ? normalizeModel(input.model) : null;
+  const adapter = workspaceId && model ? normalizeAdapter(input.adapter) : null;
   const memoryOnly = Boolean(input.memoryOnly) || isSharedWorkspace(workspaceId);
   return {
     message: input.message,
     workspaceId,
+    ...(adapter ? { adapter } : {}),
     ...(model ? { model } : {}),
     ...(memoryOnly ? { memoryOnly: true } : {}),
   };
@@ -133,6 +142,12 @@ function isStoredHomeComposerDraft(value: unknown): value is StoredHomeComposerD
   ) {
     return false;
   }
+  if (
+    candidate["adapter"] !== undefined
+    && (typeof candidate["adapter"] !== "string" || !HARNESS_ADAPTER_IDS.includes(candidate["adapter"] as HarnessAdapter))
+  ) {
+    return false;
+  }
   if (candidate["model"] !== undefined && !isValidStoredModel(candidate["model"])) {
     return false;
   }
@@ -177,6 +192,7 @@ export function getStoredHomeComposerDraft(): HomeComposerDraftData | null {
     const normalized = normalizeDraft({
       message: parsed.message,
       workspaceId: parsed.workspaceId ?? null,
+      adapter: parsed.adapter ?? null,
       model: parsed.model ?? null,
     });
     if (isSharedWorkspace(normalized.workspaceId) || isDraftEmpty(normalized)) {
@@ -229,6 +245,7 @@ function persistHomeComposerDraft(normalized: HomeComposerDraftData): void {
     version: HOME_COMPOSER_DRAFT_VERSION,
     message: normalized.message,
     ...(normalized.workspaceId ? { workspaceId: normalized.workspaceId } : {}),
+    ...(normalized.workspaceId && normalized.adapter ? { adapter: normalized.adapter } : {}),
     ...(normalized.workspaceId && normalized.model ? { model: normalized.model } : {}),
   };
 

@@ -1,29 +1,14 @@
 import { useMemo } from "react";
-import { getWorkspaceAgents, type PublicWorkspace } from "@/shared";
+import { hasWorkspaceAdapter, type PublicWorkspace } from "@/shared";
 import type { QuickChatSettings } from "@/shared/preferences";
-import { createLogger } from "@pablozaiden/webapp/web";
-import { fetchQuickChatModels } from "../../hooks/quick-chat-api";
-import { useAvailableModels } from "../../hooks/useAvailableModels";
+import { useMultiProviderWorkspaceModels } from "../../hooks/useMultiProviderWorkspaceModels";
 import {
-  makeModelKey,
+  makeScopedModelKey,
   ModelSelector,
-  modelVariantExists,
-  parseModelKey,
+  parseScopedModelKey,
+  scopedModelVariantExists,
 } from "../ModelSelector";
 import { SettingsError } from "./settings-row-controls";
-
-const log = createLogger("QuickChatModelRowContent");
-
-function warnModelLoadFailure(workspaceId: string, error: string): void {
-  log.warn("Failed to load quick chat models", { workspaceId, error });
-}
-
-function getModelKey(settings: QuickChatSettings): string {
-  if (!settings.model) {
-    return "";
-  }
-  return makeModelKey(settings.model.providerID, settings.model.modelID, settings.model.variant);
-}
 
 export function QuickChatModelRowContent({
   workspace,
@@ -38,58 +23,69 @@ export function QuickChatModelRowContent({
   saving: boolean;
   onUpdate: (settings: QuickChatSettings) => Promise<QuickChatSettings | null>;
 }) {
-  const effectiveAdapter = useMemo(() => {
-    if (!workspace) return undefined;
-    const enabled = getWorkspaceAgents(workspace.serverSettings);
-    if (settings.adapter && enabled.some((agent) => agent.adapter === settings.adapter)) {
-      return settings.adapter;
-    }
-    return workspace.serverSettings.agent.adapter;
-  }, [settings.adapter, workspace]);
-
-  const request = useMemo(() => workspace
-    ? (signal: AbortSignal) => fetchQuickChatModels(workspace, { signal, adapter: effectiveAdapter })
-    : undefined, [effectiveAdapter, workspace?.directory, workspace?.id, workspace?.workspaceType]);
-  const { models, modelsLoading, modelsError } = useAvailableModels({
-    workspaceId: workspace?.id,
-    adapter: effectiveAdapter,
-    request,
-    onError: warnModelLoadFailure,
+  const workspaceModels = useMultiProviderWorkspaceModels({
+    workspace,
+    includeRecent: false,
   });
 
-  const selectedModelKey = getModelKey(settings);
-  const savedModelUnavailable = Boolean(
-    selectedModelKey
-    && models.length > 0
-    && settings.model
-    && !modelVariantExists(
-      models,
+  const savedAdapter = useMemo(() => {
+    if (!workspace) return null;
+    return settings.adapter ?? workspace.serverSettings.agent.adapter;
+  }, [settings.adapter, workspace]);
+
+  const savedAdapterDisabled = Boolean(
+    workspace
+    && savedAdapter
+    && !hasWorkspaceAdapter(workspace.serverSettings, savedAdapter),
+  );
+
+  const selectedModelKey = useMemo(() => {
+    if (!workspace || !savedAdapter || !settings.model) return "";
+    return makeScopedModelKey(
+      savedAdapter,
       settings.model.providerID,
       settings.model.modelID,
       settings.model.variant,
+    );
+  }, [savedAdapter, settings.model, workspace]);
+
+  const savedModelUnavailable = Boolean(
+    selectedModelKey
+    && settings.model
+    && savedAdapter
+    && (
+      savedAdapterDisabled
+      || (
+        workspaceModels.allSettled
+        && !workspaceModels.error
+        && !scopedModelVariantExists(workspaceModels.providerGroups, {
+          adapter: savedAdapter,
+          model: settings.model,
+        })
+      )
     ),
   );
 
-  const modelOptions = useMemo(() => ({
-    showDisconnected: true,
-    variantDiscovery: workspace ? { workspaceId: workspace.id, adapter: effectiveAdapter } : undefined,
-    placeholder: "Select a quick chat model...",
-    emptyText: workspace ? "No models available" : "Select a workspace to load models",
-    additionalOptions: savedModelUnavailable
-      ? [{
-          value: selectedModelKey,
-          label: "Saved model is unavailable",
-          disabled: true,
-        }]
-      : [],
-  }), [effectiveAdapter, savedModelUnavailable, selectedModelKey, workspace]);
+  const additionalOptions = useMemo(() => {
+    const options: Array<{ value: string; label: string; disabled?: boolean }> = [
+      { value: "", label: "No quick chat model" },
+    ];
+    if (savedModelUnavailable) {
+      options.push({
+        value: selectedModelKey,
+        label: "Saved model is unavailable",
+        disabled: true,
+      });
+    }
+    return options;
+  }, [savedModelUnavailable, selectedModelKey]);
 
   async function handleModelChange(modelKey: string): Promise<void> {
-    const parsedModel = parseModelKey(modelKey);
+    const parsed = parseScopedModelKey(modelKey);
     await onUpdate({
       workspaceId: workspace?.id ?? "",
-      adapter: workspace ? (effectiveAdapter ?? null) : null,
-      model: workspace ? parsedModel : null,
+      adapter: workspace ? (parsed?.adapter ?? null) : null,
+      model: workspace ? (parsed?.model ?? null) : null,
       useWorktree: workspace?.workspaceType === "git" && workspace.allowWorktrees !== false
         ? settings.useWorktree
         : false,
@@ -104,13 +100,16 @@ export function QuickChatModelRowContent({
         ariaLabel="Quick Chat model"
         value={selectedModelKey}
         onChange={(modelKey) => void handleModelChange(modelKey)}
-        models={models}
-        loading={modelsLoading}
+        providerGroups={workspaceModels.providerGroups}
+        loading={workspaceModels.loading}
         disabled={loading || saving || !workspace}
+        showDisconnected
+        placeholder="Select a quick chat model..."
+        emptyText={workspace ? "No models available" : "Select a workspace to load models"}
+        additionalOptions={additionalOptions}
         className="wapp-input"
-        {...modelOptions}
       />
-      {modelsError ? <SettingsError>{modelsError}</SettingsError> : null}
+      {workspaceModels.error ? <SettingsError>{workspaceModels.error}</SettingsError> : null}
       {savedModelUnavailable ? (
         <p className="text-xs text-amber-600 dark:text-amber-400">
           Saved model unavailable. Select another model.

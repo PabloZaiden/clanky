@@ -1,13 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { usePerformanceContent } from "@/platform/web/use-performance-content";
 import {
-  getChatWorkspaceId,
   hasPersistentHomeDispatchResult,
   hasWorkspaceAdapter,
   isProvisioningJobTerminal,
   isSingleChatHomeDispatch,
-  isWorkspaceChat,
-  resolveChatAdapter,
   type Automation,
   type Chat,
   type ComposerAttachment,
@@ -15,7 +12,6 @@ import {
   type ModelConfig,
   type PublicProvisioningJob,
   type QuickChatSettings,
-  type RecentWorkspaceChatModel,
   type WorkerUpdateJob,
   type Workspace,
 } from "@/shared";
@@ -47,13 +43,16 @@ import {
   createHomeComposerDraftPersistence,
   getStoredHomeComposerDraft,
 } from "../../lib/home-composer-drafts";
-import { makeModelKey, parseModelKey } from "../ModelSelector";
+import {
+  makeScopedModelKey,
+  parseScopedModelKey,
+  type ProviderModelSelection,
+} from "../ModelSelector";
 import { Button, ChatIcon, StateText, StatusBadge, WorkspaceIconMark, WorkspaceIdentity } from "../common";
 import { SmoothDataList, SmoothSectionPresence } from "./smooth-list";
 import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 import { getProvisioningStatusBadgeVariant, getProvisioningStatusLabel } from "../common/status-variants";
 import {
-  getMostRecentChat,
   type SidebarExecutionHostNode,
   type SidebarWorkspaceGroupNode,
 } from "./shell-types";
@@ -76,19 +75,17 @@ type WorkspacePickerMode =
   | { kind: "composer-workspace" }
   | { kind: "dispatch-other-workspace"; dispatchId: string; choiceId: string; multiple: boolean };
 
-function resolveHomeWorkspaceAdapter(
+function resolveHomeQuickChatSelection(
   workspace: Workspace,
   quickChatSettings: QuickChatSettings,
-): HarnessAdapter {
-  if (
-    workspace.id === quickChatSettings.workspaceId
-    && quickChatSettings.model
-    && quickChatSettings.adapter
-    && hasWorkspaceAdapter(workspace.serverSettings, quickChatSettings.adapter)
-  ) {
-    return quickChatSettings.adapter;
+): ProviderModelSelection | null {
+  if (workspace.id !== quickChatSettings.workspaceId || !quickChatSettings.model) {
+    return null;
   }
-  return workspace.serverSettings.agent.adapter;
+  const adapter = quickChatSettings.adapter && hasWorkspaceAdapter(workspace.serverSettings, quickChatSettings.adapter)
+    ? quickChatSettings.adapter
+    : workspace.serverSettings.agent.adapter;
+  return { adapter, model: quickChatSettings.model };
 }
 
 function getProvisioningJobModeLabel(job: PublicProvisioningJob): string {
@@ -185,8 +182,9 @@ export function OverviewView({
     () => initialComposerDraft?.workspaceId ?? null,
   );
   const [selectedModelKey, setSelectedModelKey] = useState<string>(() =>
-    initialComposerDraft?.workspaceId && initialComposerDraft.model
-      ? makeModelKey(
+    initialComposerDraft?.workspaceId && initialComposerDraft.adapter && initialComposerDraft.model
+      ? makeScopedModelKey(
+          initialComposerDraft.adapter,
           initialComposerDraft.model.providerID,
           initialComposerDraft.model.modelID,
           initialComposerDraft.model.variant,
@@ -257,10 +255,14 @@ export function OverviewView({
     if (nextMessage.trim().length === 0 && selectedWorkspaceIdRef.current === null) {
       composerMemoryOnlyRef.current = false;
     }
+    const parsedSelection = selectedWorkspaceIdRef.current
+      ? parseScopedModelKey(selectedModelKeyRef.current)
+      : null;
     draftPersistence.schedule({
       message: nextMessage,
       workspaceId: selectedWorkspaceIdRef.current,
-      model: selectedWorkspaceIdRef.current ? parseModelKey(selectedModelKeyRef.current) : null,
+      adapter: parsedSelection?.adapter ?? null,
+      model: parsedSelection?.model ?? null,
       memoryOnly: composerMemoryOnlyRef.current,
     });
   }, [draftPersistence]);
@@ -276,10 +278,12 @@ export function OverviewView({
     selectedModelKeyRef.current = nextModelKey;
     setSelectedWorkspaceId(nextWorkspaceId);
     setSelectedModelKey(nextModelKey);
+    const parsedSelection = nextWorkspaceId ? parseScopedModelKey(nextModelKey) : null;
     draftPersistence.saveNow({
       message: composerMessageRef.current,
       workspaceId: nextWorkspaceId,
-      model: nextWorkspaceId ? parseModelKey(nextModelKey) : null,
+      adapter: parsedSelection?.adapter ?? null,
+      model: parsedSelection?.model ?? null,
       memoryOnly: nextMemoryOnly,
     });
   }, [draftPersistence]);
@@ -287,10 +291,14 @@ export function OverviewView({
   const handleSelectedModelKeyChange = useCallback((nextModelKey: string) => {
     selectedModelKeyRef.current = nextModelKey;
     setSelectedModelKey(nextModelKey);
+    const parsedSelection = selectedWorkspaceIdRef.current
+      ? parseScopedModelKey(nextModelKey)
+      : null;
     draftPersistence.saveNow({
       message: composerMessageRef.current,
       workspaceId: selectedWorkspaceIdRef.current,
-      model: selectedWorkspaceIdRef.current ? parseModelKey(nextModelKey) : null,
+      adapter: parsedSelection?.adapter ?? null,
+      model: parsedSelection?.model ?? null,
       memoryOnly: composerMemoryOnlyRef.current,
     });
   }, [draftPersistence]);
@@ -354,41 +362,20 @@ export function OverviewView({
       : null),
     [selectedWorkspaceId, writableWorkspaces],
   );
-  const selectedWorkspaceAdapter = useMemo(
+  const selectedWorkspaceQuickChatSelection = useMemo(
     () => (selectedComposerWorkspace
-      ? resolveHomeWorkspaceAdapter(selectedComposerWorkspace, quickChatSettings)
-      : undefined),
+      ? resolveHomeQuickChatSelection(selectedComposerWorkspace, quickChatSettings)
+      : null),
     [quickChatSettings, selectedComposerWorkspace],
   );
-  const selectedWorkspaceQuickChatModel = useMemo(
-    () => (selectedComposerWorkspace
-      && selectedComposerWorkspace.id === quickChatSettings.workspaceId
-      && quickChatSettings.model
-      ? quickChatSettings.model
-      : null),
-    [quickChatSettings.model, quickChatSettings.workspaceId, selectedComposerWorkspace],
-  );
-  const latestSelectedWorkspaceChat = useMemo<RecentWorkspaceChatModel | null>(() => {
-    if (!selectedComposerWorkspace || !selectedWorkspaceAdapter) return null;
-    const workspaceChats = presented.sidebarWorkspaceGroups.flatMap((group) =>
+  const selectedWorkspaceChats = useMemo<Chat[]>(() => {
+    if (!selectedComposerWorkspace) return [];
+    return presented.sidebarWorkspaceGroups.flatMap((group) =>
       group.workspaces
         .filter((node) => node.workspace.id === selectedComposerWorkspace.id)
         .flatMap((node) => [...node.chats, ...node.historyChats].map((chatNode) => chatNode.chat)),
     );
-    const latest = getMostRecentChat(
-      workspaceChats,
-      (chat) =>
-        isWorkspaceChat(chat)
-        && getChatWorkspaceId(chat) === selectedComposerWorkspace.id
-        && resolveChatAdapter(chat, selectedComposerWorkspace) === selectedWorkspaceAdapter,
-    );
-    if (!latest?.config.model) return null;
-    return {
-      chatId: latest.config.id,
-      createdAt: latest.config.createdAt,
-      model: latest.config.model,
-    };
-  }, [presented.sidebarWorkspaceGroups, selectedComposerWorkspace, selectedWorkspaceAdapter]);
+  }, [presented.sidebarWorkspaceGroups, selectedComposerWorkspace]);
   const composerTarget = useMemo<HomeComposerTarget | null>(() => {
     if (selectedWorkspaceId !== null) {
       return selectedComposerWorkspace
@@ -750,9 +737,8 @@ export function OverviewView({
               target={composerTarget}
               selectedModelKey={selectedModelKey}
               onSelectedModelKeyChange={handleSelectedModelKeyChange}
-              workspaceAdapter={selectedWorkspaceAdapter}
-              quickChatModel={selectedWorkspaceQuickChatModel}
-              latestWorkspaceChat={latestSelectedWorkspaceChat}
+              quickChatSelection={selectedWorkspaceQuickChatSelection}
+              workspaceChats={selectedWorkspaceChats}
               quickChatConfigured={quickChatConfigured}
               hasWritableWorkspaces={writableWorkspaces.length > 0}
               showPrivateItems={showPrivateItems}

@@ -1,0 +1,102 @@
+button.clanky-model-field-trigger {
+  display: flex !important;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 40px;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.clanky-model-field-trigger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.clanky-model-field-trigger-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.clanky-model-field-trigger-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  margin-left: auto;
+}
+
+.clanky-model-field-trigger-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.clanky-model-field-trigger-placeholder {
+  color: var(--wapp-muted);
+}
+
+.clanky-model-field-trigger-provider {
+  flex: none;
+  font-size: 0.8125rem;
+  color: var(--wapp-muted);
+  white-space: nowrap;
+}
+
+.clanky-model-group-legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--wapp-muted);
+}
+
+.clanky-model-choices button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  text-align: left;
+  gap: 10px;
+  padding: 10px 8px;
+  min-height: 50px;
+  border-radius: 10px;
+  color: var(--wapp-text);
+  cursor: pointer;
+}
+
+:where(:root:not([data-wapp-touch])) .clanky-model-choices button:hover:not(:disabled),
+.clanky-model-choices button[aria-pressed="true"] {
+  background: var(--wapp-surface-pill);
+}
+
+.clanky-model-choices button:focus-visible {
+  outline: 2px solid var(--wapp-primary);
+  outline-offset: -2px;
+}
+
+.clanky-model-choices button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.clanky-model-choices svg {
+  flex: none;
+  color: var(--wapp-primary);
+}
+
+.clanky-model-choices small {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  color: var(--wapp-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

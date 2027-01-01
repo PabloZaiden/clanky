@@ -6,7 +6,6 @@ import {
   executionHostRefsEqual,
   getExecutionHostAgentProvider,
   getExecutionHostSourceId,
-  getWorkspaceAgents,
   supportsExecutionHostCapability,
   type AgentProvider,
   type Chat,
@@ -19,10 +18,8 @@ import {
 import {
   createAgentSettings,
   getHarnessAdapterForProvider,
-  isAgentProvider,
   type HarnessAdapter,
 } from "@/shared/settings";
-import { getHarnessAdapterLabel } from "../harness-runtime-selector";
 import type { ChatRepositoryBaseSelection } from "@/shared/repository-group";
 import type { ImportCliSessionRequest } from "@/contracts";
 import {
@@ -37,8 +34,8 @@ import {
 } from "@pablozaiden/webapp/web";
 import { getAgentProviderLabel } from "../../constants/agent-providers";
 import { useWorkspaceBranches } from "../../hooks/dashboard-data/use-workspace-branches";
-import { useWorkspaceModels } from "../../hooks/dashboard-data/use-workspace-models";
 import { resolveExecutionHostWorkingDirectoryApi } from "../../hooks/executionHostActions";
+import { useMultiProviderWorkspaceModels } from "../../hooks/useMultiProviderWorkspaceModels";
 import { useWorkspaceExecutionTargets } from "../../hooks/workspace-server-settings";
 import { apiRequest } from "../../lib/api-client";
 import { listExecutionHostCliSessions } from "../../lib/cli-session-import-api";
@@ -46,13 +43,17 @@ import { isAbortError } from "../../lib/request-lifecycle";
 import { resolveWorkspaceBranchSelection } from "../../lib/workspace-branch-selection";
 import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 import { formatRelativeTime } from "../../utils/format";
-import { ModelSelector, parseModelKey } from "../ModelSelector";
+import {
+  findProviderGroupModel,
+  getAvailableScopedModelKey,
+  ModelSelector,
+  parseScopedModelKey,
+} from "../ModelSelector";
 import { BranchSelector } from "../common/branch-selector";
 import { Button } from "../common";
 import { RepositoryBaseFields } from "../common/repository-base-fields";
 import { ProviderAuthBanner } from "../provider-auth";
 import { useExecutionHostModelDiscovery } from "./use-execution-host-model-discovery";
-import { useWorkspaceModelOptions } from "./use-workspace-model-options";
 
 type ImportDestinationKind = "workspace" | "execution_host";
 
@@ -137,7 +138,7 @@ function ExecutionHostTargetFields({
   const discoveryDirectory = blurredManualDirectory ?? normalizedSuggestedDirectory ?? defaultDirectory;
 
   const discovery = useExecutionHostModelDiscovery(host, discoveryDirectory, chats);
-  const { apiPath, selectedModelKey, resetModel } = discovery;
+  const { apiPath, selectedScopedModelKey, resetModel } = discovery;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -171,35 +172,34 @@ function ExecutionHostTargetFields({
   }, [apiPath, host.acceptRemoteExecution, host.repositoriesBasePath, resetModel]);
 
   useEffect(() => {
-    const parsedModel = parseModelKey(selectedModelKey);
-    const connectedModel = parsedModel && discovery.models.some((entry) =>
-      entry.connected
-      && entry.providerID === parsedModel.providerID
-      && entry.modelID === parsedModel.modelID)
-      ? parsedModel
-      : null;
+    const selection = discovery.selectedSelection;
+    const matchedEntry = findProviderGroupModel(discovery.providerGroups, selection);
+    const connectedModel = selection && matchedEntry?.model.connected ? selection.model : null;
     const trimmedDirectory = effectiveDirectory.trim();
     const ready = host.acceptRemoteExecution
       && !discovery.providersLoading
       && !discovery.modelsLoading
+      && (discovery.allSettled || discovery.hasManualSelection)
       && Boolean(trimmedDirectory)
       && Boolean(connectedModel);
 
     onStateChange({
       directory: trimmedDirectory,
-      adapter: getHarnessAdapterForProvider(discovery.provider),
+      adapter: selection?.adapter ?? getHarnessAdapterForProvider(discovery.provider),
       model: connectedModel,
       ready,
     });
   }, [
-    discovery.models,
+    discovery.allSettled,
+    discovery.hasManualSelection,
     discovery.modelsLoading,
     discovery.provider,
+    discovery.providerGroups,
     discovery.providersLoading,
+    discovery.selectedSelection,
     effectiveDirectory,
     host.acceptRemoteExecution,
     onStateChange,
-    selectedModelKey,
   ]);
 
   if (!host.acceptRemoteExecution) {
@@ -231,35 +231,12 @@ function ExecutionHostTargetFields({
         className="font-mono"
       />
 
-      <SelectField
-        id="import-cli-target-provider"
-        label="Provider"
-        value={discovery.provider}
-        disabled={disabled || discovery.providersLoading || discovery.providerOptions.length === 0}
-        onChange={(event) => {
-          const nextProvider = event.target.value;
-          if (isAgentProvider(nextProvider)) {
-            discovery.setProvider(nextProvider);
-          }
-        }}
-      >
-        {discovery.providerOptions.length === 0 ? (
-          <option value="">
-            {discovery.providersLoading ? "Loading providers..." : "No providers available"}
-          </option>
-        ) : discovery.providerOptions.map((option) => (
-          <option key={option.id} value={option.id}>
-            {option.label}
-          </option>
-        ))}
-      </SelectField>
-
       {!discovery.providersLoading && discovery.providerOptions.length > 0 ? (
         <ProviderAuthBanner
           host={host.ref}
           hostName={host.name}
-          providerID={discovery.provider}
-          onAuthenticated={() => discovery.refreshModels()}
+          providerIDs={discovery.providerOptions.map((option) => option.id)}
+          onAuthenticated={(providerID) => discovery.retryProvider(providerID)}
         />
       ) : null}
 
@@ -272,13 +249,14 @@ function ExecutionHostTargetFields({
         </label>
         <ModelSelector
           id="import-cli-target-host-model"
-          value={selectedModelKey}
+          ariaLabel="Model"
+          value={selectedScopedModelKey}
           onChange={discovery.selectModel}
-          models={discovery.models}
+          providerGroups={discovery.providerGroups}
           loading={discovery.modelsLoading}
           showDisconnected
           className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-gray-900 shadow-sm focus:border-gray-500 focus:outline-none focus:ring-1 focus:ring-gray-300 dark:border-gray-600 dark:bg-neutral-700 dark:text-gray-100 dark:focus:ring-gray-600"
-          emptyText="Choose an available provider and directory"
+          emptyText="Choose an available directory"
         />
       </div>
     </>
@@ -346,8 +324,6 @@ export function ImportCliSessionModal({
   const wasOpenRef = useRef(false);
   const hasUserSelectedHostRef = useRef(false);
 
-  const workspaceModels = useWorkspaceModels();
-  const { fetchModels, resetModels } = workspaceModels;
   const {
     branches,
     branchesLoading,
@@ -365,6 +341,11 @@ export function ImportCliSessionModal({
       : null,
     [destinationKind, targetWorkspaceId, workspaces],
   );
+  const workspaceModels = useMultiProviderWorkspaceModels({
+    workspace: isOpen ? targetWorkspace : null,
+    chats,
+    includeRecent: true,
+  });
   const availableTargetHosts = useMemo(() => {
     if (
       initialExecutionHost
@@ -490,27 +471,6 @@ export function ImportCliSessionModal({
     () => sessions.find((session) => session.sessionId === selectedSessionId) ?? null,
     [selectedSessionId, sessions],
   );
-  const targetWorkspaceAgents = useMemo(
-    () => targetWorkspace ? getWorkspaceAgents(targetWorkspace.serverSettings) : [],
-    [targetWorkspace],
-  );
-  const [targetWorkspaceAdapterState, setTargetWorkspaceAdapterState] = useState<{
-    workspaceId: string;
-    adapter: HarnessAdapter;
-  } | null>(null);
-  const effectiveTargetAdapter: HarnessAdapter | undefined = useMemo(() => {
-    if (!targetWorkspace) return undefined;
-    const candidate = targetWorkspaceAdapterState?.workspaceId === targetWorkspace.id
-      ? targetWorkspaceAdapterState.adapter
-      : undefined;
-    if (candidate && targetWorkspaceAgents.some((agent) => agent.adapter === candidate)) {
-      return candidate;
-    }
-    return targetWorkspace.serverSettings.agent.adapter;
-  }, [targetWorkspace, targetWorkspaceAdapterState, targetWorkspaceAgents]);
-  const effectiveTargetProvider = effectiveTargetAdapter
-    ? createAgentSettings(effectiveTargetAdapter).provider
-    : targetWorkspace?.serverSettings.agent.provider;
 
   const targetHost = targetExecutionHosts.find((target) =>
     targetWorkspace
@@ -559,7 +519,6 @@ export function ImportCliSessionModal({
       wasOpenRef.current = false;
       hasUserSelectedHostRef.current = false;
       listAbortRef.current?.abort();
-      resetModels();
       resetBranches();
     }
   }, [
@@ -570,7 +529,6 @@ export function ImportCliSessionModal({
     initialWorkspace,
     isOpen,
     resetBranches,
-    resetModels,
   ]);
 
   useEffect(() => () => {
@@ -729,14 +687,11 @@ export function ImportCliSessionModal({
   useEffect(() => {
     if (!isOpen) return;
     if (!targetWorkspace) {
-      resetModels();
       resetBranches();
-      setTargetWorkspaceAdapterState(null);
       setSelectedModel("");
       setBaseBranch("");
       return;
     }
-    setTargetWorkspaceAdapterState(null);
     setSelectedModel("");
     setBaseBranch("");
     setUseChatNameAsBranch(false);
@@ -744,7 +699,6 @@ export function ImportCliSessionModal({
     setUseWorktree(
       targetWorkspace.workspaceType === "git" && targetWorkspace.allowWorktrees !== false,
     );
-    void fetchModels(targetWorkspace.id, showError, targetWorkspace.serverSettings.agent.adapter);
     if (targetWorkspace.workspaceType === "git") {
       void fetchBranches(targetWorkspace.id, showError);
       void fetchDefaultBranch(targetWorkspace.id, showError);
@@ -754,15 +708,12 @@ export function ImportCliSessionModal({
   }, [
     fetchBranches,
     fetchDefaultBranch,
-    fetchModels,
     isOpen,
     resetBranches,
-    resetModels,
     showError,
     targetWorkspace?.id,
     targetWorkspace?.workspaceType,
     targetWorkspace?.allowWorktrees,
-    targetWorkspace?.serverSettings.agent.adapter,
   ]);
 
   useEffect(() => {
@@ -805,16 +756,25 @@ export function ImportCliSessionModal({
     }
   }, [baseBranch, branchDataReady, resolvedBaseBranch, targetWorkspace]);
 
-  const { modelOptions, modelOptionsLoading, effectiveSelectedModel } = useWorkspaceModelOptions(
-    workspaceModels,
-    targetWorkspaceId,
-    Boolean(targetWorkspace),
-    chats,
-    selectedModel,
-    {
-      adapter: effectiveTargetAdapter,
-      workspace: targetWorkspace,
-    },
+  const manualSelection = useMemo(
+    () => (selectedModel ? parseScopedModelKey(selectedModel) : null),
+    [selectedModel],
+  );
+  const resolvedManualModel = useMemo(
+    () => (manualSelection ? getAvailableScopedModelKey(workspaceModels.providerGroups, manualSelection) : ""),
+    [manualSelection, workspaceModels.providerGroups],
+  );
+  const effectiveSelectedModel = useMemo(
+    () => resolvedManualModel || workspaceModels.resolveDefaultScopedModelKey(),
+    [resolvedManualModel, workspaceModels],
+  );
+  const effectiveSelection = useMemo(
+    () => parseScopedModelKey(effectiveSelectedModel),
+    [effectiveSelectedModel],
+  );
+  const configuredTargetProviders = useMemo(
+    () => workspaceModels.providerGroups.map((group) => createAgentSettings(group.adapter).provider),
+    [workspaceModels.providerGroups],
   );
 
   const suggestedExecutionHostDirectory = useMemo(() => {
@@ -829,13 +789,19 @@ export function ImportCliSessionModal({
     return selectedSession.directory;
   }, [selectedSession?.directory, selectedSourceHost, targetExecutionHost]);
 
+  const workspaceModelReady = Boolean(
+    !workspaceModels.loading
+    && (Boolean(resolvedManualModel) || workspaceModels.allSettled)
+    && effectiveSelection
+    && findProviderGroupModel(workspaceModels.providerGroups, effectiveSelection)?.model.connected,
+  );
+
   const canImportWorkspace = Boolean(targetWorkspace)
     && (!multiGit || targetWorkspace?.allowWorktrees !== false)
     && (targetWorkspace?.workspaceType !== "git" || branchDataReady)
     && (!useSelectedBranchForWorktree || Boolean(resolvedBaseBranch))
     && (!(useSelectedBranchForWorktree || usesDirectRepositoryBranch) || selectedBranchSupported)
-    && !modelOptionsLoading
-    && Boolean(effectiveSelectedModel);
+    && workspaceModelReady;
 
   const canImportExecutionHost = Boolean(targetExecutionHost)
     && Boolean(executionHostDestination?.ready);
@@ -877,17 +843,17 @@ export function ImportCliSessionModal({
       if (!targetWorkspace) {
         return;
       }
-      const parsedModel = parseModelKey(effectiveSelectedModel);
-      if (!parsedModel) {
+      const parsedSelection = parseScopedModelKey(effectiveSelectedModel);
+      if (!parsedSelection) {
         showError("Select a model first");
         return;
       }
       request = {
         source,
         workspaceId: targetWorkspace.id,
-        ...(effectiveTargetAdapter ? { adapter: effectiveTargetAdapter } : {}),
+        adapter: parsedSelection.adapter,
         ...(trimmedName ? { name: trimmedName } : {}),
-        model: parsedModel,
+        model: parsedSelection.model,
         useWorktree: multiGit || (worktreesAllowed && useWorktree),
         ...(multiGit && repositoryBases.length > 0 ? { repositoryBases } : {}),
         ...(!multiGit && worktreesAllowed && useWorktree && useSelectedBranchForWorktree
@@ -1168,38 +1134,13 @@ export function ImportCliSessionModal({
 
           {destinationKind === "workspace" ? (
             <>
-              {targetWorkspace && targetWorkspaceAgents.length > 1 && effectiveTargetAdapter ? (
-                <SelectField
-                  id="import-cli-target-provider"
-                  label="Provider"
-                  value={effectiveTargetAdapter}
-                  disabled={importing}
-                  onChange={(event) => {
-                    const nextAdapter = event.target.value as HarnessAdapter;
-                    setTargetWorkspaceAdapterState({
-                      workspaceId: targetWorkspace.id,
-                      adapter: nextAdapter,
-                    });
-                    setSelectedModel("");
-                    setImportError(null);
-                    void fetchModels(targetWorkspace.id, showError, nextAdapter);
-                  }}
-                >
-                  {targetWorkspaceAgents.map((agent) => (
-                    <option key={agent.adapter} value={agent.adapter}>
-                      {getHarnessAdapterLabel(agent.adapter)}
-                    </option>
-                  ))}
-                </SelectField>
-              ) : null}
-
-              {targetWorkspace && effectiveTargetProvider ? (
+              {targetWorkspace && configuredTargetProviders.length > 0 ? (
                 <ProviderAuthBanner
                   host={targetWorkspace.executionHostBinding.host}
                   hostName={targetHost?.name}
-                  providerID={effectiveTargetProvider}
-                  onAuthenticated={() => {
-                    void fetchModels(targetWorkspace.id, showError, effectiveTargetAdapter);
+                  providerIDs={configuredTargetProviders}
+                  onAuthenticated={(providerID) => {
+                    workspaceModels.retryAdapter(getHarnessAdapterForProvider(providerID));
                   }}
                 />
               ) : null}
@@ -1212,17 +1153,14 @@ export function ImportCliSessionModal({
                   Model
                 </label>
                 <ModelSelector
-                  key={`${targetWorkspaceId}:${effectiveTargetAdapter ?? ""}`}
+                  key={targetWorkspaceId}
                   id="import-cli-model"
+                  ariaLabel="Model"
                   value={effectiveSelectedModel}
                   onChange={setSelectedModel}
-                  models={modelOptions}
-                  loading={modelOptionsLoading}
+                  providerGroups={workspaceModels.providerGroups}
+                  loading={workspaceModels.loading}
                   showDisconnected
-                  variantDiscovery={targetWorkspace ? {
-                    workspaceId: targetWorkspace.id,
-                    adapter: effectiveTargetAdapter,
-                  } : undefined}
                   className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-gray-900 shadow-sm focus:border-gray-500 focus:outline-none focus:ring-1 focus:ring-gray-300 dark:border-gray-600 dark:bg-neutral-700 dark:text-gray-100 dark:focus:ring-gray-600"
                   emptyText="Select a workspace to load models"
                 />

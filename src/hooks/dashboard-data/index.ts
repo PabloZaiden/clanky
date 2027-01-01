@@ -42,6 +42,11 @@ export interface UseDashboardDataResult {
     onError?: ToastService["error"],
     adapter?: HarnessAdapter,
   ) => void;
+  handleWorkspaceBranchesChange: (
+    workspaceId: string | null,
+    workspaceType?: WorkspaceType,
+    onError?: ToastService["error"],
+  ) => void;
 
   // Reset state when modal closes
   resetCreateModalState: () => void;
@@ -71,6 +76,18 @@ export function useDashboardData(config: WebAppConfigState["config"]): UseDashbo
     await refreshBranchData(workspaceId);
   }, [refreshBranchData, workspaceBranches.isCurrentWorkspace]);
 
+  const handleWorkspaceBranchesChange = useCallback((
+    workspaceId: string | null,
+    workspaceType: WorkspaceType = "git",
+    onError?: ToastService["error"],
+  ) => {
+    if (workspaceType === "git") {
+      void refreshBranchData(workspaceId, onError);
+    } else {
+      workspaceBranches.resetBranches();
+    }
+  }, [refreshBranchData, workspaceBranches.resetBranches]);
+
   const handleWorkspaceChange = useCallback((
     workspaceId: string | null,
     workspaceType: WorkspaceType = "git",
@@ -79,14 +96,9 @@ export function useDashboardData(config: WebAppConfigState["config"]): UseDashbo
   ) => {
     log.debug("Fetching workspace data", { workspaceId, adapter });
     workspaceModels.fetchModels(workspaceId, onError, adapter);
-    if (workspaceType === "git") {
-      void refreshBranchData(workspaceId, onError);
-    } else {
-      workspaceBranches.resetBranches();
-    }
+    handleWorkspaceBranchesChange(workspaceId, workspaceType, onError);
   }, [
-    refreshBranchData,
-    workspaceBranches.resetBranches,
+    handleWorkspaceBranchesChange,
     workspaceModels.fetchModels,
   ]);
 
@@ -113,6 +125,7 @@ export function useDashboardData(config: WebAppConfigState["config"]): UseDashbo
     defaultBranch: workspaceBranches.defaultBranch,
     refreshBranchDataIfCurrent,
     handleWorkspaceChange,
+    handleWorkspaceBranchesChange,
     resetCreateModalState,
   };
 }
