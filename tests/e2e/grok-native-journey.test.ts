@@ -57,6 +57,25 @@ test.concurrent("grok supports interactive questions, mid-turn steering, and str
     });
     expect(connected.providerID).toBe("grok");
 
+    // Verify descending CLI reasoningEfforts are normalized to ascending slider order.
+    const workspaceModels = (await application.json<Array<{
+      providerID: string;
+      modelID: string;
+      variants?: string[];
+    }>>(`/api/models?workspaceId=${workspace.id}`)).data;
+    expect(workspaceModels.find((m) => m.providerID === "grok" && m.modelID === "grok-4")?.variants).toEqual([
+      "",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+    ]);
+    expect(workspaceModels.find((m) => m.providerID === "grok" && m.modelID === "grok-4-fast")?.variants).toEqual([
+      "",
+      "low",
+      "high",
+    ]);
+
     const { id: chatId } = await createLocalChat(application, workspace.id, connected, "Grok parity chat");
     const path = `/api/chats/${chatId}`;
     const readChat = async (signal: AbortSignal) => (await application.json<Chat>(path, { signal })).data;
