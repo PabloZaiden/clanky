@@ -893,7 +893,7 @@ fn download_verified_file(
             asset.path, asset.bytes
         ));
     }
-    let digest = format!("{:x}", hasher.finalize());
+    let digest = hex_encode(&hasher.finalize());
     if digest != asset.sha256 {
         return Err(format!(
             "Frontend asset {} failed integrity verification.",
@@ -998,7 +998,7 @@ fn verify_regular_file(path: &Path, asset: &AssetEntry) -> Result<(), String> {
         }
         hasher.update(&buffer[..read]);
     }
-    if format!("{:x}", hasher.finalize()) != asset.sha256 {
+    if hex_encode(&hasher.finalize()) != asset.sha256 {
         return Err(format!(
             "Frontend asset {} failed integrity verification.",
             asset.path
@@ -1014,10 +1014,19 @@ fn is_hash(value: &str, length: usize) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
-    format!("{:x}", hasher.finalize())
+    hex_encode(&hasher.finalize())
 }
 
 fn random_hex(num_bytes: usize) -> String {
@@ -1033,12 +1042,7 @@ fn random_hex(num_bytes: usize) -> String {
             *byte = ((nanos >> ((index % 16) * 8)) as u8) ^ (index as u8);
         }
     }
-    let mut hex = String::with_capacity(num_bytes * 2);
-    for byte in buf {
-        use std::fmt::Write;
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    hex
+    hex_encode(&buf)
 }
 
 struct DirGuard {

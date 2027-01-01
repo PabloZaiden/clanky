@@ -2,6 +2,6 @@
   "name": "wait-for-pages-artifact",
   "private": true,
   "dependencies": {
-    "@actions/artifact": "2.1.8"
+    "@actions/artifact": "6.3.1"
   }
 }
