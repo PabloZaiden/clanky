@@ -54,6 +54,7 @@ export type ExecutionHostRef =
 export const EXECUTION_HOST_CAPABILITY_IDS = [
   "commandExecution",
   "claudeHarness",
+  "grokHarness",
   "htmlArtifacts",
   "fileOperations",
   "directoryTree",
@@ -93,6 +94,7 @@ export const CLI_SESSION_IMPORT_BASE_VERSION = 1;
 export const EXECUTION_HOST_CAPABILITY_VERSIONS = {
   commandExecution: 1,
   claudeHarness: 1,
+  grokHarness: 1,
   htmlArtifacts: 1,
   fileOperations: 2,
   directoryTree: DIRECTORY_TREE_DOT_DIRECTORIES_VERSION,
@@ -115,8 +117,10 @@ export const WORKSPACE_EXECUTION_HOST_CAPABILITIES = [
 
 export function getAgentExecutionHostCapability(
   adapter: HarnessAdapter,
-): "commandExecution" | "claudeHarness" {
-  return adapter === "claude" ? "claudeHarness" : "commandExecution";
+): "commandExecution" | "claudeHarness" | "grokHarness" {
+  if (adapter === "claude") return "claudeHarness";
+  if (adapter === "grok") return "grokHarness";
+  return "commandExecution";
 }
 
 /**

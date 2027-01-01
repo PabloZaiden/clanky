@@ -241,7 +241,7 @@ export function WorkspaceSettingsForm({
       categoryId: "execution",
       title: "Providers",
       subtitle: "Execution",
-      keywords: ["runtime", "agent", "harness", "adapter", "provider", "providers", "default", "copilot", "claude", "codex", "opencode"],
+      keywords: ["runtime", "agent", "harness", "adapter", "provider", "providers", "default", "copilot", "claude", "codex", "opencode", "grok"],
       targetId: "ws-adapter",
     },
     {
@@ -265,7 +265,7 @@ export function WorkspaceSettingsForm({
       categoryId: "execution",
       title: "Provider binaries",
       subtitle: "Execution",
-      keywords: ["binary", "binaries", "cli", "version", "update", "upgrade", "copilot", "claude", "codex", "opencode"],
+      keywords: ["binary", "binaries", "cli", "version", "update", "upgrade", "copilot", "claude", "codex", "opencode", "grok"],
       targetId: "ws-provider-binaries",
     },
     {

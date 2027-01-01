@@ -5,6 +5,7 @@ export const environmentRuntimeProfileDefaults = {
   COPILOT_HOME: `${ENVIRONMENT_RUNTIME_ROOT}/profiles/copilot`,
   CODEX_HOME: `${ENVIRONMENT_RUNTIME_ROOT}/profiles/codex`,
   CLAUDE_CONFIG_DIR: `${ENVIRONMENT_RUNTIME_ROOT}/profiles/claude`,
+  GROK_HOME: `${ENVIRONMENT_RUNTIME_ROOT}/profiles/grok`,
   GH_CONFIG_DIR: `${ENVIRONMENT_RUNTIME_ROOT}/profiles/gh`,
 };
 

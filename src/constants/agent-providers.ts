@@ -11,6 +11,7 @@ const AGENT_PROVIDER_LABELS = {
   copilot: "Copilot",
   codex: "Codex",
   claude: "Claude Agent",
+  grok: "Grok",
 } satisfies Record<AgentProvider, string>;
 
 export const AGENT_PROVIDER_OPTIONS: readonly AgentProviderOption[] = AGENT_PROVIDER_IDS.map((id) => ({

@@ -643,6 +643,118 @@ async function runOpenCode(): Promise<void> {
   await close();
 }
 
+// =============================================================================
+// 5. Fake Grok CLI (`grok login --device-auth` & `grok agent ... stdio`)
+// =============================================================================
+
+interface GrokAuthState {
+  authenticated: boolean;
+  method?: string;
+  email?: string;
+  apiKeyConfigured?: boolean;
+}
+
+async function runGrok(): Promise<void> {
+  if (args[0] === "--version" || args[0] === "-V") {
+    process.stdout.write("grok 1.0.122\n");
+    process.exit(0);
+  }
+
+  if (args[0] === "login") {
+    process.stdout.write(
+      "Open https://accounts.x.ai/device and enter code: GRK-9090\nWaiting for authorization...\n",
+    );
+    while (!await Bun.file(statePath("grok-approved")).exists()) {
+      await Bun.sleep(20);
+    }
+    await writeState("grok", {
+      authenticated: true,
+      method: "xai_oauth",
+      email: "grok-e2e@example.com",
+    });
+    process.stdout.write("Logged in to xAI.\n");
+    process.exit(0);
+  }
+
+  const writeLine = (message: Record<string, unknown>): void => {
+    process.stdout.write(`${JSON.stringify(message)}\n`);
+  };
+
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  for await (const rawLine of rl) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    let message: JsonRpcMessage;
+    try {
+      message = JSON.parse(line) as JsonRpcMessage;
+    } catch {
+      continue;
+    }
+    if (message.id === undefined || !message.method) continue;
+    const params = message.params && typeof message.params === "object"
+      ? (message.params as Record<string, unknown>)
+      : {};
+
+    switch (message.method) {
+      case "initialize": {
+        const state = await readState<GrokAuthState>("grok", { authenticated: false });
+        writeLine({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            protocolVersion: 1,
+            agentInfo: { name: "grok", version: "1.0.122" },
+            _meta: {
+              modelState: {
+                currentModelId: state.authenticated ? "e2e-grok-authed-model" : undefined,
+                availableModels: state.authenticated
+                  ? [{ modelId: "e2e-grok-authed-model", name: "E2E Grok Authenticated" }]
+                  : [],
+              },
+            },
+          },
+        });
+        break;
+      }
+      case "_x.ai/auth/info": {
+        const state = await readState<GrokAuthState>("grok", { authenticated: false });
+        writeLine({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: state,
+        });
+        break;
+      }
+      case "_x.ai/setApiKey": {
+        const apiKey = typeof params["key"] === "string"
+          ? params["key"]
+          : typeof params["apiKey"] === "string"
+            ? params["apiKey"]
+            : "";
+        if (!apiKey) {
+          writeLine({ jsonrpc: "2.0", id: message.id, error: { code: -32602, message: "Missing apiKey" } });
+          break;
+        }
+        await writeState("grok", {
+          authenticated: true,
+          method: "api_key",
+          apiKeyConfigured: true,
+        });
+        writeLine({ jsonrpc: "2.0", id: message.id, result: { ok: true } });
+        break;
+      }
+      default: {
+        writeLine({
+          jsonrpc: "2.0",
+          id: message.id,
+          error: { code: -32601, message: `Unsupported grok method: ${message.method}` },
+        });
+        break;
+      }
+    }
+  }
+}
+
 switch (provider) {
   case "claude":
     await runClaude();
@@ -655,6 +767,9 @@ switch (provider) {
     break;
   case "opencode2":
     await runOpenCode();
+    break;
+  case "grok":
+    await runGrok();
     break;
   default:
     process.stderr.write(`Unknown provider fixture: ${String(provider)}\n`);

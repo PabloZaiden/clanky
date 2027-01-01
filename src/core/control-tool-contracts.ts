@@ -217,8 +217,8 @@ const ToolAgentConfigSchema = z.object({
 );
 
 const ToolAgentSettingsSchema = z.object({
-  adapter: z.enum(HARNESS_ADAPTER_IDS).describe("Native harness adapter: 'copilot', 'claude', 'codex', or 'opencode2'."),
-  provider: AgentProviderSchema.describe("Provider matching adapter: 'copilot' for copilot, 'claude' for claude, 'codex' for codex, or 'opencode' for opencode2."),
+  adapter: z.enum(HARNESS_ADAPTER_IDS).describe("Native harness adapter: 'copilot', 'claude', 'codex', 'opencode2', or 'grok'."),
+  provider: AgentProviderSchema.describe("Provider matching adapter: 'copilot' for copilot, 'claude' for claude, 'codex' for codex, 'opencode' for opencode2, or 'grok' for grok."),
 }).strict().refine(isAgentSettings, {
   message: "The provider does not match the native adapter",
   path: ["provider"],
@@ -286,7 +286,7 @@ export const controlDirectSchemas = {
     workspace: nullableText.describe("Workspace ID or exact name for a workspace chat. Pass null when creating a direct-host chat, or pass null for both workspace and host to use the current chat's workspace."),
     host: nullableText.describe("Execution host ID, exact name, or 'local' for a direct-host chat. Pass null when creating a workspace chat."),
     parentChat: nullableText.describe("Parent chat ID, exact name, or 'current' to attach this chat as a dependent subagent chat. Pass 'current' when delegating subtask work from this conversation so it appears in the parent's Activity view and stays out of Active Work and workspace chat lists. Pass null only when creating a standalone user chat. Cannot be combined with open: true."),
-    adapter: z.enum(HARNESS_ADAPTER_IDS).nullable().describe("Harness adapter selection ('copilot', 'claude', 'codex', or 'opencode2'). For workspace chats, pass an enabled adapter or null for the workspace default. For direct-host chats, pass an adapter or null to use the host's preferred harness."),
+    adapter: z.enum(HARNESS_ADAPTER_IDS).nullable().describe("Harness adapter selection ('copilot', 'claude', 'codex', 'opencode2', or 'grok'). For workspace chats, pass an enabled adapter or null for the workspace default. For direct-host chats, pass an adapter or null to use the host's preferred harness."),
     directory: z.string().trim().min(1).max(16_384).nullable().describe("Working directory path. Required for direct-host chats; pass null for workspace chats to use the workspace directory."),
     model,
     useWorktree: z.boolean().nullable().describe("For Git workspaces, pass true to create an isolated worktree, false to use the main checkout, or null for the workspace default. Pass null for direct-host chats."),

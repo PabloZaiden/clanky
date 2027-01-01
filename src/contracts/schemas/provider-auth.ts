@@ -110,6 +110,15 @@ export const StartProviderAuthSessionRequestSchema = z.discriminatedUnion("metho
     integrationId: NonEmptyShortStringSchema,
     apiKey: SecretInputSchema,
   }).strict(),
+  z.object({
+    providerID: z.literal("grok"),
+    method: z.literal("grok_device_code"),
+  }).strict(),
+  z.object({
+    providerID: z.literal("grok"),
+    method: z.literal("grok_api_key"),
+    apiKey: SecretInputSchema,
+  }).strict(),
 ]);
 
 export const SubmitProviderAuthSessionInputRequestSchema = z.object({

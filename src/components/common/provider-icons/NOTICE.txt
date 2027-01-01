@@ -19,3 +19,6 @@ Claude icon:
   Source: https://github.com/simple-icons/simple-icons/blob/develop/icons/claude.svg
   Dedicated to the public domain under CC0 1.0 Universal.
   See licenses/CC0-1.0-SimpleIcons.txt.
+
+Grok icon:
+  Original minimal monochrome geometric SVG authored for Clanky.

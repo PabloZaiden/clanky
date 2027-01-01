@@ -14,6 +14,7 @@ import { DomainError } from "../../domain/domain-error";
 import { checkClaudeAuthStatus } from "./claude";
 import { checkCodexAuthStatus, startCodexAuthSession } from "./codex";
 import { checkCopilotAuthStatus, startCopilotAuthSession } from "./copilot";
+import { checkGrokAuthStatus, startGrokAuthSession } from "./grok";
 import { checkOpenCodeAuthStatus, startOpenCodeAuthSession } from "./opencode2";
 import type { ActiveProviderAuthSession } from "./types";
 
@@ -41,6 +42,8 @@ async function checkSingleProviderStatus(
       return await checkOpenCodeAuthStatus(directory, signal);
     case "claude":
       return await checkClaudeAuthStatus(directory, signal);
+    case "grok":
+      return await checkGrokAuthStatus(directory, signal);
   }
 }
 
@@ -136,6 +139,8 @@ export class WorkerProviderAuthManager {
           session = await startCodexAuthSession(request, startOptions);
         } else if (request.providerID === "opencode") {
           session = await startOpenCodeAuthSession(request, startOptions);
+        } else if (request.providerID === "grok") {
+          session = await startGrokAuthSession(request, startOptions);
         } else {
           throw new DomainError(
             "provider_auth_unsupported",

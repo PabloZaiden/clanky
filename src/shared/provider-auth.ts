@@ -20,6 +20,8 @@ export const PROVIDER_AUTH_SIGN_IN_METHODS = [
   "codex_api_key",
   "opencode_oauth",
   "opencode_api_key",
+  "grok_device_code",
+  "grok_api_key",
 ] as const;
 export type ProviderAuthSignInMethod = typeof PROVIDER_AUTH_SIGN_IN_METHODS[number];
 
@@ -130,6 +132,15 @@ export type StartProviderAuthSessionRequest =
       providerID: "opencode";
       method: "opencode_api_key";
       integrationId: string;
+      apiKey: string;
+    }
+  | {
+      providerID: "grok";
+      method: "grok_device_code";
+    }
+  | {
+      providerID: "grok";
+      method: "grok_api_key";
       apiKey: string;
     };
 

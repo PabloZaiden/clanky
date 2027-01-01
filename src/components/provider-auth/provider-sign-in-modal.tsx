@@ -82,7 +82,14 @@ export function ProviderSignInModal({
           alternateMethod: "codex_api_key",
           alternateLabel: "OpenAI API Key",
         } as const
-      : null;
+      : providerStatus?.providerID === "grok"
+        ? {
+            device: { providerID: "grok", method: "grok_device_code" },
+            deviceLabel: "xAI Device Code",
+            alternateMethod: "grok_api_key",
+            alternateLabel: "xAI API Key",
+          } as const
+        : null;
 
   const openCodeIntegrations = useMemo(
     () => (providerStatus?.integrations ?? []).filter((entry) => entry.methods.length > 0),
@@ -341,6 +348,16 @@ export function ProviderSignInModal({
       return;
     }
 
+    if (providerStatus.providerID === "grok" && method === "grok_api_key") {
+      if (!apiKey.trim()) return;
+      await launchSession({
+        providerID: "grok",
+        method: "grok_api_key",
+        apiKey: apiKey.trim(),
+      });
+      return;
+    }
+
     if (providerStatus.providerID === "opencode" && selectedIntegration && selectedIntegrationMethod) {
       if (selectedIntegrationMethod.type === "api") {
         if (!apiKey.trim()) return;
@@ -446,6 +463,29 @@ export function ProviderSignInModal({
                 value={apiKey}
                 onChange={(event) => setApiKey(event.target.value)}
                 placeholder="sk-..."
+                autoComplete="off"
+                required
+              />
+              <FormActions>
+                <Button type="button" variant="ghost" onClick={onClose}>
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={!apiKey.trim()}>
+                  Save API Key
+                </Button>
+              </FormActions>
+            </form>
+          ) : null}
+
+          {!starting && !snapshot && providerStatus.providerID === "grok" && method === "grok_api_key" ? (
+            <form onSubmit={(event) => void handleCredentialFormSubmit(event)} className="space-y-4">
+              <TextField
+                id="provider-auth-grok-api-key"
+                label="xAI API key"
+                type="password"
+                value={apiKey}
+                onChange={(event) => setApiKey(event.target.value)}
+                placeholder="xai-..."
                 autoComplete="off"
                 required
               />
@@ -652,6 +692,8 @@ export function ProviderSignInModal({
                     void launchSession({ providerID: "copilot", method: "copilot_github_device_code" });
                   } else if (providerStatus.providerID === "codex" && method === "codex_chatgpt_device_code") {
                     void launchSession({ providerID: "codex", method: "codex_chatgpt_device_code" });
+                  } else if (providerStatus.providerID === "grok" && method === "grok_device_code") {
+                    void launchSession({ providerID: "grok", method: "grok_device_code" });
                   }
                 }}
               >
