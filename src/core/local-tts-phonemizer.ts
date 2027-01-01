@@ -65,11 +65,11 @@ export const KOKORO_VOCAB: Record<string, number> = {
   "ɒ": 71, "æ": 72, "β": 75, "ɔ": 76, "ɕ": 77, "ç": 78, "ɖ": 80, "ð": 81,
   "ʤ": 82, "ə": 83, "ɚ": 85, "ɛ": 86, "ɜ": 87, "ɟ": 90, "ɡ": 92, "ɥ": 99,
   "ɨ": 101, "ɪ": 102, "ʝ": 103, "ɯ": 110, "ɰ": 111, "ŋ": 112, "ɳ": 113,
-  "ɲ": 114, "ɴ": 115, "ø": 116, "ɹ": 118, "ɾ": 119, "ɻ": 120, "ʁ": 121,
-  "ɽ": 122, "ʂ": 123, "ʃ": 124, "ʈ": 125, "ʧ": 126, "ʊ": 128, "ʋ": 129,
-  "ʌ": 130, "ɣ": 131, "ɤ": 132, "χ": 134, "ʎ": 135, "ʒ": 136, "ʔ": 138,
-  "ˈ": 156, "ˌ": 157, "ː": 158, "ʰ": 162, "ʲ": 164, "↓": 169, "→": 171,
-  "↗": 172, "↘": 173, "ᵻ": 177,
+  "ɲ": 114, "ɴ": 115, "ø": 116, "ɸ": 118, "θ": 119, "œ": 120, "ɹ": 123,
+  "ɾ": 125, "ɻ": 126, "ʁ": 128, "ɽ": 129, "ʂ": 130, "ʃ": 131, "ʈ": 132,
+  "ʧ": 133, "ʊ": 135, "ʋ": 136, "ʌ": 138, "ɣ": 139, "ɤ": 140, "χ": 142,
+  "ʎ": 143, "ʒ": 147, "ʔ": 148, "ˈ": 156, "ˌ": 157, "ː": 158, "ʰ": 162,
+  "ʲ": 164, "↓": 169, "→": 171, "↗": 172, "↘": 173, "ᵻ": 177,
 };
 
 /**
@@ -226,7 +226,7 @@ const ENGLISH_TECH_OVERRIDES: Record<string, string> = {
 const ENGLISH_TECH_WORDS = new Set<string>([
   "adapter", "adapters", "addon", "addons", "agent", "agents", "alpine", "angular",
   "anthropic", "app", "apps", "apple", "appstore", "arg", "args", "array", "arrays",
-  "async", "astro", "auth", "await", "azure",
+  "async", "astro", "auth", "automerge", "await", "azure",
   "backend", "backends", "backoff", "backlog", "backup", "backups", "badge", "badges",
   "banner", "bash", "batch", "batches", "benchmark", "benchmarks", "binary",
   "bit", "bitbucket", "bits", "blob", "blobs", "blur", "board", "boards", "bool",
@@ -244,7 +244,7 @@ const ENGLISH_TECH_WORDS = new Set<string>([
   "daemon", "dark", "dashboard", "dashboards", "debian", "debug", "debugger", "decode",
   "decrypt", "default", "defaults", "delete", "deploy", "deployed", "deploys",
   "desktop", "dev", "dialog", "diff", "diffs", "digest", "dir", "discord", "docker",
-  "dockerfile", "domain", "dotenv", "downgrade", "download", "downloads", "draft",
+  "dockerfile", "domain", "dotenv", "downgrade", "download", "downloads", "downstream", "draft",
   "drafts", "drag", "drawer", "driver", "drivers", "drizzle", "drop", "dropdown",
   "edge", "effect", "egress", "electron", "emitter", "encode", "encrypt", "endpoint",
   "endpoints", "engine", "env", "epic", "eslint", "event", "events", "export",
@@ -252,7 +252,7 @@ const ENGLISH_TECH_WORDS = new Set<string>([
   "fade", "fallback", "fallbacks", "fastify", "feature", "features", "feed",
   "feedback", "fetch", "figma", "file", "files", "filter", "filters", "firefox", "fix",
   "fixes", "fixture", "fixtures", "flag", "flags", "flex", "flip", "float", "flush",
-  "flutter", "focus", "folder", "folders", "font", "footer", "form", "format",
+  "flutter", "focus", "folder", "folders", "font", "footer", "fork", "forks", "form", "format",
   "formatter", "frame", "frames", "framework", "frontend", "function",
   "gateway", "gemini", "git", "gitignore", "glob", "golang", "google", "grant", "graph",
   "grid", "group", "gzip",
@@ -266,9 +266,9 @@ const ENGLISH_TECH_WORDS = new Set<string>([
   "label", "labels", "lambda", "layout", "lexer", "library", "license", "light",
   "link", "links", "lint", "linter", "linux", "list", "listener", "listeners", "live",
   "loader", "lock", "locks", "log", "login", "logout", "logs", "loop", "loops",
-  "macbook", "makefile", "map", "margin", "markdown", "match", "mdx", "mention", "merge",
+  "macbook", "main", "makefile", "map", "margin", "markdown", "match", "mdx", "mention", "merge",
   "merges", "mesh", "metric", "metrics", "mic", "migrate", "migration", "milestone",
-  "mock", "mocks", "module", "modules", "mongo", "mount", "move", "mute", "mutex",
+  "mock", "mocks", "module", "modules", "mongo", "monorepo", "mount", "move", "mute", "mutex",
   "mysql",
   "navbar", "network", "next", "nginx", "node", "nodes", "nonce", "notion", "nuxt",
   "object", "ogg", "option", "options", "org", "override", "overrides",
@@ -282,7 +282,7 @@ const ENGLISH_TECH_WORDS = new Set<string>([
   "queries", "query", "queue", "queues",
   "rabbit", "radius", "react", "rebase", "rebases", "reducer", "refactor", "refresh",
   "regex", "reject", "relay", "release", "releases", "reload", "remix", "remote",
-  "remove", "rename", "render", "request", "requests", "reset", "resize", "restart",
+  "remove", "rename", "render", "repo", "repos", "request", "requests", "reset", "resize", "restart",
   "retries", "retry", "review", "reviews", "roadmap", "role", "rollout", "root",
   "rotate", "route", "router", "routes", "row", "rows", "rule", "rules", "runtime",
   "rust",
@@ -299,10 +299,10 @@ const ENGLISH_TECH_WORDS = new Set<string>([
   "sync",
   "tab", "table", "tabs", "tag", "tags", "tailscale", "tailwind", "tar", "task", "tasks",
   "tauri", "team", "teams", "test", "testflight", "tests", "theme", "thread", "threads",
-  "ticket", "tickets", "toast", "toggle", "token", "tokens", "tool", "toolbar", "tools",
+  "ticket", "tickets", "toast", "toggle", "token", "tokenizer", "tokens", "tool", "toolbar", "toolchain", "tools",
   "tooltip", "trace", "traces", "transpile", "tree", "trigger", "trim", "tunnel", "tvos",
   "typecheck",
-  "ubuntu", "unmute", "upgrade", "upload", "uploads",
+  "ubuntu", "unmute", "upgrade", "upload", "uploads", "upstream",
   "vault", "vercel", "verify", "view", "views", "vite", "vitest", "voice", "volume",
   "vue",
   "warning", "watchos", "wav", "web", "webapp", "webkit", "webm", "webp", "whisper",
@@ -347,11 +347,224 @@ export function detectLocalSpeechLanguage(text: string): VoiceLanguageHint {
     return "es";
   }
 
-  const language = franc(languageInput, { minLength: LANGUAGE_DETECTION_MIN_LENGTH });
+  const language = franc(languageInput, {
+    minLength: LANGUAGE_DETECTION_MIN_LENGTH,
+    only: ["eng", "spa"],
+  });
   if (language === "eng") {
     return "en";
   }
   return "es";
+}
+
+const SPEECH_PUNCTUATION_PATTERN = /([!?…—;¿¡]|(?<!\d):|:(?!\d)|(?<!\d),|,(?!\d)|\.(?![A-Za-z0-9ÁÉÍÓÚÜÑáéíóúüñ]))+/g;
+const KOKORO_PUNCTUATION_PRIORITY = ["?", "!", "…", ".", ";", ":", "—", ","] as const;
+
+function stripMarkdownLinksAndImages(input: string): string {
+  let out = "";
+  let i = 0;
+
+  while (i < input.length) {
+    const isImage = input[i] === "!" && input[i + 1] === "[";
+    if (!isImage && input[i] !== "[") {
+      out += input[i];
+      i++;
+      continue;
+    }
+
+    const labelStart = isImage ? i + 2 : i + 1;
+    let labelEnd = -1;
+    let bracketDepth = 1;
+    for (let j = labelStart; j < input.length; j++) {
+      const ch = input[j];
+      if (ch === "\\" && j + 1 < input.length) {
+        j++;
+        continue;
+      }
+      if (ch === "[") {
+        bracketDepth++;
+      } else if (ch === "]") {
+        bracketDepth--;
+        if (bracketDepth === 0) {
+          labelEnd = j;
+          break;
+        }
+      }
+    }
+
+    if (labelEnd === -1 || input[labelEnd + 1] !== "(") {
+      out += input[i];
+      i++;
+      continue;
+    }
+
+    let destStart = labelEnd + 2;
+    while (destStart < input.length && (input[destStart] === " " || input[destStart] === "\t")) {
+      destStart++;
+    }
+
+    let destEnd = -1;
+    let parenDepth = 1;
+    let inAngle = input[destStart] === "<";
+    for (let j = inAngle ? destStart + 1 : destStart; j < input.length; j++) {
+      const ch = input[j];
+      if (ch === "\\" && j + 1 < input.length) {
+        j++;
+        continue;
+      }
+      if (inAngle) {
+        if (ch === ">") {
+          inAngle = false;
+        }
+        continue;
+      }
+      if (ch === "(") {
+        parenDepth++;
+      } else if (ch === ")") {
+        parenDepth--;
+        if (parenDepth === 0) {
+          destEnd = j;
+          break;
+        }
+      }
+    }
+
+    if (destEnd === -1) {
+      out += input[i];
+      i++;
+      continue;
+    }
+
+    const label = input.slice(labelStart, labelEnd);
+    out += stripMarkdownLinksAndImages(label);
+    i = destEnd + 1;
+  }
+
+  return out;
+}
+
+function protectMarkdownCodeSpans(text: string): {
+  prose: string;
+  restore: (normalized: string) => string;
+} {
+  let sentinel = "\uE000";
+  while (text.includes(sentinel)) {
+    sentinel += "\uE001";
+  }
+
+  const codeSpans: string[] = [];
+  let prose = "";
+  let i = 0;
+
+  while (i < text.length) {
+    if (text[i] !== "`") {
+      prose += text[i];
+      i++;
+      continue;
+    }
+
+    let tickCount = 0;
+    while (i + tickCount < text.length && text[i + tickCount] === "`") {
+      tickCount++;
+    }
+
+    const contentStart = i + tickCount;
+    let closeIndex = -1;
+    let j = contentStart;
+    while (j < text.length) {
+      if (text[j] !== "`") {
+        j++;
+        continue;
+      }
+      let runLength = 0;
+      while (j + runLength < text.length && text[j + runLength] === "`") {
+        runLength++;
+      }
+      if (runLength === tickCount) {
+        closeIndex = j;
+        break;
+      }
+      j += runLength;
+    }
+
+    if (closeIndex === -1) {
+      i = contentStart;
+      continue;
+    }
+
+    let inner = text.slice(contentStart, closeIndex);
+    const lineStart = text.lastIndexOf("\n", i - 1) + 1;
+    const isAtLineStart = /^[ \t]*$/.test(text.slice(lineStart, i));
+    if (tickCount >= 3 && isAtLineStart && /\r?\n/.test(inner)) {
+      // Strip fenced-block language header only when at line start and followed by a newline.
+      inner = inner.replace(/^[^\r\n]*\r?\n/, "");
+    }
+    const slot = codeSpans.push(inner.trim()) - 1;
+    prose += `${sentinel}${slot}${sentinel}`;
+    i = closeIndex + tickCount;
+  }
+
+  const restorePattern = new RegExp(
+    `${sentinel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\d+)${sentinel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
+    "g",
+  );
+  return {
+    prose,
+    restore: (normalized: string) => normalized.replace(restorePattern, (_match, idx) => codeSpans[Number(idx)] ?? ""),
+  };
+}
+
+export function normalizeSpeechText(text: string): string {
+  const { prose, restore } = protectMarkdownCodeSpans(text);
+  const normalizedProse = stripMarkdownLinksAndImages(prose)
+    .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, "$2")
+    .replace(/(^|[\s(])\*([^*\s][^*]*?)\*(?=$|[\s.,!?;:)])/g, "$1$2");
+
+  return restore(normalizedProse)
+    .replace(/(^|\s)#(?=\d)/g, "$1")
+    .replace(/\.{3,}/g, "…")
+    .replace(/\s+[–—-]+\s+/g, " — ")
+    .replace(/[–—]/g, " — ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function selectStrongestKokoroPunctuation(raw: string): string {
+  for (const mark of KOKORO_PUNCTUATION_PRIORITY) {
+    if (raw.includes(mark)) {
+      return mark;
+    }
+  }
+  return "";
+}
+
+function splitPunctuationSegments(chunkText: string): Array<{ text: string; punct: string }> {
+  const segments: Array<{ text: string; punct: string }> = [];
+  let cursor = 0;
+
+  for (const match of chunkText.matchAll(SPEECH_PUNCTUATION_PATTERN)) {
+    const start = match.index;
+    const rawPunct = match[0];
+    const text = chunkText.slice(cursor, start).trim();
+    const punct = selectStrongestKokoroPunctuation(rawPunct);
+    cursor = start + rawPunct.length;
+
+    if (text) {
+      segments.push({ text, punct });
+    } else if (punct) {
+      const previous = segments[segments.length - 1];
+      if (previous) {
+        previous.punct = selectStrongestKokoroPunctuation(previous.punct + punct);
+      }
+    }
+  }
+
+  const trailing = chunkText.slice(cursor).trim();
+  if (trailing) {
+    segments.push({ text: trailing, punct: "" });
+  }
+
+  return segments;
 }
 
 function splitCamelCase(token: string): string {
@@ -594,6 +807,19 @@ export function splitTextIntoSpeechChunks(text: string): string[] {
   return chunks;
 }
 
+export function buildEnglishRuns(chunkText: string): LocalSpeechRun[] {
+  const runs: LocalSpeechRun[] = [];
+  for (const segment of splitPunctuationSegments(chunkText)) {
+    if (segment.text) {
+      runs.push({ voice: "en-us", mode: "en", text: segment.text });
+    }
+    if (segment.punct) {
+      runs.push({ voice: "en-us", mode: "en", text: segment.punct, literalIpa: segment.punct });
+    }
+  }
+  return runs;
+}
+
 export function buildLocalSpeechPayload(
   text: string,
   language: VoiceLanguageHint,
@@ -605,12 +831,22 @@ export function buildLocalSpeechPayload(
     outputPath: string;
   },
 ): LocalSpeechWorkerPayload {
-  const textChunks = splitTextIntoSpeechChunks(text);
-  const chunks: LocalSpeechChunk[] = textChunks.map((chunkText): LocalSpeechChunk => (
-    language === "en"
-      ? { runs: [{ voice: "en-us", mode: "en", text: chunkText }] }
-      : { runs: buildSpanishRuns(chunkText) }
-  )).filter((chunk) => chunk.runs.length > 0);
+  const textChunks = splitTextIntoSpeechChunks(normalizeSpeechText(text));
+  const chunks: LocalSpeechChunk[] = textChunks.map((chunkText): LocalSpeechChunk => {
+    if (language === "en") {
+      return { runs: buildEnglishRuns(chunkText) };
+    }
+    const runs: LocalSpeechRun[] = [];
+    for (const segment of splitPunctuationSegments(chunkText)) {
+      if (segment.text) {
+        runs.push(...buildSpanishRuns(segment.text));
+      }
+      if (segment.punct) {
+        runs.push({ voice: "es-419", mode: "es", text: segment.punct, literalIpa: segment.punct });
+      }
+    }
+    return { runs };
+  }).filter((chunk) => chunk.runs.length > 0);
 
   return {
     ortBindingPath: files.ortBindingPath,
