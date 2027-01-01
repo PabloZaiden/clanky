@@ -39,6 +39,7 @@ import {
   revokeExecutionHost,
   updateExecutionHostRuntimeSnapshot,
 } from "./execution-hosts";
+import { maybeDiscardLocalLegacyMeshSigningKey } from "./mesh-node-identity";
 import {
   buildMeshEnrollmentTargetKey,
   buildMeshTargetKey,
@@ -387,9 +388,11 @@ export async function revokeWorkerRegistration(
     );
     if (!row) return "not-found";
     if (row.registration_scope !== scope) return "scope-mismatch";
-    await transaction.run(`INSERT INTO mesh_worker_revocations (id, local_user_id, worker_node_id, registration_json)
-      VALUES ($1, $2, $3, $4) ON CONFLICT(local_user_id, worker_node_id) DO NOTHING`,
-    [crypto.randomUUID(), localUserId, workerNodeId, JSON.stringify(row)]);
+    await transaction.run(
+      `INSERT INTO mesh_worker_revocations (id, local_user_id, worker_node_id, registration_json, created_at)
+       VALUES ($1, $2, $3, $4, $5) ON CONFLICT(local_user_id, worker_node_id) DO NOTHING`,
+      [crypto.randomUUID(), localUserId, workerNodeId, JSON.stringify(row), now],
+    );
     const host = await getExecutionHostByRef(
       localUserId,
       getWorkerRegistrationExecutionHostRef({
@@ -421,6 +424,9 @@ export async function revokeWorkerRegistration(
 export interface PendingWorkerRevocation {
   id: string;
   registration: MeshWorkerRegistration;
+  createdAt: string;
+  attempts: number;
+  nextAttemptAt: string | null;
 }
 
 export async function migratePendingWorkerRevocationTlsPin(
@@ -452,19 +458,50 @@ export async function migratePendingWorkerRevocationTlsPin(
 }
 
 export async function listPendingWorkerRevocations(localUserId: string): Promise<PendingWorkerRevocation[]> {
-  const rows = await getSqlExecutor().all<{ id: string; registration_json: string }>(
-    "SELECT id, registration_json FROM mesh_worker_revocations WHERE local_user_id = $1", [localUserId],
+  const rows = await getSqlExecutor().all<{
+    id: string;
+    registration_json: string;
+    created_at: string;
+    attempts: number;
+    next_attempt_at: string | null;
+  }>(
+    "SELECT id, registration_json, created_at, attempts, next_attempt_at FROM mesh_worker_revocations WHERE local_user_id = $1",
+    [localUserId],
   );
   const pending: PendingWorkerRevocation[] = [];
+  let discardedInvalid = false;
   for (const row of rows) {
     try {
-      pending.push({ id: row.id, registration: mapWorkerRegistrationRow(JSON.parse(row.registration_json) as WorkerRegistrationRow) });
+      pending.push({
+        id: row.id,
+        registration: mapWorkerRegistrationRow(JSON.parse(row.registration_json) as WorkerRegistrationRow),
+        createdAt: row.created_at,
+        attempts: row.attempts,
+        nextAttemptAt: row.next_attempt_at,
+      });
     } catch (error) {
-      if (!(error instanceof InvalidMeshRelayRouteError)) throw error;
-      log.warn("Pending worker revocation has an invalid persisted route", { id: row.id });
+      if (!(error instanceof InvalidMeshRelayRouteError) && !(error instanceof SyntaxError)) throw error;
+      log.info("Discarding pending worker revocation with invalid persisted registration", { id: row.id });
+      await acknowledgeWorkerRevocation(row.id, localUserId);
+      discardedInvalid = true;
     }
   }
+  if (discardedInvalid) {
+    await maybeDiscardLocalLegacyMeshSigningKey();
+  }
   return pending;
+}
+
+export async function recordWorkerRevocationFailure(
+  id: string,
+  localUserId: string,
+  attempts: number,
+  nextAttemptAt: string,
+): Promise<void> {
+  await getSqlExecutor().run(
+    "UPDATE mesh_worker_revocations SET attempts = $1, next_attempt_at = $2 WHERE id = $3 AND local_user_id = $4",
+    [attempts, nextAttemptAt, id, localUserId],
+  );
 }
 
 export async function acknowledgeWorkerRevocation(id: string, localUserId: string): Promise<void> {

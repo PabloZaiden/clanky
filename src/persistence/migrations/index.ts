@@ -1311,6 +1311,25 @@ export const migrations: Migration[] = [
       db.run(CHAT_TURN_STATS_WORKSPACE_FINISHED_INDEX);
     },
   },
+  {
+    version: 134,
+    name: "add_mesh_worker_revocation_retry_state",
+    up(db) {
+      if (!tableExists(db, "mesh_worker_revocations")) return;
+      const columns = getTableColumns(db, "mesh_worker_revocations");
+      const now = new Date().toISOString();
+      if (!columns.includes("created_at")) {
+        db.run("ALTER TABLE mesh_worker_revocations ADD COLUMN created_at TEXT NOT NULL DEFAULT ''");
+        db.run("UPDATE mesh_worker_revocations SET created_at = ? WHERE created_at = ''", [now]);
+      }
+      if (!columns.includes("attempts")) {
+        db.run("ALTER TABLE mesh_worker_revocations ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0");
+      }
+      if (!columns.includes("next_attempt_at")) {
+        db.run("ALTER TABLE mesh_worker_revocations ADD COLUMN next_attempt_at TEXT");
+      }
+    },
+  },
 ];
 
 const MESH_PROTOCOL_PREFIXES = {

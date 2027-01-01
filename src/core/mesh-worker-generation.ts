@@ -201,14 +201,29 @@ export async function discoverMeshWorkerGeneration(worker: MeshWorkerRegistratio
       }
       worker.workerEncryptionPublicKey = descriptor.encryptionPublicKey;
     }
-    await updateWorkerNegotiatedProtocolVersion({
-      workerNodeId: worker.workerNodeId,
-      localUserId: worker.localUserId,
-      negotiatedProtocolVersion: descriptor.protocolVersion,
-      preferredProtocolVersion: descriptor.preferredProtocolVersion,
-      supportedProtocolVersions: descriptor.supportedProtocolVersions,
-      binaryVersion: descriptor.binaryVersion,
-    });
+    const existingSupported = worker.workerSupportedProtocolVersions ?? [];
+    const supportedChanged =
+      existingSupported.length !== descriptor.supportedProtocolVersions.length
+      || existingSupported.some((value, index) => value !== descriptor.supportedProtocolVersions[index]);
+    if (
+      worker.workerNegotiatedProtocolVersion !== descriptor.protocolVersion
+      || worker.workerPreferredProtocolVersion !== descriptor.preferredProtocolVersion
+      || worker.workerBinaryVersion !== descriptor.binaryVersion
+      || supportedChanged
+    ) {
+      await updateWorkerNegotiatedProtocolVersion({
+        workerNodeId: worker.workerNodeId,
+        localUserId: worker.localUserId,
+        negotiatedProtocolVersion: descriptor.protocolVersion,
+        preferredProtocolVersion: descriptor.preferredProtocolVersion,
+        supportedProtocolVersions: descriptor.supportedProtocolVersions,
+        binaryVersion: descriptor.binaryVersion,
+      });
+      worker.workerNegotiatedProtocolVersion = descriptor.protocolVersion;
+      worker.workerPreferredProtocolVersion = descriptor.preferredProtocolVersion;
+      worker.workerBinaryVersion = descriptor.binaryVersion;
+      worker.workerSupportedProtocolVersions = [...descriptor.supportedProtocolVersions];
+    }
     if (descriptor.protocolVersion >= 9) {
       const localState = await getLocalMeshSigningMigrationState();
       if (

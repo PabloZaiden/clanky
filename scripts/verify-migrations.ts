@@ -815,6 +815,28 @@ async function runPopulatedV110Scenario(): Promise<void> {
         ],
       );
       db.run(
+        `INSERT INTO mesh_worker_revocations (id, local_user_id, worker_node_id, registration_json)
+         VALUES ('rev-relay-1', 'owner-1', 'worker-relayed-revoked', ?)`,
+        [
+          JSON.stringify({
+            ...workerRegistrationRow,
+            worker_node_id: "worker-relayed-revoked",
+            worker_instance_name: "Relayed Revoked Worker",
+            route_kind: "relay",
+            worker_endpoint: "",
+            relay_url: "https://relay.example.test",
+            relay_fingerprint: relaySigning.fingerprint,
+            worker_public_key: revokedWorkerSigning.publicKey,
+            worker_fingerprint: revokedWorkerSigning.fingerprint,
+            worker_encryption_public_key: revokedWorkerEncryption.publicKey,
+            worker_supported_protocol_versions_json: "[9,8]",
+            worker_preferred_protocol_version: 9,
+            worker_negotiated_protocol_version: 9,
+            grant_status: "revoked",
+          }),
+        ],
+      );
+      db.run(
         `INSERT INTO mesh_harness_conversations (adapter, native_id, controller_node_id, workspace_id, owner_id, binding_json)
          VALUES ('copilot', 'native-1', ?, 'ws-1', 'owner-1', '{}')`,
         [localNodeId],
@@ -941,6 +963,9 @@ async function runPopulatedV110Scenario(): Promise<void> {
       const expectedColumns: Array<[string, string]> = [
         ["mesh_worker_registrations", "controller_key_confirmed_fingerprint"],
         ["mesh_worker_registrations", "display_name"],
+        ["mesh_worker_revocations", "created_at"],
+        ["mesh_worker_revocations", "attempts"],
+        ["mesh_worker_revocations", "next_attempt_at"],
         ["mesh_controller_grants", "worker_key_confirmed_fingerprint"],
         ["mesh_controller_relays", "controller_key_confirmed_fingerprint"],
         ["collaboration_guests", "controller_key_confirmed_fingerprint"],
@@ -952,6 +977,17 @@ async function runPopulatedV110Scenario(): Promise<void> {
           `[v110->latest] ${table} is missing column ${column}`,
         );
       }
+
+      const backfilledRevocation = upgraded.query<{
+        created_at: string;
+        attempts: number;
+      }, []>(
+        "SELECT created_at, attempts FROM mesh_worker_revocations WHERE id = 'rev-relay-1'",
+      ).get();
+      assert(
+        backfilledRevocation && backfilledRevocation.created_at.length > 0 && backfilledRevocation.attempts >= 0,
+        "[v110->latest] mesh_worker_revocations.created_at was not backfilled",
+      );
 
       const chat = upgraded.query<{ queued_messages: string; harness_state_json: string; payload: string }, []>(`
         SELECT c.queued_messages, c.harness_state_json, e.payload
@@ -1014,6 +1050,16 @@ async function runPopulatedV110Scenario(): Promise<void> {
       assert(
         connRow?.relay_fingerprint === nextRelayFingerprint,
         `[v110->latest] collaboration_connections.relay_fingerprint was not rotated (got ${connRow?.relay_fingerprint})`,
+      );
+      const revRow = rotated
+        .query<{ registration_json: string }, []>(
+          "SELECT registration_json FROM mesh_worker_revocations WHERE id = 'rev-relay-1'",
+        )
+        .get();
+      const rotatedRevocation = revRow ? (JSON.parse(revRow.registration_json) as Record<string, unknown>) : null;
+      assert(
+        rotatedRevocation?.["relay_fingerprint"] === nextRelayFingerprint,
+        `[v110->latest] mesh_worker_revocations.registration_json relay_fingerprint was not rotated (got ${String(rotatedRevocation?.["relay_fingerprint"])})`,
       );
     } finally {
       rotated.close();

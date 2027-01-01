@@ -24,6 +24,7 @@ import {
   upgradeControllerPostgresFrom129,
   upgradeControllerPostgresFrom130,
   upgradeControllerPostgresFrom131,
+  upgradeControllerPostgresFrom132,
 } from "./postgres-schema";
 import { getFreshSchemaTableNames, getResettableTableNames } from "./schema-inventory";
 import {
@@ -129,6 +130,7 @@ export async function initializeControllerPostgres(connection: SqlConnection): P
         { from: 129, run: upgradeControllerPostgresFrom129 },
         { from: 130, run: upgradeControllerPostgresFrom130 },
         { from: 131, run: upgradeControllerPostgresFrom131 },
+        { from: 132, run: upgradeControllerPostgresFrom132 },
       ];
       for (const step of upgrades) {
         if (marker.version <= step.from) {

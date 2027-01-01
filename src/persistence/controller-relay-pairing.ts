@@ -227,6 +227,32 @@ export async function migrateControllerRelaySigningKey(
       SET relay_fingerprint = $1
       WHERE relay_url = $2 AND relay_fingerprint = $3
     `, [input.relayFingerprint, existing.relayUrl, oldFingerprint]);
+    const pendingRevocations = await transaction.all<{
+      id: string;
+      registration_json: string;
+    }>("SELECT id, registration_json FROM mesh_worker_revocations");
+    for (const row of pendingRevocations) {
+      let parsed: Record<string, unknown>;
+      try {
+        const value = JSON.parse(row.registration_json) as unknown;
+        if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+        parsed = value as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      if (
+        parsed["route_kind"] === "relay"
+        && parsed["relay_url"] === existing.relayUrl
+        && parsed["relay_fingerprint"] === oldFingerprint
+      ) {
+        parsed["relay_fingerprint"] = input.relayFingerprint;
+        parsed["updated_at"] = now;
+        await transaction.run(
+          "UPDATE mesh_worker_revocations SET registration_json = $1 WHERE id = $2",
+          [JSON.stringify(parsed), row.id],
+        );
+      }
+    }
     return await getControllerRelayPairing(name, transaction);
   });
 }

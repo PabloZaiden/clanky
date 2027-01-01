@@ -7,6 +7,7 @@ import { createServer as createTlsServer, type Server as TlsServer } from "node:
 import {
   compiledClankyCommand,
   meshJsonRequest,
+  restartMeshNode,
   runMeshCleanup,
   startMeshNode,
   startTlsProxy,
@@ -973,6 +974,177 @@ test("controller retries transient relay data-stream failures and reports unreac
         for (const client of proxyClients) client.destroy();
         faultProxy!.close(() => resolve());
       }),
+      () => rm(directory, { recursive: true, force: true }),
+    ], failure);
+  }
+});
+
+test("relayed worker health checks advance lastSeenAt and unpairing a relay discards undeliverable offline revocations", async () => {
+  const directory = join(process.cwd(), ".cache", `relay-health-revocation-${randomUUID()}`);
+  const relayDataDir = join(directory, "relay-data");
+  const relayHome = join(directory, "relay-home");
+  const controllerHome = join(directory, "controller-home");
+  const relayedWorkerHome = join(directory, "relayed-worker-home");
+  const relayProxy: Pick<ManagedMeshNode, "dataDir" | "meshEndpoint" | "tlsProxy"> = { dataDir: relayDataDir };
+  let relay: RelayProcess | undefined;
+  let controller: ManagedMeshNode | undefined;
+  let relayedWorker: ManagedMeshNode | undefined;
+  let failure: unknown;
+
+  try {
+    await Promise.all([relayDataDir, relayHome, controllerHome, relayedWorkerHome].map(
+      (path) => mkdir(path, { recursive: true, mode: 0o700 }),
+    ));
+
+    const command = await compiledClankyCommand();
+    const relayPort = await findFreeLoopbackPort();
+    const tls = await getMeshTestTls();
+
+    controller = await startMeshNode({
+      role: "controller",
+      command,
+      instanceName: "health-dedup-controller",
+      environment: {
+        HOME: controllerHome,
+        CLANKY_DATABASE_URL: undefined,
+        NODE_EXTRA_CA_CERTS: tls.certificatePath,
+      },
+    });
+    const activeController = controller;
+
+    const statusRes = await meshJsonRequest<{ node: { fingerprint: string } }>(controller, "/api/mesh/status");
+    expect(statusRes.status).toBe(200);
+    relay = spawnRelay(
+      { command, relayHome, dataDir: relayDataDir, port: relayPort },
+      {
+        CLANKY_RELAY_CONTROLLER_FINGERPRINT: statusRes.body.node.fingerprint,
+        CLANKY_RELAY_IDENTITY_BOOTSTRAP: "new",
+      },
+    );
+    await waitForRelay(relay, relayPort);
+    await startTlsProxy(relayProxy, relayPort);
+    const relayUrl = relayProxy.meshEndpoint!;
+
+    const pairRes = await meshJsonRequest<PairingStatus>(controller, "/api/mesh/relay", {
+      body: { name: "cleanup-relay", relayUrl },
+    });
+    expect(pairRes.status).toBe(201);
+    await pollUntil(
+      (signal) => meshJsonRequest<PairingStatus>(activeController, "/api/mesh/relay", { signal }),
+      ({ status: s, body }) => s === 200 && body.relays.some((entry) => entry.name === "cleanup-relay" && entry.connected),
+      { description: "cleanup-relay to connect", timeoutMs: MESH_OPERATION_TIMEOUT_MS },
+    );
+
+    relayedWorker = await startMeshNode({
+      role: "worker",
+      command,
+      outboundOnly: true,
+      instanceName: "offline-revoke-worker",
+      environment: {
+        HOME: relayedWorkerHome,
+        CLANKY_DATABASE_URL: undefined,
+        NODE_EXTRA_CA_CERTS: tls.certificatePath,
+      },
+    });
+    const relayToken = await meshJsonRequest<{
+      token: string;
+      enrollment: { controllerFingerprint: string };
+    }>(controller, "/api/mesh/enrollment-tokens", {
+      method: "POST",
+      body: { name: "offline-revoke-worker", ttlSeconds: 900, route: "relay", relayName: "cleanup-relay" },
+    });
+    expect(relayToken.status).toBe(201);
+    const relayJoin = Bun.spawn([
+      ...relayedWorker.command,
+      "worker",
+      "join",
+      relayUrl,
+      "--token",
+      relayToken.body.token,
+      "--fingerprint",
+      relayToken.body.enrollment.controllerFingerprint,
+    ], { env: relayedWorker.environment, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const [relayJoinCode, relayJoinErr] = await Promise.all([
+      relayJoin.exited,
+      new Response(relayJoin.stderr).text(),
+    ]);
+    expect(relayJoinCode, relayJoinErr).toBe(0);
+
+    // 1. Connected health checks keep advancing lastSeenAt in status responses.
+    const firstHealth = await pollUntil(
+      (signal) => meshJsonRequest<{
+        status?: {
+          workers?: Array<{
+            workerNodeId: string;
+            workerInstanceName: string | null;
+            connectionStatus: string | null;
+            lastSeenAt: string | null;
+          }>;
+        };
+      }>(activeController, "/api/mesh/health", { method: "POST", signal }),
+      ({ status: s, body }) => s === 200
+        && body.status?.workers?.some((entry) =>
+          entry.workerInstanceName === "offline-revoke-worker" && entry.connectionStatus === "connected") === true,
+      { description: "relayed worker to become connected", timeoutMs: MESH_OPERATION_TIMEOUT_MS },
+    );
+    const connectedEntry = firstHealth.body.status!.workers!.find(
+      (entry) => entry.workerInstanceName === "offline-revoke-worker",
+    )!;
+    const relayedWorkerNodeId = connectedEntry.workerNodeId;
+    expect(connectedEntry.lastSeenAt).toBeTruthy();
+
+    await Bun.sleep(25);
+    const followUpHealth = await meshJsonRequest<{
+      status: { workers: Array<{ workerNodeId: string; connectionStatus: string | null; lastSeenAt: string | null }> };
+    }>(controller, "/api/mesh/health", { method: "POST" });
+    expect(followUpHealth.status).toBe(200);
+    const refreshed = followUpHealth.body.status.workers.find(
+      (entry) => entry.workerNodeId === relayedWorkerNodeId,
+    )!;
+    expect(refreshed.connectionStatus).toBe("connected");
+    expect(refreshed.lastSeenAt).toBeTruthy();
+    expect(Date.parse(refreshed.lastSeenAt!)).toBeGreaterThan(Date.parse(connectedEntry.lastSeenAt!));
+
+    // 2. Take the worker offline permanently before revoking it, then unpair its relay.
+    await stopMeshNode(relayedWorker);
+    relayedWorker = undefined;
+
+    const revokeRes = await meshJsonRequest(
+      controller,
+      "/api/mesh/workers/revoke",
+      { method: "POST", body: { workerNodeId: relayedWorkerNodeId } },
+    );
+    expect(revokeRes.status).toBe(200);
+
+    const migrationBefore = await meshJsonRequest<{ peers: { pendingRevocations: number } }>(
+      controller,
+      "/api/mesh/crypto-migration",
+    );
+    expect(migrationBefore.status).toBe(200);
+    expect(migrationBefore.body.peers.pendingRevocations).toBe(1);
+
+    const unpairRes = await meshJsonRequest(controller, "/api/mesh/relay/cleanup-relay", { method: "DELETE" });
+    expect(unpairRes.status).toBe(200);
+
+    // Restarting the controller runs startup reconciliation immediately and discards it.
+    await restartMeshNode(controller);
+    await pollUntil(
+      (signal) => meshJsonRequest<{ peers: { pendingRevocations: number } }>(
+        activeController,
+        "/api/mesh/crypto-migration",
+        { signal },
+      ),
+      ({ status: s, body }) => s === 200 && body.peers.pendingRevocations === 0,
+      { description: "undeliverable revocation to be discarded on reconciliation", timeoutMs: MESH_OPERATION_TIMEOUT_MS },
+    );
+  } catch (error) {
+    failure = error;
+  } finally {
+    await runMeshCleanup([
+      () => relayedWorker && stopMeshNode(relayedWorker),
+      () => controller && stopMeshNode(controller),
+      () => stopTlsProxy(relayProxy),
+      () => stopRelay(relay),
       () => rm(directory, { recursive: true, force: true }),
     ], failure);
   }
