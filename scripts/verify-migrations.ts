@@ -814,6 +814,8 @@ async function runPopulatedV110Scenario(): Promise<void> {
           }),
         ],
       );
+      const revokedRelayedWorkerSigning = generateEd25519KeyPair();
+      const revokedRelayedWorkerEncryption = generateP256KeyPair();
       db.run(
         `INSERT INTO mesh_worker_revocations (id, local_user_id, worker_node_id, registration_json)
          VALUES ('rev-relay-1', 'owner-1', 'worker-relayed-revoked', ?)`,
@@ -826,9 +828,9 @@ async function runPopulatedV110Scenario(): Promise<void> {
             worker_endpoint: "",
             relay_url: "https://relay.example.test",
             relay_fingerprint: relaySigning.fingerprint,
-            worker_public_key: revokedWorkerSigning.publicKey,
-            worker_fingerprint: revokedWorkerSigning.fingerprint,
-            worker_encryption_public_key: revokedWorkerEncryption.publicKey,
+            worker_public_key: revokedRelayedWorkerSigning.publicKey,
+            worker_fingerprint: revokedRelayedWorkerSigning.fingerprint,
+            worker_encryption_public_key: revokedRelayedWorkerEncryption.publicKey,
             worker_supported_protocol_versions_json: "[9,8]",
             worker_preferred_protocol_version: 9,
             worker_negotiated_protocol_version: 9,
