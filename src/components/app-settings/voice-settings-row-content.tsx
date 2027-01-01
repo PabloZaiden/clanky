@@ -74,13 +74,17 @@ function initialKeyLoadState(): VoiceKeyLoadState {
   return { value: "", known: false, loading: true, error: null };
 }
 
+function normalizeLanguageHints(hints: readonly VoiceLanguageHint[]): VoiceLanguageHint[] {
+  return VOICE_LANGUAGE_HINTS.filter((hint) => hints.includes(hint));
+}
+
 function toDraft(settings: VoiceSettings, keys: VoiceApiKeyPair) {
   return {
     baseUrl: settings.baseUrl,
     apiKey: keys.apiKey,
     transcription: settings.models.transcription,
     text: settings.models.text,
-    languageHints: settings.languageHints,
+    languageHints: normalizeLanguageHints(settings.languageHints),
     liveModel: settings.live.model,
     liveVoice: settings.live.voice,
     livePersonalInstructions: settings.live.personalInstructions,
@@ -89,6 +93,8 @@ function toDraft(settings: VoiceSettings, keys: VoiceApiKeyPair) {
     liveApiKey: keys.liveApiKey,
   };
 }
+
+type VoiceDraft = ReturnType<typeof toDraft>;
 
 function ApiKeyField({
   label,
@@ -167,14 +173,13 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
     liveApiKey: keyStates.liveApiKey.value,
   };
   const loadingKeys = keyStates.apiKey.loading || keyStates.liveApiKey.loading;
-  const [draft, setDraft] = useState(() => toDraft(settings, savedKeys));
+  const baseline = toDraft(settings, savedKeys);
+  const [edits, setEdits] = useState<Partial<VoiceDraft>>({});
   const [showApiKey, setShowApiKey] = useState(false);
   const [showLiveApiKey, setShowLiveApiKey] = useState(false);
-  const current = useRef(draft);
-  const synced = useRef(JSON.stringify(toDraft(settings, savedKeys)));
   const keyControllers = useRef<Partial<Record<VoiceKeyField, AbortController>>>({});
-  current.current = draft;
-  const dirty = JSON.stringify(draft) !== synced.current;
+  const draft: VoiceDraft = { ...baseline, ...edits };
+  const dirty = JSON.stringify(draft) !== JSON.stringify(baseline);
   const busy = loading || loadingKeys || saving || validating !== null;
   const isInitialLoading = (loading || loadingKeys) && !settings.baseUrl && !dirty;
 
@@ -198,7 +203,6 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
         ...prev,
         [field]: { value: loadedValue, known: true, loading: false, error: null },
       }));
-      setDraft((prev) => (prev[field] === "" ? { ...prev, [field]: loadedValue } : prev));
     }).catch((err: unknown) => {
       if (controller.signal.aborted) return;
       const message = err instanceof Error && err.message ? err.message : endpoint.fallbackMessage;
@@ -224,23 +228,15 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
       ? []
       : [{ id: "save-voice-settings", label: "Save", systemImage: "checkmark", form: formId, loading: saving, disabled: busy || !dirty }],
   });
-  function updateDraft(patch: Partial<ReturnType<typeof toDraft>>): void {
-    setDraft((value) => ({ ...value, ...patch }));
+  function updateDraft(patch: Partial<VoiceDraft>): void {
+    setEdits((prev) => ({ ...prev, ...patch }));
   }
   function resetDraft(): void {
-    const next = toDraft(settings, savedKeys);
-    synced.current = JSON.stringify(next);
-    setDraft(next);
+    setEdits({});
     setShowApiKey(false);
     setShowLiveApiKey(false);
   }
   useUnsavedChanges(dirty, resetDraft);
-
-  useEffect(() => {
-    const next = toDraft(settings, savedKeys);
-    if (JSON.stringify(current.current) === synced.current) setDraft(next);
-    synced.current = JSON.stringify(next);
-  }, [settings, savedKeys.apiKey, savedKeys.liveApiKey]);
 
   async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -251,7 +247,7 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
       const trimmedLiveApiKey = draft.liveApiKey.trim();
       const clearApiKey = apiKeyChanged && keyStates.apiKey.known && !trimmedApiKey;
       const clearLiveApiKey = liveApiKeyChanged && keyStates.liveApiKey.known && !trimmedLiveApiKey;
-      const saved = await voiceSettings.updateSettings({
+      await voiceSettings.updateSettings({
         baseUrl: draft.baseUrl,
         ...(apiKeyChanged && trimmedApiKey ? { apiKey: trimmedApiKey } : {}),
         ...(clearApiKey ? { clearApiKey: true } : {}),
@@ -274,13 +270,7 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
         ? { value: trimmedLiveApiKey, known: true, loading: false, error: null }
         : keyStates.liveApiKey;
       setKeyStates({ apiKey: nextApiKeyState, liveApiKey: nextLiveApiKeyState });
-      const nextKeys: VoiceApiKeyPair = {
-        apiKey: nextApiKeyState.value,
-        liveApiKey: nextLiveApiKeyState.value,
-      };
-      const next = toDraft(saved, nextKeys);
-      synced.current = JSON.stringify(next);
-      setDraft(next);
+      setEdits({});
       setShowApiKey(false);
       setShowLiveApiKey(false);
     } catch {
@@ -297,12 +287,13 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
   }
 
   function toggleLanguage(language: VoiceLanguageHint, checked: boolean): void {
-    setDraft((value) => ({
-      ...value,
-      languageHints: checked
-        ? [...value.languageHints, language]
-        : value.languageHints.filter((hint) => hint !== language),
-    }));
+    setEdits((prev) => {
+      const currentHints = prev.languageHints ?? baseline.languageHints;
+      const nextHints = checked
+        ? normalizeLanguageHints([...currentHints, language])
+        : currentHints.filter((hint) => hint !== language);
+      return { ...prev, languageHints: nextHints };
+    });
   }
 
   if (isInitialLoading) return <LoadingState title="Loading Voice settings" />;
