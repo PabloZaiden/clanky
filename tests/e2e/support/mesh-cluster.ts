@@ -8,7 +8,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pollUntil } from "./polling";
-import { currentEnvironment, findFreeLoopbackPort, waitForExit } from "./process";
+import { currentEnvironment, findFreeLoopbackPort, trackSubprocess, waitForExit } from "./process";
 import { getMeshTestTls } from "./mesh-tls";
 import {
   MESH_OPERATION_TIMEOUT_MS,
@@ -36,6 +36,8 @@ interface CapturedProcessOutput {
 interface MeshProcess {
   child: ReturnType<typeof Bun.spawn>;
   output: CapturedProcessOutput;
+  detached?: boolean;
+  untrack?: () => void;
 }
 
 export interface ManagedMeshNode extends MeshHttpNode, MeshProcess {
@@ -119,16 +121,21 @@ function spawnNodeServer(node: Pick<
   ManagedMeshNode,
   "command" | "environment" | "serveArguments"
 >): MeshProcess {
+  const detached = process.platform !== "win32";
   const child = Bun.spawn([...node.command, ...node.serveArguments], {
     cwd: rootDirectory,
     env: node.environment,
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
+    detached,
   });
+  const untrack = trackSubprocess(child, { group: detached });
   return {
     child,
     output: capturedOutput(child),
+    detached,
+    untrack,
   };
 }
 
@@ -165,12 +172,20 @@ export async function runMeshCleanup(actions: Array<() => void | Promise<void>>,
   if (failure !== undefined) throw failure;
 }
 
-async function stopMeshProcess({ child, output }: MeshProcess): Promise<void> {
+async function stopMeshProcess({ child, output, detached, untrack }: MeshProcess): Promise<void> {
   if (child.exitCode === null && child.signalCode === null) {
     child.kill();
     if (!await waitForExit(child, 3_000)) child.kill("SIGKILL");
   }
+  if (detached && process.platform !== "win32") {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      // Process group already exited.
+    }
+  }
   await Promise.all([child.exited, output.stdout, output.stderr]);
+  untrack?.();
 }
 
 export async function stopTlsProxy(node: Pick<ManagedMeshNode, "tlsProxy">): Promise<void> {
@@ -187,7 +202,8 @@ export async function startTlsProxy(
     process.execPath, "--no-env-file", join(import.meta.dir, "mesh-tls-proxy.ts"),
     String(port), String(upstreamPort), tls.certificatePath, tls.privateKeyPath,
   ], { stdout: "pipe", stderr: "pipe" });
-  node.tlsProxy = { child, output: capturedOutput(child) };
+  const untrack = trackSubprocess(child);
+  node.tlsProxy = { child, output: capturedOutput(child), untrack };
   await waitForNodeHealth({
     baseUrl: node.meshEndpoint, dataDir: node.dataDir, tlsCertificate: tls.certificate,
   }, node.tlsProxy, "TLS proxy", MESH_STARTUP_TIMEOUT_MS);
@@ -366,6 +382,8 @@ export async function startMeshNode(options: {
       serveArguments,
       child: started.child,
       output: started.output,
+      detached: started.detached,
+      untrack: started.untrack,
     };
 
     if (role === "worker" && !outboundOnly) {
@@ -408,6 +426,8 @@ export async function restartMeshNode(node: ManagedMeshNode): Promise<void> {
   const started = spawnNodeServer(node);
   node.child = started.child;
   node.output = started.output;
+  node.detached = started.detached;
+  node.untrack = started.untrack;
   await waitForNodeHealth(node, node, `restarted ${node.role}`, MESH_STARTUP_TIMEOUT_MS);
 }
 

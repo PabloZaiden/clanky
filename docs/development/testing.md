@@ -13,8 +13,9 @@ For application changes, build the standalone artifacts and run the suite:
 bun run build && bun run test
 ```
 
-Use `bun run test`, not `bun test` directly: the runner discovers and
-orchestrates the supported E2E scenarios and enforces their architecture.
+Use `bun run test`, not `bun test` directly—including for single-file or
+filtered runs: the runner enforces `--no-orphans` process reaping, isolated
+temporary environments, and the E2E architecture guard.
 Do not declare application work complete while required E2E is failing.
 Documentation-only changes need link/content review, not an application build
 or E2E run.
@@ -24,6 +25,8 @@ Useful narrower checks during development:
 ```bash
 bun run typecheck
 bun run lint
+bun run test tests/e2e/<journey>.test.ts
+bun run test tests/e2e/<journey>.test.ts -t "<pattern>"
 CLANKY_TEST_MAX_WORKERS=1 bun run test
 CLANKY_TEST_MAX_WORKERS=4 bun run test
 bun run test:migrations
@@ -210,6 +213,10 @@ Invoke the checkout's source entrypoint or an absolute path to its freshly built
 restart, stop, reconfigure, or use the real instance, its worker service, or its
 credentials as part of development or validation. Stop only processes created
 by the current experiment and clean up only its explicitly owned paths.
+Wrap disposable manual servers and reproduction scripts in guaranteed exit and
+signal cleanup (`trap` in shell or `try/finally` with signal handling), and
+after interrupting or finishing manual checks confirm no processes launched
+from the current checkout remain running.
 
 Give each experiment a disposable `HOME`, `CLANKY_DATA_DIR`, and XDG
 configuration/data/cache/state directories. Do not inherit application API

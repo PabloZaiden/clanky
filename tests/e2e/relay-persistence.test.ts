@@ -17,7 +17,7 @@ import {
 } from "./support/mesh-cluster";
 import { getMeshTestTls } from "./support/mesh-tls";
 import { pollUntil } from "./support/polling";
-import { currentEnvironment, findFreeLoopbackPort, waitForExit } from "./support/process";
+import { currentEnvironment, findFreeLoopbackPort, trackSubprocess, waitForExit } from "./support/process";
 import { MESH_OPERATION_TIMEOUT_MS } from "./support/timeouts";
 
 interface PairingStatus {
@@ -48,6 +48,7 @@ function spawnRelay(
     stdout: "ignore",
     stderr: "pipe",
   });
+  trackSubprocess(child);
   return { child, stderr: new Response(child.stderr).text() };
 }
 

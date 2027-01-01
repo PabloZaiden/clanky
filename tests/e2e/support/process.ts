@@ -31,6 +31,88 @@ export interface ManagedProcess {
   command: readonly string[];
   stdoutPath: string;
   stderrPath: string;
+  untrack?: () => void;
+}
+
+interface TrackedSubprocess {
+  child: Bun.Subprocess;
+  group: boolean;
+}
+
+const trackedSubprocesses = new Set<TrackedSubprocess>();
+let lifecycleHooksInstalled = false;
+
+const TERMINATION_SIGNALS: readonly NodeJS.Signals[] = process.platform === "win32"
+  ? ["SIGINT", "SIGTERM"]
+  : ["SIGINT", "SIGTERM", "SIGHUP"];
+
+function killTrackedSubprocess(entry: TrackedSubprocess): void {
+  const running = entry.child.exitCode === null && entry.child.signalCode === null;
+  if (!running && !entry.group) {
+    return;
+  }
+  try {
+    if (entry.group && process.platform !== "win32") {
+      globalThis.process.kill(-entry.child.pid, "SIGKILL");
+    } else if (running) {
+      entry.child.kill("SIGKILL");
+    }
+  } catch (error) {
+    if (!isMissingProcess(error) && running) {
+      try {
+        entry.child.kill("SIGKILL");
+      } catch {
+        // Best-effort cleanup during shutdown.
+      }
+    }
+  }
+}
+
+function cleanupTrackedSubprocesses(): void {
+  for (const entry of trackedSubprocesses) {
+    killTrackedSubprocess(entry);
+  }
+  trackedSubprocesses.clear();
+}
+
+function installLifecycleHooks(): void {
+  if (lifecycleHooksInstalled) {
+    return;
+  }
+  lifecycleHooksInstalled = true;
+  globalThis.process.on("exit", cleanupTrackedSubprocesses);
+  for (const signal of TERMINATION_SIGNALS) {
+    const handler = (): void => {
+      cleanupTrackedSubprocesses();
+      globalThis.process.off(signal, handler);
+      try {
+        globalThis.process.kill(globalThis.process.pid, signal);
+      } catch {
+        const code = signal === "SIGHUP" ? 1 : signal === "SIGINT" ? 2 : 15;
+        globalThis.process.exit(128 + code);
+      }
+    };
+    globalThis.process.on(signal, handler);
+  }
+}
+
+export function trackSubprocess(
+  child: Bun.Subprocess,
+  options: { group?: boolean } = {},
+): () => void {
+  installLifecycleHooks();
+  const entry: TrackedSubprocess = {
+    child,
+    group: options.group ?? false,
+  };
+  trackedSubprocesses.add(entry);
+  const untrack = (): void => {
+    trackedSubprocesses.delete(entry);
+  };
+  if (!entry.group) {
+    void child.exited.then(untrack, untrack);
+  }
+  return untrack;
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -161,11 +243,13 @@ export function startManagedProcess(
     stderr: Bun.file(options.stderrPath),
     detached: true,
   });
+  const untrack = trackSubprocess(child, { group: true });
   return {
     child,
     command,
     stdoutPath: options.stdoutPath,
     stderrPath: options.stderrPath,
+    untrack,
   };
 }
 
@@ -212,6 +296,7 @@ export async function stopManagedProcess(process: ManagedProcess): Promise<void>
   if (!(await waitForExit(process.child, SHUTDOWN_TIMEOUT_MS))) {
     throw new Error(`Process ${String(process.child.pid)} did not exit after SIGKILL`);
   }
+  process.untrack?.();
 }
 
 export async function readProcessDiagnostics(process: ManagedProcess): Promise<string> {
