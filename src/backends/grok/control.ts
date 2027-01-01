@@ -174,7 +174,7 @@ export class GrokControl implements HarnessControl {
     }
     const payload = toGrokInterjection(request.prompt);
     try {
-      const response = await runtime.rpc.request<{ status?: string }>(
+      const response = await runtime.rpc.request<{ status?: string; result?: { status?: string } }>(
         "_x.ai/interject",
         {
           sessionId: rootId,
@@ -184,7 +184,8 @@ export class GrokControl implements HarnessControl {
         },
         { timeoutMs: 15_000 },
       );
-      if (response?.status === "rejected" || response?.status === "not_running") {
+      const status = response?.status ?? response?.result?.status;
+      if (status === "rejected" || status === "not_running") {
         return { status: "rejected", inputId: request.inputId, code: "not-running" };
       }
       sessions.recordSteeredInput(rootId, request.inputId);

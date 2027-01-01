@@ -16,23 +16,46 @@ import type {
   GrokSessionUpdatesResponse,
 } from "./protocol";
 
-function unwrapUpdateEntry(raw: Record<string, unknown>): {
+function toIsoTimestamp(value: unknown): string | undefined {
+  if (typeof value === "string" && value.trim().length > 0) {
+    return value.trim();
+  }
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    // Distinguish microseconds (>= 1e14), milliseconds (>= 1e11), and Unix seconds.
+    const ms = value >= 1e14 ? Math.floor(value / 1_000) : value >= 1e11 ? value : value * 1_000;
+    const date = new Date(ms);
+    if (Number.isFinite(date.getTime())) return date.toISOString();
+  }
+  return undefined;
+}
+
+export function unwrapGrokSessionUpdate(raw: Record<string, unknown>): {
   update: Record<string, unknown>;
   timestamp?: string;
   eventId?: string;
   sequence?: number;
 } {
-  const nested = isRecord(raw["update"]) ? raw["update"] : raw;
-  const timestamp = typeof raw["timestamp"] === "string"
-    ? raw["timestamp"]
-    : typeof nested["timestamp"] === "string"
-      ? nested["timestamp"]
-      : undefined;
-  const eventId = typeof raw["id"] === "string"
-    ? raw["id"]
-    : typeof raw["eventId"] === "string"
-      ? raw["eventId"]
-      : undefined;
+  // Real `@xai-official/grok` returns JSON-RPC frames (`{ timestamp, method: "session/update", params: { sessionId, update, _meta } }`).
+  const params = isRecord(raw["params"]) ? raw["params"] : undefined;
+  const paramsMeta = params && isRecord(params["_meta"]) ? params["_meta"] : undefined;
+  const nested = params && isRecord(params["update"])
+    ? params["update"]
+    : isRecord(raw["update"])
+      ? raw["update"]
+      : params ?? raw;
+
+  const timestamp = toIsoTimestamp(paramsMeta?.["agentTimestampMs"])
+    ?? toIsoTimestamp(raw["timestamp_us"])
+    ?? toIsoTimestamp(raw["timestamp"])
+    ?? toIsoTimestamp(params?.["timestamp"])
+    ?? toIsoTimestamp(nested["timestamp"]);
+  const eventId = typeof paramsMeta?.["eventId"] === "string"
+    ? paramsMeta["eventId"]
+    : typeof raw["id"] === "string"
+      ? raw["id"]
+      : typeof raw["eventId"] === "string"
+        ? raw["eventId"]
+        : undefined;
   const sequence = typeof raw["seq"] === "number"
     ? raw["seq"]
     : typeof raw["sequence"] === "number"
@@ -68,7 +91,7 @@ async function* replayUpdates<TEvent extends HarnessEvent>(
     for (const raw of updates) {
       if (!isRecord(raw)) continue;
       totalUpdates += 1;
-      const { update, timestamp, eventId, sequence } = unwrapUpdateEntry(raw);
+      const { update, timestamp, eventId, sequence } = unwrapGrokSessionUpdate(raw);
       const events = translator.translateUpdate(targetSessionId, update, {
         timestamp,
         sourceEventId: eventId,
@@ -156,7 +179,7 @@ export async function countGrokPersistedMessages(
     const updates = Array.isArray(response?.updates) ? response.updates : [];
     for (const raw of updates) {
       if (!isRecord(raw)) continue;
-      const { update, timestamp, eventId, sequence } = unwrapUpdateEntry(raw);
+      const { update, timestamp, eventId, sequence } = unwrapGrokSessionUpdate(raw);
       translator.translateUpdate(targetSessionId, update, {
         timestamp,
         sourceEventId: eventId,

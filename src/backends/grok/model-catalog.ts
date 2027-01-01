@@ -26,23 +26,73 @@ function formatEffortLabel(effort: string): string {
   return effort.charAt(0).toUpperCase() + effort.slice(1);
 }
 
+function extractReasoningEfforts(
+  rawList: GrokModelInfoWire["reasoningEfforts"],
+): { efforts: string[]; defaultEffort?: string } {
+  if (!Array.isArray(rawList)) return { efforts: [] };
+  const efforts: string[] = [];
+  const seen = new Set<string>();
+  let defaultEffort: string | undefined;
+  for (const item of rawList) {
+    if (typeof item === "string") {
+      const trimmed = item.trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        efforts.push(trimmed);
+      }
+      continue;
+    }
+    if (item && typeof item === "object") {
+      const value = typeof item.value === "string" && item.value.trim()
+        ? item.value.trim()
+        : typeof item.id === "string" && item.id.trim()
+          ? item.id.trim()
+          : "";
+      if (value && !seen.has(value)) {
+        seen.add(value);
+        efforts.push(value);
+      }
+      if (item.default === true && value) {
+        defaultEffort = value;
+      }
+    }
+  }
+  return { efforts, defaultEffort };
+}
+
 function normalizeModel(raw: GrokModelInfoWire): NormalizedGrokModel {
-  const contextWindow = typeof raw.contextWindow === "number" && raw.contextWindow > 0
-    ? raw.contextWindow
-    : Array.isArray(raw.contextWindows) && raw.contextWindows.length > 0
-      ? Math.max(...raw.contextWindows.filter((value) => typeof value === "number" && value > 0))
+  const meta = raw._meta;
+  const candidateWindows = [
+    ...(typeof raw.contextWindow === "number" && raw.contextWindow > 0 ? [raw.contextWindow] : []),
+    ...(typeof meta?.totalContextTokens === "number" && meta.totalContextTokens > 0 ? [meta.totalContextTokens] : []),
+    ...(typeof meta?.contextWindow === "number" && meta.contextWindow > 0 ? [meta.contextWindow] : []),
+    ...(Array.isArray(raw.contextWindows) ? raw.contextWindows.filter((v) => typeof v === "number" && v > 0) : []),
+    ...(Array.isArray(meta?.contextWindows) ? meta.contextWindows.filter((v) => typeof v === "number" && v > 0) : []),
+  ];
+  const contextWindow = candidateWindows.length > 0 ? Math.max(...candidateWindows) : undefined;
+
+  const fromTop = extractReasoningEfforts(raw.reasoningEfforts);
+  const fromMeta = extractReasoningEfforts(meta?.reasoningEfforts);
+  const reasoningEfforts = fromMeta.efforts.length > 0 ? fromMeta.efforts : fromTop.efforts;
+  const defaultReasoningEffort = raw.defaultReasoningEffort
+    ?? meta?.defaultReasoningEffort
+    ?? meta?.reasoningEffort
+    ?? fromMeta.defaultEffort
+    ?? fromTop.defaultEffort;
+  const maxOutputTokens = typeof raw.maxOutputTokens === "number" && raw.maxOutputTokens > 0
+    ? raw.maxOutputTokens
+    : typeof meta?.maxOutputTokens === "number" && meta.maxOutputTokens > 0
+      ? meta.maxOutputTokens
       : undefined;
-  const reasoningEfforts = Array.isArray(raw.reasoningEfforts)
-    ? raw.reasoningEfforts.filter((effort): effort is string => typeof effort === "string" && effort.length > 0)
-    : [];
+
   return {
     id: raw.modelId,
     name: raw.name?.trim() || raw.modelId,
     ...(raw.description ? { description: raw.description } : {}),
     reasoningEfforts,
-    ...(raw.defaultReasoningEffort ? { defaultReasoningEffort: raw.defaultReasoningEffort } : {}),
+    ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
     ...(contextWindow ? { contextWindow } : {}),
-    ...(typeof raw.maxOutputTokens === "number" && raw.maxOutputTokens > 0 ? { maxOutputTokens: raw.maxOutputTokens } : {}),
+    ...(maxOutputTokens ? { maxOutputTokens } : {}),
   };
 }
 
