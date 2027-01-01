@@ -2,6 +2,7 @@
  * Native task control and admission recovery; ACKs never imply process settlement.
  */
 
+import { isDeepStrictEqual } from "node:util";
 import { logHarnessFailure } from "../harness-diagnostics";
 import type {
   HarnessActivitySnapshot, HarnessActivityStopResult, HarnessCapabilities,
@@ -51,34 +52,39 @@ export class CopilotControl implements HarnessControl {
     const quota = native.rpc.quota;
     if (!quota?.get) return undefined;
 
+    const previous = this.subscriptionLimits.get(sessionId);
     const now = Date.now();
     const lastRefresh = this.quotaRefreshedAt.get(sessionId) ?? 0;
     const refreshDue = force || lastRefresh === 0 || now - lastRefresh >= SUBSCRIPTION_LIMIT_POLL_INTERVAL_MS;
 
     try {
       let projection = await quota.get();
-      let mapped = mapCopilotQuotaProjection(projection, new Date().toISOString());
+      let refreshed = false;
       if (refreshDue && quota.refresh) {
         this.quotaRefreshedAt.set(sessionId, now);
         try {
           projection = await quota.refresh();
-          mapped = mapCopilotQuotaProjection(projection, new Date().toISOString());
+          refreshed = true;
         } catch {
           // Keep the local projection if remote quota refresh fails or is unsupported.
         }
       }
+      const mapped = mapCopilotQuotaProjection(projection, new Date().toISOString());
       if (mapped) {
+        const next = !refreshed && previous && isDeepStrictEqual({ ...previous, observedAt: mapped.observedAt }, mapped)
+          ? previous
+          : mapped;
         if (this.subscriptionLimits.size >= 256 && !this.subscriptionLimits.has(sessionId)) {
           this.subscriptionLimits.clear();
           this.quotaRefreshedAt.clear();
         }
-        this.subscriptionLimits.set(sessionId, mapped);
-      } else {
-        this.subscriptionLimits.delete(sessionId);
+        this.subscriptionLimits.set(sessionId, next);
+        return next;
       }
-      return mapped;
+      this.subscriptionLimits.delete(sessionId);
+      return undefined;
     } catch {
-      return this.subscriptionLimits.get(sessionId);
+      return previous;
     }
   }
 

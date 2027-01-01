@@ -1,5 +1,8 @@
 import type { SqlExecutor } from "./sql-connection";
 
+export const CHAT_TURN_STATS_WORKSPACE_FINISHED_INDEX =
+  `CREATE INDEX IF NOT EXISTS idx_chat_turn_stats_workspace_finished ON chat_turn_stats(user_id, workspace_id, finished_at DESC) WHERE source_kind = 'workspace' AND scope = 'workspace' AND workspace_id IS NOT NULL`;
+
 export function chatRetentionIndexes(): string[] {
   return [
     `CREATE INDEX IF NOT EXISTS idx_retained_chats_user_deleted ON retained_chats(user_id, deleted_at DESC, chat_id DESC)`,

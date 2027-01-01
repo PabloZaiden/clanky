@@ -1,5 +1,9 @@
 import type { SqlExecutor } from "./sql-connection";
-import { chatRetentionIndexes, chatRetentionSchema } from "./chat-retention-schema";
+import {
+  CHAT_TURN_STATS_WORKSPACE_FINISHED_INDEX,
+  chatRetentionIndexes,
+  chatRetentionSchema,
+} from "./chat-retention-schema";
 import { automationWorkflowSchema } from "./automations/schema";
 import { chatAgentProfileSchema } from "./chat-agent-bundles";
 import {
@@ -9,7 +13,7 @@ import {
 } from "./home-dispatches";
 import { liveVoiceContextsSchema, migrateLiveVoiceContextsPostgres } from "./live-voice-contexts";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 131;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 132;
 
 const attachmentSchemaV115 = (guard: "" | " IF NOT EXISTS") => ({
   blobs: `CREATE TABLE${guard} attachment_blobs (
@@ -970,6 +974,7 @@ const schema = [
   )`,
 
   ...chatRetentionSchema("postgres"),
+  CHAT_TURN_STATS_WORKSPACE_FINISHED_INDEX,
   ...automationWorkflowSchema("postgres"),
   ...chatAgentProfileSchema("postgres"),
   ...homeDispatchesSchema("postgres"),
@@ -1568,5 +1573,11 @@ export async function upgradeControllerPostgresFrom130(transaction: SqlExecutor)
   await transaction.run(
     "ALTER TABLE chats ADD COLUMN IF NOT EXISTS auto_continue_on_provider_limit INTEGER NOT NULL DEFAULT 0",
   );
+  await recordPostgresUpgrade(transaction, 131);
+}
+
+export async function upgradeControllerPostgresFrom131(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  await transaction.run(CHAT_TURN_STATS_WORKSPACE_FINISHED_INDEX);
   await recordPostgresUpgrade(transaction, CONTROLLER_POSTGRES_SCHEMA_VERSION);
 }

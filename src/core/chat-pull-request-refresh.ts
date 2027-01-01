@@ -1,4 +1,5 @@
 import { createLogger } from "@pablozaiden/webapp/server";
+import type { Workspace } from "@/shared/workspace";
 import { runForEachActiveUser } from "./background-users";
 import { chatManager } from "./chat-manager";
 import { chatPullRequestCache, pullRequestTargetKey } from "./chat-pull-request-cache";
@@ -19,11 +20,12 @@ export function startChatPullRequestRefresh(): () => Promise<void> {
       await runForEachActiveUser(async ({ id }) => {
         if (signal.aborted) return;
         const chats = await chatManager.getChatSummaries();
+        const workspaces = new Map<string, Promise<Workspace | null>>();
         for (let offset = 0; offset < chats.length && !signal.aborted; offset += CHAT_BATCH_SIZE) {
           await Promise.all(chats.slice(offset, offset + CHAT_BATCH_SIZE).map(async (chat) => {
             const key = pullRequestTargetKey(id, chat.config.id);
             try {
-              if (await chatManager.refreshPullRequests(chat, signal)) active.add(key);
+              if (await chatManager.refreshPullRequests(chat, signal, workspaces)) active.add(key);
             } catch (error) {
               active.add(key);
               log.warn("Could not check the chat's pull request association", { chatId: chat.config.id, error: String(error) });

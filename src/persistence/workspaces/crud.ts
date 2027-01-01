@@ -14,7 +14,7 @@ import { getCollaborationActor } from "../../context/user-context";
 import { DomainError } from "../../domain/domain-error";
 import { invalidateChatMetadataForUser } from "../chats/metadata-cache";
 import { resolveExecutionHostBindingId } from "../execution-hosts";
-import { SELECT_WORKSPACES } from "./queries";
+import { selectWorkspacesSql } from "./queries";
 
 const log = createLogger("persistence:workspaces");
 
@@ -32,9 +32,10 @@ export async function createWorkspace(workspace: Workspace): Promise<void> {
 export async function getWorkspace(id: string, db: SqlExecutor = getSqlConnection()): Promise<Workspace | null> {
   log.debug("Getting workspace", { id });
   const userId = await requireResourcePersistenceUserId("workspace", id, id, db);
-  const row = await db.get<Record<string, unknown>>(`
-    ${SELECT_WORKSPACES} WHERE workspace.user_id = $1 AND workspace.id = $2
-  `, [userId, id]);
+  const row = await db.get<Record<string, unknown>>(
+    selectWorkspacesSql("WHERE workspace.user_id = $1 AND workspace.id = $2"),
+    [userId, id],
+  );
   if (!row) {
     log.debug("Workspace not found", { id });
     return null;
