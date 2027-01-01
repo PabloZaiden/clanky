@@ -83,7 +83,7 @@ supersedes older saved alignment selections on launch.
 
 ## Build and sign
 
-On native x64 or ARM64 Linux, use Bun, Rust 1.94.1 or later, a C compiler and
+On native x64 or ARM64 Linux, use Bun, Rust 1.100.1 or later, a C compiler and
 `pkg-config`. On Ubuntu, install `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
 `libssl-dev`, `libxdo-dev`, and `squashfs-tools`, then run:
 
