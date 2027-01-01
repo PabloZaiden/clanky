@@ -503,6 +503,10 @@ export class ChatManager {
     return this.services.interaction.sendMessage(chatId, options);
   }
 
+  async startMessage(chatId: string, options: ChatMessageOptions): Promise<Chat> {
+    return this.services.interaction.startMessage(chatId, options);
+  }
+
   async enqueueMessageOnly(chatId: string, options: ChatMessageOptions): Promise<Chat> {
     return this.services.interaction.enqueueMessageOnly(chatId, options);
   }

@@ -1582,7 +1582,7 @@ export class HomeDispatchService {
             attachments: dispatch.attachments,
           });
         }
-        await chatManager.sendMessage(chatId, {
+        await chatManager.startMessage(chatId, {
           message,
           attachments: dispatch.attachments,
         });
@@ -1711,7 +1711,7 @@ export class HomeDispatchService {
       });
     }
 
-    await chatManager.sendMessage(chat.config.id, {
+    await chatManager.startMessage(chat.config.id, {
       message,
       attachments: attachmentsToSend,
     });
