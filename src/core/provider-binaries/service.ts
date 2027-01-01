@@ -29,12 +29,11 @@ import { executionHostService } from "../execution-host-service";
 import { invalidateModelsForExecutionHost } from "../model-discovery";
 import { withWorkspaceRuntimeLock } from "../workspace-execution-lock";
 import {
-  buildNativeProviderUpdatePlan,
+  buildProviderUpdatePlan,
   compareProviderBinaryStatus,
-  getNativeProviderUpdateUnsupportedReason,
   parseProviderBinaryVersion,
   PROVIDER_BINARY_SPECS,
-  type ProviderBinaryNativeUpdatePlan,
+  type ProviderBinaryUpdatePlan,
   type WorkerBinaryProbeResult,
 } from "./catalog";
 import {
@@ -68,7 +67,7 @@ export class ProviderBinaryService {
   private buildBinaryStatus(
     adapter: HarnessAdapter,
     probe: WorkerBinaryProbeResult,
-    plan: ProviderBinaryNativeUpdatePlan | null,
+    plan: ProviderBinaryUpdatePlan | null,
     latest: LatestVersionLookupResult,
     checkedAt: string,
   ): ProviderBinaryStatus {
@@ -86,10 +85,6 @@ export class ProviderBinaryService {
         ? `Version check exited with code ${probe.versionExitCode}.`
         : null);
 
-    const updateUnavailableReason = plan === null
-      ? getNativeProviderUpdateUnsupportedReason(adapter, probe)
-      : null;
-
     return {
       adapter,
       provider,
@@ -101,7 +96,7 @@ export class ProviderBinaryService {
       executablePath: probe.executablePath,
       updateCommand: plan?.displayCommand ?? null,
       canUpdate: plan !== null,
-      updateUnavailableReason,
+      updateUnavailableReason: null,
       checkedAt,
       error,
     };
@@ -113,7 +108,7 @@ export class ProviderBinaryService {
     options: { refresh?: boolean; signal?: AbortSignal },
   ): Promise<{
     response: ProviderBinariesStatusResponse;
-    plans: Map<HarnessAdapter, ProviderBinaryNativeUpdatePlan | null>;
+    plans: Map<HarnessAdapter, ProviderBinaryUpdatePlan | null>;
   }> {
     const uniqueAdapters = [...new Set(adapters)];
     const probes = await probeProviderBinariesOnHost(
@@ -121,11 +116,11 @@ export class ProviderBinaryService {
       uniqueAdapters,
       options.signal,
     );
-    const plans = new Map<HarnessAdapter, ProviderBinaryNativeUpdatePlan | null>();
+    const plans = new Map<HarnessAdapter, ProviderBinaryUpdatePlan | null>();
     const registryPackages = new Set<string>();
     for (const adapter of uniqueAdapters) {
       const probe = probes.get(adapter)!;
-      plans.set(adapter, buildNativeProviderUpdatePlan(adapter, probe));
+      plans.set(adapter, buildProviderUpdatePlan(adapter, probe));
       registryPackages.add(PROVIDER_BINARY_SPECS[adapter].npmPackage);
     }
 
@@ -200,6 +195,10 @@ export class ProviderBinaryService {
         plan,
         signal,
       );
+
+      if (signal?.aborted) {
+        throw signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+      }
 
       if (execution.exitCode === 0) {
         invalidateModelsForExecutionHost(

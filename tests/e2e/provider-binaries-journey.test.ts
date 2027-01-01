@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { E2EApplication } from "./support/application";
@@ -465,7 +465,7 @@ test.concurrent("enrolled Mesh worker checks and updates provider binaries via n
   }
 }, MESH_OPERATION_TIMEOUT_MS);
 
-test.concurrent("disables updates for Clanky-managed Codex runtime and isolates shared registry cancellation", async () => {
+test.concurrent("updates Clanky-managed runtimes via staged npm prefix across all providers and isolates shared registry cancellation", async () => {
   const registry = startFakeNpmRegistry(
     {
       "@github/copilot": "1.0.129",
@@ -479,44 +479,158 @@ test.concurrent("disables updates for Clanky-managed Codex runtime and isolates 
   try {
     const runtimeRoot = join(application.runDirectory, "runtime");
     const runtimeBinDir = join(runtimeRoot, "bin");
-    const managedCodexBinDir = join(runtimeRoot, "codex-linux-x64", "node_modules", ".bin");
+    const fakeNpmBinDir = join(application.runDirectory, "fake-npm-bin");
     const stateDir = join(application.runDirectory, "fake-state");
     await mkdir(runtimeBinDir, { recursive: true });
-    await mkdir(managedCodexBinDir, { recursive: true });
+    await mkdir(fakeNpmBinDir, { recursive: true });
     await mkdir(stateDir, { recursive: true });
 
-    const codexUpdateMarker = join(stateDir, "codex-update-called");
-    await writeExecutable(
-      join(managedCodexBinDir, "codex"),
-      `#!/bin/sh
+    const nativeUpdateMarker = join(stateDir, "native-update-called");
+    const failClaudeMarker = join(stateDir, "fail-claude-npm");
+    const slowCodexMarker = join(stateDir, "slow-codex-npm");
+    const codexStageStartedMarker = join(stateDir, "codex-stage-started");
+
+    const managedFixtures = [
+      {
+        adapter: "copilot",
+        pkg: "@github/copilot",
+        executable: "copilot",
+        linkName: "copilot",
+        initialVersion: "1.0.100",
+        updatedVersion: "1.0.129",
+        versionFormat: (ver: string) => `GitHub Copilot CLI ${ver}`,
+      },
+      {
+        adapter: "codex",
+        pkg: "@openai/codex",
+        executable: "codex",
+        linkName: "codex",
+        initialVersion: "0.180.0",
+        updatedVersion: "0.181.0",
+        versionFormat: (ver: string) => `codex-cli ${ver}`,
+      },
+      {
+        adapter: "opencode2",
+        pkg: "@opencode/cli",
+        executable: "opencode",
+        linkName: "opencode2",
+        initialVersion: "2.6.7",
+        updatedVersion: "2.7.0",
+        versionFormat: (ver: string) => `opencode v${ver}`,
+      },
+      {
+        adapter: "claude",
+        pkg: "@anthropic-ai/claude-code",
+        executable: "claude",
+        linkName: "claude",
+        initialVersion: "2.1.357",
+        updatedVersion: "2.1.358",
+        versionFormat: (ver: string) => `${ver} (Claude Code)`,
+      },
+    ] as const;
+
+    for (const fixture of managedFixtures) {
+      const prefixDir = join(runtimeRoot, `${fixture.adapter}-linux-x64`);
+      const binDir = join(prefixDir, "node_modules", ".bin");
+      await mkdir(binDir, { recursive: true });
+      await writeFile(
+        join(prefixDir, "package.json"),
+        JSON.stringify({
+          name: "clanky-workspace-runtime",
+          private: true,
+          allowScripts: { [fixture.pkg]: true },
+        }),
+        "utf8",
+      );
+      await writeExecutable(
+        join(binDir, fixture.executable),
+        `#!/bin/sh
 set -eu
 if [ "\${1:-}" = "--version" ]; then
-  printf 'codex-cli 0.180.0\\n'
+  printf '%s\\n' '${fixture.versionFormat(fixture.initialVersion)}'
   exit 0
 fi
-if [ "\${1:-}" = "update" ]; then
-  printf 'called' > '${codexUpdateMarker}'
-  exit 0
-fi
-exit 2
+printf '%s %s\\n' '${fixture.adapter}' "$*" >> '${nativeUpdateMarker}'
+exit 99
 `,
-    );
-    await symlink("../codex-linux-x64/node_modules/.bin/codex", join(runtimeBinDir, "codex"));
+      );
+      await symlink(
+        `../${fixture.adapter}-linux-x64/node_modules/.bin/${fixture.executable}`,
+        join(runtimeBinDir, fixture.linkName),
+      );
+    }
+
     await writeExecutable(
-      join(runtimeBinDir, "copilot"),
+      join(fakeNpmBinDir, "npm"),
       `#!/bin/sh
 set -eu
-if [ "\${1:-}" = "--version" ]; then
-  printf 'GitHub Copilot CLI 1.0.100\\n'
+prefix=""
+pkg_spec=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --prefix)
+      prefix="$2"
+      shift 2
+      ;;
+    install|--omit=dev|--no-audit|--no-fund)
+      shift
+      ;;
+    *)
+      pkg_spec="$1"
+      shift
+      ;;
+  esac
+done
+if [ -z "$prefix" ] || [ -z "$pkg_spec" ]; then
+  echo "Unexpected npm args" >&2
+  exit 2
+fi
+pkg="\${pkg_spec%@latest}"
+node -e '
+const fs = require("node:fs");
+const manifest = JSON.parse(fs.readFileSync(process.argv[1] + "/package.json", "utf8"));
+if (manifest.name !== "clanky-workspace-runtime" || manifest.allowScripts?.[process.argv[2]] !== true) {
+  console.error("Missing allowScripts manifest in staged prefix");
+  process.exit(3);
+}
+' "$prefix" "$pkg"
+if [ "$pkg" = "@anthropic-ai/claude-code" ] && [ -f '${failClaudeMarker}' ]; then
+  echo "Simulated managed npm install failure for claude" >&2
+  exit 1
+fi
+if [ "$pkg" = "@openai/codex" ] && [ -f '${slowCodexMarker}' ]; then
+  mkdir -p "$prefix/node_modules/partial"
+  printf 'started' > '${codexStageStartedMarker}'
+  exec sleep 30
+fi
+case "$pkg_spec" in
+  "@github/copilot@latest") exe="copilot"; line="GitHub Copilot CLI 1.0.129" ;;
+  "@openai/codex@latest") exe="codex"; line="codex-cli 0.181.0" ;;
+  "@opencode/cli@latest") exe="opencode"; line="opencode v2.7.0" ;;
+  "@anthropic-ai/claude-code@latest") exe="claude"; line="2.1.358 (Claude Code)" ;;
+  *) echo "Unexpected package spec: $pkg_spec" >&2; exit 4 ;;
+esac
+mkdir -p "$prefix/node_modules/.bin"
+cat > "$prefix/node_modules/.bin/$exe" <<EOF
+#!/bin/sh
+set -eu
+if [ "\\\${1:-}" = "--version" ]; then
+  printf '%s\\n' '$line'
   exit 0
 fi
-exit 0
+printf 'unexpected-post-update\\n' >> '${nativeUpdateMarker}'
+exit 99
+EOF
+chmod 755 "$prefix/node_modules/.bin/$exe"
+printf 'Installed %s into %s\\n' "$pkg_spec" "$prefix"
 `,
     );
+
+    await writeFile(failClaudeMarker, "1", "utf8");
 
     await application.start({
       env: {
-        PATH: `${runtimeBinDir}${delimiter}${application.providerBinDirectory}${delimiter}${process.env["PATH"] ?? ""}`,
+        PATH: `${fakeNpmBinDir}${delimiter}${runtimeBinDir}${delimiter}${application.providerBinDirectory}${delimiter}${process.env["PATH"] ?? ""}`,
         npm_config_registry: registry.url,
       },
     });
@@ -540,40 +654,103 @@ exit 0
     await firstRequest;
 
     const hostStatus = (await secondRequest).data;
-    const copilot = hostStatus.binaries.find((entry) => entry.adapter === "copilot");
-    const codex = hostStatus.binaries.find((entry) => entry.adapter === "codex");
+    const byAdapter = new Map(hostStatus.binaries.map((entry) => [entry.adapter, entry]));
 
-    expect(copilot).toMatchObject({
-      installed: true,
-      installedVersion: "1.0.100",
-      latestVersion: "1.0.129",
-      status: "update_available",
-      canUpdate: true,
-      updateCommand: "copilot update",
-    });
+    // 2. All four Clanky-managed providers expose managed npm prefix updates.
+    for (const fixture of managedFixtures) {
+      expect(byAdapter.get(fixture.adapter)).toMatchObject({
+        adapter: fixture.adapter,
+        installed: true,
+        installedVersion: fixture.initialVersion,
+        latestVersion: fixture.updatedVersion,
+        status: "update_available",
+        canUpdate: true,
+        updateCommand: `npm install ${fixture.pkg}@latest`,
+        updateUnavailableReason: null,
+      });
+    }
 
-    // 2. Clanky-managed Codex runtime reports update_available but disables in-place update.
-    expect(codex).toMatchObject({
-      adapter: "codex",
-      installed: true,
-      installedVersion: "0.180.0",
-      latestVersion: "0.181.0",
-      status: "update_available",
-      canUpdate: false,
-      updateCommand: null,
-    });
-    expect(codex?.updateUnavailableReason).toContain("codex update");
-
-    const rejected = await application.json<{ error: string }>(
+    // 3. A failed managed npm install preserves the existing runtime and cleans up staging dirs.
+    const failedClaude = (await application.json<UpdateProviderBinaryResponse>(
       `${localHostBinariesPath}/update`,
       {
         method: "POST",
-        body: JSON.stringify({ adapter: "codex" }),
+        body: JSON.stringify({ adapter: "claude" }),
       },
-      409,
+    )).data;
+    expect(failedClaude).toMatchObject({
+      updated: false,
+      previousVersion: "2.1.357",
+      command: "npm install @anthropic-ai/claude-code@latest",
+      exitCode: 1,
+      binary: {
+        adapter: "claude",
+        installed: true,
+        installedVersion: "2.1.357",
+        status: "update_available",
+      },
+    });
+    expect(failedClaude.output).toContain("Simulated managed npm install failure for claude");
+
+    // 4. Cancelling an in-progress managed npm install cleans up its staging directory.
+    await writeFile(slowCodexMarker, "1", "utf8");
+    const abortUpdate = new AbortController();
+    const cancelledUpdate = application.request(`${localHostBinariesPath}/update`, {
+      method: "POST",
+      body: JSON.stringify({ adapter: "codex" }),
+      signal: abortUpdate.signal,
+    }).catch(() => null);
+    await pollUntil(
+      async () => await Bun.file(codexStageStartedMarker).exists(),
+      (started) => started,
+      { description: "managed codex npm staging start", timeoutMs: 5_000, intervalMs: 25 },
     );
-    expect(rejected.data.error).toBe("provider_binary_update_unsupported");
-    expect(await Bun.file(codexUpdateMarker).exists()).toBe(false);
+    abortUpdate.abort();
+    await cancelledUpdate;
+    await pollUntil(
+      async () => (await readdir(runtimeRoot)).filter((entry) => entry.startsWith(".update-") || entry.startsWith(".previous-")),
+      (leftovers) => leftovers.length === 0,
+      { description: "managed staging cleanup after SIGTERM", timeoutMs: 5_000, intervalMs: 25 },
+    );
+    await rm(slowCodexMarker, { force: true });
+
+    // 5. Clearing the failure allows all four managed providers to update atomically.
+    await rm(failClaudeMarker, { force: true });
+    for (const fixture of managedFixtures) {
+      const updated = await pollUntil(
+        async () => {
+          const response = await application.request(`${localHostBinariesPath}/update`, {
+            method: "POST",
+            body: JSON.stringify({ adapter: fixture.adapter }),
+          });
+          if (response.status === 409) {
+            await response.body?.cancel().catch(() => {});
+            return null;
+          }
+          expect(response.status).toBe(200);
+          return await response.json() as UpdateProviderBinaryResponse;
+        },
+        (result): result is UpdateProviderBinaryResponse => result !== null,
+        { description: `managed update for ${fixture.adapter}`, timeoutMs: 5_000, intervalMs: 25 },
+      );
+      expect(updated).toMatchObject({
+        updated: true,
+        previousVersion: fixture.initialVersion,
+        command: `npm install ${fixture.pkg}@latest`,
+        exitCode: 0,
+        binary: {
+          adapter: fixture.adapter,
+          installed: true,
+          installedVersion: fixture.updatedVersion,
+          latestVersion: fixture.updatedVersion,
+          status: "up_to_date",
+        },
+      });
+    }
+
+    expect(await Bun.file(nativeUpdateMarker).exists()).toBe(false);
+    const runtimeEntries = await readdir(runtimeRoot);
+    expect(runtimeEntries.filter((entry) => entry.startsWith(".update-") || entry.startsWith(".previous-"))).toEqual([]);
   } finally {
     registry.stop();
     await application.cleanup();

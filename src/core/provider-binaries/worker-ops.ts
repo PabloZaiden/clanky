@@ -8,7 +8,7 @@ import type { CommandExecutor } from "../command-executor";
 import { HARNESS_ADAPTER_IDS, type HarnessAdapter } from "@/shared/settings";
 import { buildNodePathFallback } from "../provisioning/worker-assets";
 import type {
-  ProviderBinaryNativeUpdatePlan,
+  ProviderBinaryUpdatePlan,
   WorkerBinaryProbeResult,
 } from "./catalog";
 
@@ -68,6 +68,73 @@ done
 const NATIVE_UPDATE_SCRIPT = `
 ${buildNodePathFallback()}
 exec "$@"
+`;
+
+/**
+ * Updates a Clanky-managed provider runtime prefix atomically via a staged
+ * `npm install --prefix`, matching `buildRuntimeInstaller()` in worker-assets.ts.
+ * Arguments: $1 = prefixDir, $2 = npmPackage, $3 = executableName.
+ */
+const MANAGED_NPM_UPDATE_SCRIPT = `
+set -eu
+${buildNodePathFallback()}
+prefix=$1
+package=$2
+executable=$3
+command -v node >/dev/null || { echo "Managed runtime updates require Node.js." >&2; exit 1; }
+command -v npm >/dev/null || { echo "Managed runtime updates require npm." >&2; exit 1; }
+if [ ! -d "$prefix" ]; then
+  echo "Managed runtime directory not found: $prefix" >&2
+  exit 1
+fi
+runtime_dir=$(dirname -- "$prefix")
+prefix_name=$(basename -- "$prefix")
+stage=$(mktemp -d "$runtime_dir/.update-\${prefix_name}-XXXXXX")
+backup=""
+child=""
+cleanup() {
+  if [ -n "$child" ]; then
+    kill "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+    child=""
+  fi
+  rm -rf -- "$stage"
+  if [ -n "$backup" ] && [ -d "$backup" ] && [ ! -d "$prefix" ]; then
+    mv -- "$backup" "$prefix" 2>/dev/null || true
+  fi
+}
+on_signal() {
+  sig=$1
+  trap '' HUP INT TERM
+  trap - EXIT
+  cleanup
+  trap - HUP INT TERM
+  kill -s "$sig" "$$" 2>/dev/null || exit 143
+}
+trap cleanup EXIT
+trap 'on_signal HUP' HUP
+trap 'on_signal INT' INT
+trap 'on_signal TERM' TERM
+node -e 'const fs = require("node:fs"); fs.writeFileSync(process.argv[1] + "/package.json", JSON.stringify({name:"clanky-workspace-runtime",private:true,allowScripts:{[process.argv[2]]:true}}));' "$stage" "$package"
+npm install --prefix "$stage" --omit=dev --no-audit --no-fund "\${package}@latest" &
+child=$!
+wait "$child"
+child=""
+if [ ! -x "$stage/node_modules/.bin/$executable" ]; then
+  echo "Updated package $package did not install expected executable $executable." >&2
+  exit 1
+fi
+backup="\${runtime_dir}/.previous-\${prefix_name}-$(node -p 'require("node:crypto").randomUUID()')"
+mv -- "$prefix" "$backup"
+if ! mv -- "$stage" "$prefix"; then
+  mv -- "$backup" "$prefix" 2>/dev/null || true
+  backup=""
+  echo "Failed to activate updated managed runtime for $package." >&2
+  exit 1
+fi
+rm -rf -- "$backup" || true
+backup=""
+trap - EXIT HUP INT TERM
 `;
 
 function isHarnessAdapter(value: string): value is HarnessAdapter {
@@ -184,12 +251,16 @@ function summarizeCommandOutput(stdout: string, stderr: string): string | null {
 
 export async function executeProviderBinaryUpdateOnHost(
   executor: CommandExecutor,
-  plan: ProviderBinaryNativeUpdatePlan,
+  plan: ProviderBinaryUpdatePlan,
   signal?: AbortSignal,
 ): Promise<{ exitCode: number; output: string | null }> {
+  const args = plan.kind === "managed-npm"
+    ? ["-c", MANAGED_NPM_UPDATE_SCRIPT, "_", plan.prefixDir, plan.npmPackage, plan.executableName]
+    : ["-c", NATIVE_UPDATE_SCRIPT, "_", plan.executablePath, ...plan.args];
+
   const result = await executor.exec(
     "sh",
-    ["-c", NATIVE_UPDATE_SCRIPT, "_", plan.executablePath, ...plan.args],
+    args,
     {
       timeout: UPDATE_TIMEOUT_MS,
       maxOutputBytes: UPDATE_MAX_OUTPUT_BYTES,
