@@ -490,3 +490,77 @@ test("workspace schedules require opt-in and preserve a local pause across file 
     await app.cleanup();
   }
 });
+
+test("background automation discovery runs only for workspaces with schedules enabled regardless of archive state", async () => {
+  const app = await E2EApplication.create();
+  try {
+    await app.start();
+    const writePackage = async (root: string, id: string) => {
+      const folder = join(root, id);
+      await mkdir(folder, { recursive: true });
+      await Bun.write(join(folder, "automation.json"), JSON.stringify({
+        id, name: `Automation ${id}`, prompt: `Run ${id}.`,
+      }));
+    };
+
+    // Pre-populate a package before creating a workspace (schedules default to disabled).
+    const disabledDir = join(app.runDirectory, "disabled-ws");
+    const disabledRoot = join(disabledDir, ".clanky", "automations");
+    await writePackage(disabledRoot, "seeded");
+    const hosts = (await app.json<Array<{ ref: { kind: string } }>>("/api/execution-hosts")).data;
+    const executionHost = hosts.find(host => host.ref.kind === "local")?.ref;
+    if (!executionHost) throw new Error("Local execution host unavailable");
+    const disabled = (await app.json<{ id: string }>("/api/workspaces", {
+      method: "POST", body: JSON.stringify({
+        name: "Disabled Workspace", directory: disabledDir, workspaceType: "directory", executionHost,
+        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
+      }),
+    }, 201)).data;
+
+    // Updating workspace settings while schedules are disabled must not trigger background discovery.
+    await app.json(`/api/workspaces/${disabled.id}`, {
+      method: "PUT", body: JSON.stringify({ allowWorktrees: false }),
+    });
+    expect((await app.json<unknown[]>(`/api/automations?workspaceId=${disabled.id}`)).data).toEqual([]);
+
+    // Explicit manual refresh discovers immediately even when schedules are disabled.
+    const discovered = await discoverAutomation(app, disabled.id, "seeded", async () => {});
+    expect(discovered.enabled).toBe(false);
+
+    // An archived workspace with schedules enabled must still be refreshed automatically on startup,
+    // while an unarchived workspace with schedules disabled must not.
+    const enabled = await openWorkspace(app, {
+      adapter: "copilot", provider: "copilot", name: "Archived Enabled", folder: "archived-enabled", started: true,
+    });
+    await app.json(`/api/workspaces/${enabled.id}/automations/settings`, {
+      method: "PUT", body: JSON.stringify({ enabled: true }),
+    });
+    await app.json(`/api/workspaces/${enabled.id}`, {
+      method: "PUT", body: JSON.stringify({ archived: true }),
+    });
+
+    await writePackage(disabledRoot, "after-restart");
+    await writePackage(enabled.root, "archived-startup");
+    await app.restart();
+
+    const enabledCatalog = await pollUntil(
+      async () => (await app.json<Array<{ config: { definition: { id: string } } }>>(
+        `/api/automations?workspaceId=${enabled.id}`,
+      )).data,
+      (items) => items.some(item => item.config.definition.id === "archived-startup"),
+      { description: "archived enabled workspace discovers new automation on startup" },
+    );
+    expect(enabledCatalog.map(item => item.config.definition.id)).toEqual(["archived-startup"]);
+
+    const disabledCatalog = (await app.json<Array<{ config: { definition: { id: string } } }>>(
+      `/api/automations?workspaceId=${disabled.id}`,
+    )).data;
+    expect(disabledCatalog.map(item => item.config.definition.id)).toEqual(["seeded"]);
+
+    // Manual refresh picks up the post-restart package in the disabled workspace on demand.
+    const afterRestart = await discoverAutomation(app, disabled.id, "after-restart", async () => {});
+    expect(afterRestart.definition.id).toBe("after-restart");
+  } finally {
+    await app.cleanup();
+  }
+});

@@ -24,6 +24,48 @@ import { automationEventEmitter } from "./event-emitter";
 const log = createLogger("automation-catalog");
 const scans = new Map<string, { pending: boolean; issues: Map<string, string[]> }>();
 const verified = new Map<string, string>();
+interface VerifiedGitSource {
+  workspaceId: string;
+  executionTargetRevision: number;
+  directory: string;
+  ref: string;
+  commit: string;
+  allowWorktrees: boolean;
+  adapter: string;
+  provider: string;
+  automations: Array<{ id: string; revision: string }>;
+}
+const verifiedGitSources = new Map<string, VerifiedGitSource>();
+
+function gitSourceKey(workspaceId: string, repository: string) {
+  return `${workspaceId}\0${repository}`;
+}
+
+function clearVerifiedGitSources(workspaceId: string) {
+  for (const [key, entry] of verifiedGitSources) {
+    if (entry.workspaceId === workspaceId) verifiedGitSources.delete(key);
+  }
+}
+
+function isUnchangedVerifiedGitSource(
+  workspace: Workspace,
+  source: { repository: string; directory: string; ref: string; commit: string },
+) {
+  const entry = verifiedGitSources.get(gitSourceKey(workspace.id, source.repository));
+  if (!entry) return false;
+  if (
+    entry.executionTargetRevision !== workspace.executionTargetRevision
+    || entry.directory !== source.directory
+    || entry.ref !== source.ref
+    || entry.commit !== source.commit
+    || entry.allowWorktrees !== (workspace.allowWorktrees !== false)
+    || entry.adapter !== workspace.serverSettings.agent.adapter
+    || entry.provider !== workspace.serverSettings.agent.provider
+  ) {
+    return false;
+  }
+  return entry.automations.every(({ id, revision }) => verified.get(id) === revision);
+}
 
 export function sourceVerified(config: AutomationConfig) {
   return verified.get(config.id) === config.source.revision;
@@ -228,15 +270,22 @@ async function applySource(workspace: Workspace, source: AutomationSourceListing
   const existing = (await listAutomationsByWorkspace(workspace.id)).filter(({ config }) =>
     config.source.repository === source.repository);
   const ids = new Set([...packages.keys(), ...existing.map(a => a.config.id)]);
+  let staleTarget = false;
+  let hasDependencies = false;
+  let hasDefaultModel = false;
   await Promise.all([...ids].map(async id => {
     const candidate = packages.get(id)?.config;
     if (candidate && !duplicates.has(id) && candidate.definition.repositories?.length) {
+      hasDependencies = true;
       await bindDependencies(candidate, source);
       if (candidate.issue) issues.push(`${candidate.name}: ${candidate.issue}`);
     }
     const updated = await getSqlConnection().transaction(async tx => {
       const current = await getWorkspace(workspace.id, tx);
-      if (!current || current.executionTargetRevision !== workspace.executionTargetRevision) return;
+      if (!current || current.executionTargetRevision !== workspace.executionTargetRevision) {
+        staleTarget = true;
+        return;
+      }
       const old = await loadAutomation(id, tx);
       const entry = duplicates.has(id) ? undefined : packages.get(id);
       if (!entry && !old) return;
@@ -251,6 +300,7 @@ async function applySource(workspace: Workspace, source: AutomationSourceListing
       if (old && !isManualSource(old.config.source) && !config.definition.model && old.config.model.modelID !== "default") {
         config.model = old.config.model;
       }
+      if (entry && config.model.modelID === "default") hasDefaultModel = true;
       if (config.schedule && old?.config.schedule && old.config.enabled &&
           Bun.deepEquals(config.definition.schedule, old.config.definition.schedule)) {
         config.schedule.nextRunAt = old.config.schedule.nextRunAt;
@@ -271,6 +321,25 @@ async function applySource(workspace: Workspace, source: AutomationSourceListing
     else verified.delete(id);
     if (updated) automationEventEmitter.emit({ type: "automation.updated", automationId: id, automation: updated, timestamp: createTimestamp() });
   }));
+  const key = gitSourceKey(workspace.id, source.repository);
+  if (
+    source.kind === "git" && source.ref && source.commit
+    && !source.issue && issues.length === 0 && !staleTarget && !hasDependencies && !hasDefaultModel
+  ) {
+    verifiedGitSources.set(key, {
+      workspaceId: workspace.id,
+      executionTargetRevision: workspace.executionTargetRevision,
+      directory: source.directory,
+      ref: source.ref,
+      commit: source.commit,
+      allowWorktrees: workspace.allowWorktrees !== false,
+      adapter: workspace.serverSettings.agent.adapter,
+      provider: workspace.serverSettings.agent.provider,
+      automations: [...packages.entries()].map(([id, entry]) => ({ id, revision: entry.config.source.revision })),
+    });
+  } else {
+    verifiedGitSources.delete(key);
+  }
   return issues;
 }
 
@@ -285,19 +354,33 @@ export function refreshSources(workspace: Workspace, explicit = false) {
   const state = { pending: false, issues: new Map<string, string[]>() };
   scans.set(id, state);
   void runWithWorkspaceExecutionContext(execution, async () => {
+    let changed = explicit;
     try {
       const seen = new Set<string>();
-      await readAutomationSources(workspace, async source => {
-        seen.add(source.repository);
-        state.issues.set(source.repository, await applySource(workspace, source));
-      });
+      await readAutomationSources(
+        workspace,
+        async source => {
+          seen.add(source.repository);
+          if (source.unchanged) {
+            state.issues.set(source.repository, []);
+            return;
+          }
+          changed = true;
+          state.issues.set(source.repository, await applySource(workspace, source));
+        },
+        undefined,
+        explicit ? undefined : { isUnchangedGitSource: source => isUnchangedVerifiedGitSource(workspace, source) },
+      );
       const previous = await listAutomationsByWorkspace(id);
       const missing = new Set(previous.filter(a => !a.config.retired && !seen.has(a.config.source.repository))
         .map(a => a.config.source.repository));
+      if (missing.size > 0) changed = true;
       await Promise.all([...missing].map(repository => applySource(workspace, {
         kind: "git", repository, directory: workspace.directory, packages: [],
       })));
     } catch (error) {
+      changed = true;
+      clearVerifiedGitSources(id);
       log.error("Failed to refresh automation sources", { workspaceId: id, error: String(error) });
       state.issues.set("", ["Could not verify the workspace source."]);
       const sources = new Set((await listAutomationsByWorkspace(id)).map(a => a.config.source.repository));
@@ -305,12 +388,14 @@ export function refreshSources(workspace: Workspace, explicit = false) {
         kind: "git", repository, directory: workspace.directory, packages: [], issue: "Source unavailable",
       })));
     } finally {
-      diagnostics.set(id, [...state.issues.values()].flat());
+      const previousIssues = diagnostics.get(id) ?? [];
+      const nextIssues = [...state.issues.values()].flat();
+      diagnostics.set(id, nextIssues);
       scans.delete(id);
-      notify(id);
+      if (changed || !Bun.deepEquals(previousIssues, nextIssues)) notify(id);
       if (state.pending) {
         const current = await getWorkspace(id);
-        if (current) refreshSources(current);
+        if (current) refreshSources(current, true);
       }
     }
   }).catch(error => log.error("Automation reconciliation failed", { workspaceId: id, error: String(error) }));
@@ -319,6 +404,7 @@ export function refreshSources(workspace: Workspace, explicit = false) {
 const diagnostics = new Map<string, string[]>();
 export async function settings(workspace: Workspace, enabled?: boolean) {
   if (enabled !== undefined) {
+    if (!enabled) clearVerifiedGitSources(workspace.id);
     const entries = await listAutomationsByWorkspace(workspace.id);
     await getSqlConnection().transaction(async tx => {
       await setAutomationEnabled(workspace.id, enabled, tx);

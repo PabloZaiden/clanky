@@ -285,7 +285,10 @@ out of arguments and results: calls appear in the run transcript.
 `GET /api/automations` reads the cached catalog. Add `includeChatHistory=1`
 to include history for jobs run only from a chat or branch. Git sources use the verified
 remote default branch, or `init.defaultBranch` for a local-only repository.
-Directory workspaces use the live folder. Refresh runs in the background.
+Directory workspaces use the live folder. Background source refresh runs every
+30 minutes (and on startup, worker reconnect, or merged PRs) only for workspaces
+with schedules enabled. Opening the workspace Automations view or calling
+`POST /api/workspaces/:id/automations/refresh` refreshes immediately.
 In a multi-repository workspace, declare sibling dependencies by directory
 name, for example `"repositories":["design"]`. Git runs prepare only the
 owning repository and those siblings at their recorded default commits. Chat runs
@@ -303,7 +306,10 @@ specify `repository`; declared dependencies use their default branches.
 Use the same selection with `folder` and, for a group, `repository` to POST
 `validate`, `plan` or `run`. Pass the listed `source.revision` as
 `expectedRevision` to reject changes since inspection. Neither selection
-changes schedules. Merging into the default branch is sufficient for discovery.
+changes schedules. Merging into the default branch publishes the package; call
+`POST /api/workspaces/:id/automations/refresh` (or open the workspace
+Automations view) for immediate discovery instead of waiting for periodic
+background refresh.
 Explicit `validate` checks module syntax with the host's Node, without
 importing the code. Save its `typescript` field as `automation.d.ts` next
 to the module. It includes the package's `AutomationInput`, step inputs and

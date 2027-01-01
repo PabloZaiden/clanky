@@ -41,7 +41,9 @@ the code examples as described below.
 - Declare sibling names in `repositories` for multi-repo workspaces.
   Schedules need a local start, IANA timezone, interval and required inputs.
   Only default-branch or workspace-directory files feed schedules, subject
-  to workspace opt-in and local pauses. Git merge is not a separate publish.
+  to workspace opt-in and local pauses. Background source polling runs every
+  30 minutes only when workspace schedules are enabled; call the workspace
+  automations refresh operation (or open Automations) for immediate discovery.
 - Shared agent configurations under `.clanky/agents/<folder>/agent.json` can
   be referenced via `"agent": ".clanky/agents/<folder>"` at the automation
   root or on individual prompt steps, and prompt steps also accept

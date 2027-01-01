@@ -37,6 +37,7 @@ import { backendManager } from "./backend-manager";
 import { assertHarnessHostPolicy } from "./backend/harness-host-policy";
 import { DomainError } from "../domain/domain-error";
 import { resourcePrivacyEventEmitter } from "./event-emitter";
+import { getAutomationEnabled } from "../persistence/automations";
 import { refreshSources } from "./automation-catalog";
 import { getWorkerPathsForSupervisor } from "./provisioning/worker-assets";
 import { prepareWorkerRuntimeAssets } from "./provisioning/worker-runtime-assets";
@@ -517,7 +518,6 @@ export class WorkspaceManager {
         name: workspace.name,
         directory: workspace.directory,
       });
-      refreshSources(workspace);
       return withEffectiveWorkspaceAccess(workspace);
     } catch (error) {
       if (workspaceCreated) {
@@ -752,7 +752,7 @@ export class WorkspaceManager {
       await backendManager.resetWorkspaceConnection(id);
     }
     if (workspace && (serverSettingsChanged || executionTargetChanged || updates.repositoryBases || updates.allowWorktrees !== undefined)) {
-      refreshSources(workspace, true);
+      if (await getAutomationEnabled(workspace.id)) refreshSources(workspace, true);
     }
     return workspace ? withEffectiveWorkspaceAccess(workspace) : null;
   }

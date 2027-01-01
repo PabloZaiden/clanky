@@ -22,7 +22,17 @@ export interface AutomationSourceListing {
   chatName?: string;
   dependency?: (repository: string) => Promise<AutomationSourceListing | undefined>;
   packages: Array<{ folder: string; files: Record<string, string>; issue?: string }>;
+  unchanged?: boolean;
   issue?: string;
+}
+
+export interface ReadAutomationSourcesOptions {
+  isUnchangedGitSource?: (source: {
+    repository: string;
+    directory: string;
+    ref: string;
+    commit: string;
+  }) => boolean;
 }
 
 type Package = AutomationSourceListing["packages"][number];
@@ -171,6 +181,7 @@ export async function readAutomationSources(
   workspace: Workspace,
   onSource: (source: AutomationSourceListing) => Promise<void>,
   context?: { chat: Chat } | { branch: string; repository?: string },
+  options?: ReadAutomationSourcesOptions,
 ): Promise<void> {
   const chat = context && "chat" in context ? context.chat : undefined;
   const selected = context && "branch" in context ? context : undefined;
@@ -205,7 +216,16 @@ export async function readAutomationSources(
           : await fetchDefaultRevision(executor, source.directory, localBase);
         source.ref = revision.ref;
         source.commit = revision.commit;
-        if (!selected || branch) source.packages = await readGitPackages(executor, source.directory, revision.commit);
+        if (!selected && source.kind === "git" && options?.isUnchangedGitSource?.({
+          repository,
+          directory: source.directory,
+          ref: revision.ref,
+          commit: revision.commit,
+        })) {
+          source.unchanged = true;
+        } else if (!selected || branch) {
+          source.packages = await readGitPackages(executor, source.directory, revision.commit);
+        }
       } else {
         source.packages = await readStableFolder(executor, source.directory);
       }

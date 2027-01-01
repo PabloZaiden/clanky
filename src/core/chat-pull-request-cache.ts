@@ -15,6 +15,7 @@ const COALESCE_MS = 10_000;
 export interface ChatPullRequestChange {
   type: "chat.pull-requests";
   chatId: string;
+  merged?: boolean;
 }
 
 export const chatPullRequestEvents = new SimpleEventEmitter<ChatPullRequestChange>();
@@ -406,7 +407,11 @@ export class ChatPullRequestCache {
     const after = result.pullRequest;
     observation.result = result;
     if (before?.state !== after?.state || before?.number !== after?.number || before?.url !== after?.url) {
-      chatPullRequestEvents.emit({ type: "chat.pull-requests", chatId: target.chatId }, { userId: target.ownerId });
+      chatPullRequestEvents.emit({
+        type: "chat.pull-requests",
+        chatId: target.chatId,
+        ...(after?.state === "merged" ? { merged: true } : {}),
+      }, { userId: target.ownerId });
     }
   }
 
