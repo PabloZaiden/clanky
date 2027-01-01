@@ -196,6 +196,10 @@ export class ProviderBinaryService {
         signal,
       );
 
+      if (signal?.aborted) {
+        throw signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+      }
+
       if (execution.exitCode === 0) {
         invalidateModelsForExecutionHost(
           binding,

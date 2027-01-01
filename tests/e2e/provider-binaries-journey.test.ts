@@ -487,6 +487,8 @@ test.concurrent("updates Clanky-managed runtimes via staged npm prefix across al
 
     const nativeUpdateMarker = join(stateDir, "native-update-called");
     const failClaudeMarker = join(stateDir, "fail-claude-npm");
+    const slowCodexMarker = join(stateDir, "slow-codex-npm");
+    const codexStageStartedMarker = join(stateDir, "codex-stage-started");
 
     const managedFixtures = [
       {
@@ -596,6 +598,11 @@ if [ "$pkg" = "@anthropic-ai/claude-code" ] && [ -f '${failClaudeMarker}' ]; the
   echo "Simulated managed npm install failure for claude" >&2
   exit 1
 fi
+if [ "$pkg" = "@openai/codex" ] && [ -f '${slowCodexMarker}' ]; then
+  mkdir -p "$prefix/node_modules/partial"
+  printf 'started' > '${codexStageStartedMarker}'
+  exec sleep 30
+fi
 case "$pkg_spec" in
   "@github/copilot@latest") exe="copilot"; line="GitHub Copilot CLI 1.0.129" ;;
   "@openai/codex@latest") exe="codex"; line="codex-cli 0.181.0" ;;
@@ -685,16 +692,47 @@ printf 'Installed %s into %s\\n' "$pkg_spec" "$prefix"
     });
     expect(failedClaude.output).toContain("Simulated managed npm install failure for claude");
 
-    // 4. Clearing the failure allows all four managed providers to update atomically.
+    // 4. Cancelling an in-progress managed npm install cleans up its staging directory.
+    await writeFile(slowCodexMarker, "1", "utf8");
+    const abortUpdate = new AbortController();
+    const cancelledUpdate = application.request(`${localHostBinariesPath}/update`, {
+      method: "POST",
+      body: JSON.stringify({ adapter: "codex" }),
+      signal: abortUpdate.signal,
+    }).catch(() => null);
+    await pollUntil(
+      async () => await Bun.file(codexStageStartedMarker).exists(),
+      (started) => started,
+      { description: "managed codex npm staging start", timeoutMs: 5_000, intervalMs: 25 },
+    );
+    abortUpdate.abort();
+    await cancelledUpdate;
+    await pollUntil(
+      async () => (await readdir(runtimeRoot)).filter((entry) => entry.startsWith(".update-") || entry.startsWith(".previous-")),
+      (leftovers) => leftovers.length === 0,
+      { description: "managed staging cleanup after SIGTERM", timeoutMs: 5_000, intervalMs: 25 },
+    );
+    await rm(slowCodexMarker, { force: true });
+
+    // 5. Clearing the failure allows all four managed providers to update atomically.
     await rm(failClaudeMarker, { force: true });
     for (const fixture of managedFixtures) {
-      const updated = (await application.json<UpdateProviderBinaryResponse>(
-        `${localHostBinariesPath}/update`,
-        {
-          method: "POST",
-          body: JSON.stringify({ adapter: fixture.adapter }),
+      const updated = await pollUntil(
+        async () => {
+          const response = await application.request(`${localHostBinariesPath}/update`, {
+            method: "POST",
+            body: JSON.stringify({ adapter: fixture.adapter }),
+          });
+          if (response.status === 409) {
+            await response.body?.cancel().catch(() => {});
+            return null;
+          }
+          expect(response.status).toBe(200);
+          return await response.json() as UpdateProviderBinaryResponse;
         },
-      )).data;
+        (result): result is UpdateProviderBinaryResponse => result !== null,
+        { description: `managed update for ${fixture.adapter}`, timeoutMs: 5_000, intervalMs: 25 },
+      );
       expect(updated).toMatchObject({
         updated: true,
         previousVersion: fixture.initialVersion,

@@ -91,15 +91,35 @@ runtime_dir=$(dirname -- "$prefix")
 prefix_name=$(basename -- "$prefix")
 stage=$(mktemp -d "$runtime_dir/.update-\${prefix_name}-XXXXXX")
 backup=""
+child=""
 cleanup() {
+  if [ -n "$child" ]; then
+    kill "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+    child=""
+  fi
   rm -rf -- "$stage"
   if [ -n "$backup" ] && [ -d "$backup" ] && [ ! -d "$prefix" ]; then
     mv -- "$backup" "$prefix" 2>/dev/null || true
   fi
 }
+on_signal() {
+  sig=$1
+  trap '' HUP INT TERM
+  trap - EXIT
+  cleanup
+  trap - HUP INT TERM
+  kill -s "$sig" "$$" 2>/dev/null || exit 143
+}
 trap cleanup EXIT
+trap 'on_signal HUP' HUP
+trap 'on_signal INT' INT
+trap 'on_signal TERM' TERM
 node -e 'const fs = require("node:fs"); fs.writeFileSync(process.argv[1] + "/package.json", JSON.stringify({name:"clanky-workspace-runtime",private:true,allowScripts:{[process.argv[2]]:true}}));' "$stage" "$package"
-npm install --prefix "$stage" --omit=dev --no-audit --no-fund "\${package}@latest"
+npm install --prefix "$stage" --omit=dev --no-audit --no-fund "\${package}@latest" &
+child=$!
+wait "$child"
+child=""
 if [ ! -x "$stage/node_modules/.bin/$executable" ]; then
   echo "Updated package $package did not install expected executable $executable." >&2
   exit 1
@@ -114,7 +134,7 @@ if ! mv -- "$stage" "$prefix"; then
 fi
 rm -rf -- "$backup" || true
 backup=""
-trap - EXIT
+trap - EXIT HUP INT TERM
 `;
 
 function isHarnessAdapter(value: string): value is HarnessAdapter {
