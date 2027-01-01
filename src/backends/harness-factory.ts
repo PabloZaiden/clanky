@@ -8,6 +8,7 @@ import { CopilotBackend } from "./copilot";
 import { CodexBackend } from "./codex";
 import { OpenCodeBackend } from "./opencode2";
 import { ClaudeBackend } from "./claude/claude-backend";
+import { GrokBackend } from "./grok";
 
 export function createLocalHarnessBackend(
   adapter: HarnessAdapter,
@@ -17,5 +18,6 @@ export function createLocalHarnessBackend(
     case "codex": return new CodexBackend();
     case "opencode2": return new OpenCodeBackend();
     case "claude": return new ClaudeBackend();
+    case "grok": return new GrokBackend();
   }
 }

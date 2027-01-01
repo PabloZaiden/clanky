@@ -10,6 +10,7 @@ const CODEX_PATH = resolve(ROOT_DIR, "tests", "e2e", "providers", "codex.ts");
 const COPILOT_NATIVE_PATH = resolve(ROOT_DIR, "tests", "e2e", "providers", "copilot-native.ts");
 const OPENCODE_NATIVE_PATH = resolve(ROOT_DIR, "tests", "e2e", "providers", "opencode-native.ts");
 const CLAUDE_NATIVE_PATH = resolve(ROOT_DIR, "tests", "e2e", "providers", "claude-native.ts");
+const GROK_NATIVE_PATH = resolve(ROOT_DIR, "tests", "e2e", "providers", "grok-native.ts");
 const GITHUB_PATH = resolve(ROOT_DIR, "tests", "e2e", "providers", "github.ts");
 
 export async function installExternalCodexProvider(binDirectory: string): Promise<void> {
@@ -28,9 +29,13 @@ export async function installExternalNativeClaudeProvider(binDirectory: string):
   await installProviderExecutable(binDirectory, "claude", CLAUDE_NATIVE_PATH);
 }
 
+export async function installExternalNativeGrokProvider(binDirectory: string): Promise<void> {
+  await installProviderExecutable(binDirectory, "grok", GROK_NATIVE_PATH);
+}
+
 export async function installProviderAuthFixtures(binDirectory: string): Promise<void> {
   const fixture = resolve(ROOT_DIR, "tests", "e2e", "providers", "provider-auth-fixtures.ts");
-  for (const name of ["copilot", "codex", "opencode2", "claude"]) {
+  for (const name of ["copilot", "codex", "opencode2", "claude", "grok"]) {
     await installProviderExecutable(binDirectory, name, fixture, name);
   }
 }

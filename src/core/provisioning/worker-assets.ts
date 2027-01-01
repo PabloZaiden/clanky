@@ -94,6 +94,7 @@ export const NATIVE_RUNTIME_PACKAGES = {
   codex: { package: "@openai/codex", executable: "codex" },
   opencode2: { package: "@opencode/cli", executable: "opencode" },
   claude: { package: "@anthropic-ai/claude-code", executable: "claude" },
+  grok: { package: "@xai-official/grok", executable: "grok" },
 } as const;
 
 const DEV_CONTAINERS_NODE_BIN = "/usr/local/share/nvm/current/bin";

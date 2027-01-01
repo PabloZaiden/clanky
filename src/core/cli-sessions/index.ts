@@ -11,6 +11,7 @@ import { listCopilotCliSessions, readCopilotCliSession } from "./copilot";
 import { listCodexCliSessions, readCodexCliSession } from "./codex";
 import { listOpenCodeCliSessions, readOpenCodeCliSession } from "./opencode2";
 import { listClaudeCliSessions, readClaudeCliSession } from "./claude";
+import { listGrokCliSessions, readGrokCliSession } from "./grok";
 import { readCachedTranscriptPage } from "./shared";
 
 export interface WorkerCliSessionExecutionContext {
@@ -32,6 +33,8 @@ export async function executeWorkerCliSessionOperation(
         return await listOpenCodeCliSessions(operation, context.directory, context.signal);
       case "claude":
         return await listClaudeCliSessions(operation, context.signal);
+      case "grok":
+        return await listGrokCliSessions(operation, context.directory, context.signal);
     }
   }
 
@@ -49,5 +52,7 @@ export async function executeWorkerCliSessionOperation(
       return await readOpenCodeCliSession(operation, context.directory, context.signal);
     case "claude":
       return await readClaudeCliSession(operation, context.signal);
+    case "grok":
+      return await readGrokCliSession(operation, context.directory, context.signal);
   }
 }

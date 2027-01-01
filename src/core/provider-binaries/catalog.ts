@@ -46,6 +46,13 @@ export const PROVIDER_BINARY_SPECS: Readonly<Record<HarnessAdapter, ProviderBina
     npmPackage: NATIVE_RUNTIME_PACKAGES.claude.package,
     nativeUpdateArgs: ["update"],
   },
+  grok: {
+    adapter: "grok",
+    executables: ["grok"],
+    managedExecutable: NATIVE_RUNTIME_PACKAGES.grok.executable,
+    npmPackage: NATIVE_RUNTIME_PACKAGES.grok.package,
+    nativeUpdateArgs: ["update"],
+  },
 };
 
 export interface WorkerBinaryProbeResult {

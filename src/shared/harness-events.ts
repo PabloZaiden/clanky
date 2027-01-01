@@ -5,7 +5,7 @@ import type { MessageAttachment } from "@/shared/message-attachments";
 import type { ToolCallExtra } from "@/shared/tool-call";
 import type { HarnessActivity } from "./harness-control";
 
-export const HARNESS_ADAPTER_IDS = ["copilot", "codex", "opencode2", "claude"] as const;
+export const HARNESS_ADAPTER_IDS = ["copilot", "codex", "opencode2", "claude", "grok"] as const;
 export type HarnessAdapter = typeof HARNESS_ADAPTER_IDS[number];
 
 export interface HarnessNativeReferences {

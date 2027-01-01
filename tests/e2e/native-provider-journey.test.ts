@@ -10,6 +10,7 @@ import {
   installExternalCodexProvider,
   installExternalNativeOpenCodeProvider,
   installExternalNativeClaudeProvider,
+  installExternalNativeGrokProvider,
 } from "./support/provider";
 import { BACKGROUND_DELEGATED, publishBackgroundResult } from "./providers/background-work";
 
@@ -54,6 +55,7 @@ const providers = [
   { adapter: "codex", provider: "codex", install: installExternalCodexProvider },
   { adapter: "opencode2", provider: "opencode", install: installExternalNativeOpenCodeProvider },
   { adapter: "claude", provider: "claude", install: installExternalNativeClaudeProvider },
+  { adapter: "grok", provider: "grok", install: installExternalNativeGrokProvider },
 ] as const;
 
 for (const provider of providers) {
@@ -114,6 +116,11 @@ for (const provider of providers) {
           ]);
         } else if (provider.adapter === "codex") {
           expect(refreshedItems).toEqual(codexLimitItems);
+        } else if (provider.adapter === "grok") {
+          expect(refreshedItems).toEqual([
+            expect.objectContaining({ label: "Monthly usage", usedPercent: 31 }),
+            expect.objectContaining({ label: "Prepaid balance", valueText: "$42.50" }),
+          ]);
         } else {
           expect(refreshedItems).toEqual(openCodeLimitItems);
         }
@@ -168,6 +175,11 @@ for (const provider of providers) {
         expect(limitItems).toEqual([
           expect.objectContaining({ label: "5-hour", usedPercent: 42 }),
           expect.objectContaining({ label: "Weekly", usedPercent: 18 }),
+        ]);
+      } else if (provider.adapter === "grok") {
+        expect(limitItems).toEqual([
+          expect.objectContaining({ label: "Monthly usage", usedPercent: 31 }),
+          expect.objectContaining({ label: "Prepaid balance", valueText: "$42.50" }),
         ]);
       } else {
         expect(limitItems).toEqual(openCodeLimitItems);
@@ -229,7 +241,7 @@ for (const provider of providers) {
         method: "POST", path: "/webhook", contentType: "application/json", body: notificationPayload,
       }]);
 
-      if (provider.adapter === "copilot" || provider.adapter === "claude") {
+      if (provider.adapter === "copilot" || provider.adapter === "claude" || provider.adapter === "grok") {
         const identifier = "project-cli-token";
         await application.json(`${path}/messages`, {
           method: "POST", body: JSON.stringify({

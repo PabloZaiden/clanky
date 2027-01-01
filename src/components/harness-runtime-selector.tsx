@@ -12,6 +12,7 @@ const ADAPTER_LABELS: Record<HarnessAdapter, string> = {
   codex: "Codex",
   opencode2: "OpenCode 2",
   claude: "Claude Agent",
+  grok: "Grok",
 };
 
 export function getHarnessAdapterLabel(adapter: HarnessAdapter): string {

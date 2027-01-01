@@ -13,6 +13,7 @@ harness subagents.
 | Codex | `codex` | `codex` | Installed and authenticated current Codex CLI, using app-server |
 | OpenCode 2 | `opencode2` | `opencode` | Installed OpenCode 2 CLI (`opencode2` or `opencode`) |
 | Claude Agent | `claude` | `claude` | Installed Claude Code CLI, controlled through the Claude Agent SDK |
+| Grok | `grok` | `grok` | Installed `@xai-official/grok` CLI, controlled over ACP + `_x.ai/*` extensions |
 
 Native adapters are experimental. Install and authenticate the harness on the
 selected execution host, not necessarily on the controller. The Clanky server
@@ -23,8 +24,8 @@ CLI in a private workspace prefix. See
 [automatic workspace runtimes](mesh-worker.md#automatic-workspace-runtimes).
 
 Unless explicitly scoped to a single runtime, harness capabilities must be
-implemented across all four supported adapters (`copilot`, `claude`,
-`opencode2`, `codex`) with consistent fail-closed semantics.
+implemented across all five supported adapters (`copilot`, `claude`,
+`opencode2`, `codex`, `grok`) with consistent fail-closed semantics.
 
 Local hosts and end-to-end Mesh paths support native adapters. A Mesh route
 requires Mesh v8 and TLS on every hop across its controller, relay (if used),
@@ -93,8 +94,8 @@ worker together; updating only the controller does not update a remote worker's
 SDK. Existing native session identities and authentication are preserved.
 
 New and resumed workspace chats discover the [Clanky skills](control-chats.md)
-on the execution host. Copilot uses additional skill directories, Claude
-uses a local plugin, Codex requires app-server support for `skills/extraRoots/set`,
+on the execution host. Copilot uses additional skill directories, Claude and Grok
+use a local plugin, Codex requires app-server support for `skills/extraRoots/set`,
 and OpenCode 2 adds the directory to its skill paths. The worker does not
 install files in the repository or user skill directories. For Mesh, update
 the worker and configure the native CLI under the worker account. Local

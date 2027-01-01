@@ -36,6 +36,7 @@ for adapter in "$@"; do
     codex) bin=$(command -v codex 2>/dev/null || true) ;;
     opencode2) bin=$(command -v opencode2 2>/dev/null || command -v opencode 2>/dev/null || true) ;;
     claude) bin=$(command -v claude 2>/dev/null || true) ;;
+    grok) bin=$(command -v grok 2>/dev/null || true) ;;
     *) continue ;;
   esac
   printf '%s %s\\n' "${RECORD_START}" "$adapter"

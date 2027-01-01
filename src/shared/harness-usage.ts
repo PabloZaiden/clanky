@@ -9,7 +9,7 @@ export const TOKEN_USAGE_FIELDS = [
 ] as const;
 
 export function supportsStandaloneSubscriptionLimits(adapter: HarnessAdapter): boolean {
-  return adapter === "codex" || adapter === "copilot" || adapter === "opencode2";
+  return adapter === "codex" || adapter === "copilot" || adapter === "opencode2" || adapter === "grok";
 }
 
 export type TokenCounts = Partial<Record<typeof TOKEN_USAGE_FIELDS[number], number>>;
