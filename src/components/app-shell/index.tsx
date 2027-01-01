@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import logoPath from "../../web-app-manifest-192x192.png" with { type: "file" };
 import { useToast, routeToHash, type WebAppRoute } from "@pablozaiden/webapp/web";
 import { ClankyRoot as WebAppRoot } from "@/platform/web/root";
 import { type WebAppConfigState } from "@/platform/web/webapp-config";
@@ -658,7 +657,6 @@ export function AppShell() {
         <WebAppRoot
           ref={webAppRootRef}
           appName="Clanky"
-          appIcon={logoPath}
           homeRoute={HOME_ROUTE}
           sidebar={sidebarComposition.sidebar}
           mainOverlay={<>
