@@ -94,7 +94,7 @@ export function QuickChatModelRowContent({
   }
 
   return (
-    <div className="space-y-2">
+    <div className="w-[22rem] max-w-full space-y-2">
       <ModelSelector
         id="quick-chat-model"
         ariaLabel="Quick Chat model"
@@ -107,7 +107,7 @@ export function QuickChatModelRowContent({
         placeholder="Select a quick chat model..."
         emptyText={workspace ? "No models available" : "Select a workspace to load models"}
         additionalOptions={additionalOptions}
-        className="wapp-input"
+        className="wapp-input wapp-input-full"
       />
       {workspaceModels.error ? <SettingsError>{workspaceModels.error}</SettingsError> : null}
       {savedModelUnavailable ? (
