@@ -10,21 +10,25 @@ import { EffortSlider } from "./effort-control";
 const log = createLogger("ModelSelector");
 
 export function makeBaseModelKey(providerID: string, modelID: string): string {
-  return `${providerID}:${modelID}`;
+  return `${encodeURIComponent(providerID)}:${encodeURIComponent(modelID)}`;
 }
 
 export function makeModelKey(providerID: string, modelID: string, variant?: string): string {
-  return `${providerID}:${modelID}:${variant ?? ""}`;
+  return `${encodeURIComponent(providerID)}:${encodeURIComponent(modelID)}:${encodeURIComponent(variant ?? "")}`;
 }
 
 export function parseModelKey(key: string): { providerID: string; modelID: string; variant: string } | null {
   const parts = key.split(":");
-  if (parts.length < 2 || !parts[0] || !parts[1]) return null;
-  return {
-    providerID: parts[0],
-    modelID: parts[1],
-    variant: parts.length >= 3 ? parts.slice(2).join(":") : "",
-  };
+  if (parts.length < 2 || parts.length > 3 || !parts[0] || !parts[1]) return null;
+  try {
+    const providerID = decodeURIComponent(parts[0]);
+    const modelID = decodeURIComponent(parts[1]);
+    const variant = parts.length === 3 ? decodeURIComponent(parts[2] ?? "") : "";
+    if (!providerID || !modelID) return null;
+    return { providerID, modelID, variant };
+  } catch {
+    return null;
+  }
 }
 
 export function isModelEnabled(models: ModelInfo[], parsed: ModelConfig | null): boolean {

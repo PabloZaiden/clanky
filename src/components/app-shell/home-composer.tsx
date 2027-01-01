@@ -29,7 +29,7 @@ import {
   ImageAttachmentPreviewList,
   type ImageAttachmentControlHandle,
 } from "../ImageAttachmentControl";
-import { MicrophoneIcon, PaperclipIcon } from "../common";
+import { Button, MicrophoneIcon, PaperclipIcon } from "../common";
 import { ActionIcon, ArrowUpIcon } from "../common/Icons";
 import {
   EffortRingGauge,
@@ -160,6 +160,7 @@ export function HomeComposer({
   const [uploadProgress, setUploadProgress] = useState<AttachmentUploadProgress | null>(null);
   const [effortTrayOpen, setEffortTrayOpen] = useState(false);
   const [discoveredVariants, setDiscoveredVariants] = useState<Record<string, string[]>>({});
+  const [modelsReloadToken, setModelsReloadToken] = useState(0);
   const [modelsState, setModelsState] = useState<WorkspaceModelsState>({
     scopeKey: null,
     models: [],
@@ -190,6 +191,12 @@ export function HomeComposer({
 
   const handleDiscoveredVariants = useCallback((baseKey: string, variants: string[]) => {
     setDiscoveredVariants((current) => ({ ...current, [baseKey]: variants }));
+  }, []);
+
+  const handleRetryModels = useCallback(() => {
+    setSubmissionError(null);
+    setDiscoveredVariants({});
+    setModelsReloadToken((token) => token + 1);
   }, []);
 
   useEffect(() => {
@@ -261,7 +268,7 @@ export function HomeComposer({
       });
 
     return () => controller.abort();
-  }, [resolvedAdapter, selectedWorkspaceId, workspaceScopeKey]);
+  }, [modelsReloadToken, resolvedAdapter, selectedWorkspaceId, workspaceScopeKey]);
 
   const modelsScopeMatches = Boolean(workspaceScopeKey && modelsState.scopeKey === workspaceScopeKey);
   const models = modelsScopeMatches ? modelsState.models : EMPTY_MODELS;
@@ -538,6 +545,12 @@ export function HomeComposer({
     ?? submissionError
     ?? modelsError
     ?? (noConnectedModelsError ? "No connected models are available." : null);
+  const canRetryModels = Boolean(
+    selectedWorkspace
+    && !modelsLoading
+    && (modelsError || noConnectedModelsError)
+    && !attachmentError,
+  );
 
   return (
     <div ref={surfaceRef} className="clanky-home-composer w-full">
@@ -567,9 +580,21 @@ export function HomeComposer({
                   </p>
                 ) : null}
                 {feedbackError ? (
-                  <p role="alert" className="text-xs text-[var(--wapp-danger)]">
-                    {feedbackError}
-                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p role="alert" className="text-xs text-[var(--wapp-danger)]">
+                      {feedbackError}
+                    </p>
+                    {canRetryModels ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={modelsLoading || submitting}
+                        onClick={handleRetryModels}
+                      >
+                        Retry
+                      </Button>
+                    ) : null}
+                  </div>
                 ) : null}
               </div>
             ) : null}
@@ -653,6 +678,8 @@ export function HomeComposer({
                     onDiscoveredVariants={handleDiscoveredVariants}
                     loading={modelsLoading}
                     disabled={controlsDisabled}
+                    error={modelsError}
+                    onRetry={handleRetryModels}
                   />
                 ) : null}
                 {canEditEffort ? (

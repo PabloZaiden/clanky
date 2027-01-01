@@ -11,7 +11,7 @@ import {
   parseModelKey,
   resolveModelVariantForSwitch,
 } from "../ModelSelector";
-import { SlidersIcon } from "../common";
+import { Button, SlidersIcon } from "../common";
 import { ActionIcon } from "../common/Icons";
 import { ActivitySpinner } from "../log-viewer/activity-spinner";
 
@@ -27,6 +27,8 @@ interface ComposerModelSelectorProps {
   loading: boolean;
   disabled: boolean;
   showCurrentModelOption?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
 }
 
 export const ComposerModelSelector = memo(function ComposerModelSelector({
@@ -41,6 +43,8 @@ export const ComposerModelSelector = memo(function ComposerModelSelector({
   loading,
   disabled,
   showCurrentModelOption = true,
+  error = null,
+  onRetry,
 }: ComposerModelSelectorProps) {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
@@ -155,7 +159,9 @@ export const ComposerModelSelector = memo(function ComposerModelSelector({
             </button>
           ) : null}
           {loading ? <p role="status">Loading models…</p> : models.length === 0 ? (
-            <p role="status">No models available</p>
+            <p role={error ? "alert" : "status"} className={error ? "text-sm text-[var(--wapp-danger)]" : undefined}>
+              {error || "No models available"}
+            </p>
           ) : [...connectedProviders, ...disconnectedProviders].map((provider) => {
             const entries = (modelsByProvider[provider] ?? []).filter(
               (model) => !showCurrentModelOption
@@ -189,6 +195,13 @@ export const ComposerModelSelector = memo(function ComposerModelSelector({
             );
           })}
         </div>
+        {!loading && onRetry && (Boolean(error) || !models.some((entry) => entry.connected)) ? (
+          <div className="mt-3">
+            <Button type="button" size="sm" disabled={disabled} onClick={onRetry}>
+              Retry
+            </Button>
+          </div>
+        ) : null}
       </Modal>
     </>
   );
