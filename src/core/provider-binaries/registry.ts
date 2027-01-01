@@ -42,6 +42,36 @@ export type RegistryFetchFn = (
   init?: RequestInit,
 ) => Promise<Response>;
 
+function createAbortError(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+}
+
+function awaitWithAbortSignal<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (!signal) {
+    return promise;
+  }
+  if (signal.aborted) {
+    return Promise.reject(createAbortError(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(createAbortError(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 export class ProviderBinaryRegistry {
   private readonly cache = new Map<string, CachedLookup>();
   private readonly inflight = new Map<string, Promise<LatestVersionLookupResult>>();
@@ -55,29 +85,32 @@ export class ProviderBinaryRegistry {
     packageName: string,
     options: { refresh?: boolean; signal?: AbortSignal } = {},
   ): Promise<LatestVersionLookupResult> {
-    const now = Date.now();
-    if (!options.refresh) {
-      const cached = this.cache.get(packageName);
-      if (cached && now - cached.fetchedAtMs < LATEST_VERSION_CACHE_TTL_MS) {
-        return { version: cached.version, error: null };
-      }
-      const pending = this.inflight.get(packageName);
-      if (pending) {
-        return await pending;
-      }
+    if (options.signal?.aborted) {
+      throw createAbortError(options.signal);
     }
 
-    const request = this.fetchLatestVersion(packageName, options.signal);
-    if (!options.refresh) {
+    if (options.refresh) {
+      return await this.fetchLatestVersion(packageName, options.signal);
+    }
+
+    const now = Date.now();
+    const cached = this.cache.get(packageName);
+    if (cached && now - cached.fetchedAtMs < LATEST_VERSION_CACHE_TTL_MS) {
+      return { version: cached.version, error: null };
+    }
+
+    let request = this.inflight.get(packageName);
+    if (!request) {
+      // Keep shared lookups independent of any single caller's abort signal.
+      request = this.fetchLatestVersion(packageName).finally(() => {
+        if (this.inflight.get(packageName) === request) {
+          this.inflight.delete(packageName);
+        }
+      });
       this.inflight.set(packageName, request);
     }
-    try {
-      return await request;
-    } finally {
-      if (this.inflight.get(packageName) === request) {
-        this.inflight.delete(packageName);
-      }
-    }
+
+    return await awaitWithAbortSignal(request, options.signal);
   }
 
   private async fetchLatestVersion(

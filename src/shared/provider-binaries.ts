@@ -25,6 +25,7 @@ export interface ProviderBinaryStatus {
   executablePath: string | null;
   updateCommand: string | null;
   canUpdate: boolean;
+  updateUnavailableReason?: string | null;
   checkedAt: string;
   error?: string | null;
 }

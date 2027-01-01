@@ -245,6 +245,11 @@ export function ProviderBinariesPanel({
                         {versionLine}
                       </div>
                     ) : null}
+                    {binary.installed && !binary.canUpdate && binary.updateUnavailableReason ? (
+                      <div className="text-xs text-gray-500 dark:text-gray-400">
+                        {binary.updateUnavailableReason}
+                      </div>
+                    ) : null}
                     {binary.error ? (
                       <div className="text-xs text-red-600 dark:text-red-400">
                         {binary.error}

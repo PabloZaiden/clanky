@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { E2EApplication } from "./support/application";
@@ -26,6 +26,7 @@ interface ProviderBinaryStatus {
   executablePath: string | null;
   updateCommand: string | null;
   canUpdate: boolean;
+  updateUnavailableReason?: string | null;
   checkedAt: string;
   error?: string | null;
 }
@@ -50,15 +51,21 @@ interface FakeRegistry {
   stop: () => void;
 }
 
-function startFakeNpmRegistry(initialVersions: Record<string, string>): FakeRegistry {
+function startFakeNpmRegistry(
+  initialVersions: Record<string, string>,
+  options: { delayMs?: number } = {},
+): FakeRegistry {
   const versions = { ...initialVersions };
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch(req) {
+    async fetch(req) {
       const url = new URL(req.url);
       if (!url.pathname.endsWith("/latest")) {
         return new Response("Not found", { status: 404 });
+      }
+      if (options.delayMs && options.delayMs > 0) {
+        await Bun.sleep(options.delayMs);
       }
       const encodedName = url.pathname.slice(1, -"/latest".length);
       const packageName = decodeURIComponent(encodedName);
@@ -457,3 +464,118 @@ test.concurrent("enrolled Mesh worker checks and updates provider binaries via n
     ]);
   }
 }, MESH_OPERATION_TIMEOUT_MS);
+
+test.concurrent("disables updates for Clanky-managed Codex runtime and isolates shared registry cancellation", async () => {
+  const registry = startFakeNpmRegistry(
+    {
+      "@github/copilot": "1.0.129",
+      "@openai/codex": "0.181.0",
+      "@opencode/cli": "2.7.0",
+      "@anthropic-ai/claude-code": "2.1.358",
+    },
+    { delayMs: 250 },
+  );
+  const application = await E2EApplication.create();
+  try {
+    const runtimeRoot = join(application.runDirectory, "runtime");
+    const runtimeBinDir = join(runtimeRoot, "bin");
+    const managedCodexBinDir = join(runtimeRoot, "codex-linux-x64", "node_modules", ".bin");
+    const stateDir = join(application.runDirectory, "fake-state");
+    await mkdir(runtimeBinDir, { recursive: true });
+    await mkdir(managedCodexBinDir, { recursive: true });
+    await mkdir(stateDir, { recursive: true });
+
+    const codexUpdateMarker = join(stateDir, "codex-update-called");
+    await writeExecutable(
+      join(managedCodexBinDir, "codex"),
+      `#!/bin/sh
+set -eu
+if [ "\${1:-}" = "--version" ]; then
+  printf 'codex-cli 0.180.0\\n'
+  exit 0
+fi
+if [ "\${1:-}" = "update" ]; then
+  printf 'called' > '${codexUpdateMarker}'
+  exit 0
+fi
+exit 2
+`,
+    );
+    await symlink("../codex-linux-x64/node_modules/.bin/codex", join(runtimeBinDir, "codex"));
+    await writeExecutable(
+      join(runtimeBinDir, "copilot"),
+      `#!/bin/sh
+set -eu
+if [ "\${1:-}" = "--version" ]; then
+  printf 'GitHub Copilot CLI 1.0.100\\n'
+  exit 0
+fi
+exit 0
+`,
+    );
+
+    await application.start({
+      env: {
+        PATH: `${runtimeBinDir}${delimiter}${application.providerBinDirectory}${delimiter}${process.env["PATH"] ?? ""}`,
+        npm_config_registry: registry.url,
+      },
+    });
+
+    const localHost = (await application.json<Array<{ ref: { kind: string; nodeId?: string } }>>(
+      "/api/execution-hosts",
+    )).data.find((entry) => entry.ref.kind === "local");
+    expect(localHost?.ref.nodeId).toBeTruthy();
+    const localHostBinariesPath =
+      `/api/execution-hosts/local/${encodeURIComponent(localHost!.ref.nodeId!)}/provider-binaries`;
+
+    // 1. Concurrent cold-cache checks: cancelling the first request must not fail the second.
+    const abortFirst = new AbortController();
+    const firstRequest = fetch(`${application.baseUrl}${localHostBinariesPath}`, {
+      signal: abortFirst.signal,
+    }).catch(() => null);
+    await Bun.sleep(40);
+    const secondRequest = application.json<ProviderBinariesStatusResponse>(localHostBinariesPath);
+    await Bun.sleep(20);
+    abortFirst.abort();
+    await firstRequest;
+
+    const hostStatus = (await secondRequest).data;
+    const copilot = hostStatus.binaries.find((entry) => entry.adapter === "copilot");
+    const codex = hostStatus.binaries.find((entry) => entry.adapter === "codex");
+
+    expect(copilot).toMatchObject({
+      installed: true,
+      installedVersion: "1.0.100",
+      latestVersion: "1.0.129",
+      status: "update_available",
+      canUpdate: true,
+      updateCommand: "copilot update",
+    });
+
+    // 2. Clanky-managed Codex runtime reports update_available but disables in-place update.
+    expect(codex).toMatchObject({
+      adapter: "codex",
+      installed: true,
+      installedVersion: "0.180.0",
+      latestVersion: "0.181.0",
+      status: "update_available",
+      canUpdate: false,
+      updateCommand: null,
+    });
+    expect(codex?.updateUnavailableReason).toContain("codex update");
+
+    const rejected = await application.json<{ error: string }>(
+      `${localHostBinariesPath}/update`,
+      {
+        method: "POST",
+        body: JSON.stringify({ adapter: "codex" }),
+      },
+      409,
+    );
+    expect(rejected.data.error).toBe("provider_binary_update_unsupported");
+    expect(await Bun.file(codexUpdateMarker).exists()).toBe(false);
+  } finally {
+    registry.stop();
+    await application.cleanup();
+  }
+});

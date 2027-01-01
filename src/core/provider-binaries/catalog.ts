@@ -46,6 +46,7 @@ export interface WorkerBinaryProbeResult {
   adapter: HarnessAdapter;
   installed: boolean;
   executablePath: string | null;
+  realExecutablePath?: string | null;
   versionOutput: string | null;
   versionExitCode: number | null;
   error?: string | null;
@@ -55,6 +56,30 @@ export interface ProviderBinaryNativeUpdatePlan {
   executablePath: string;
   args: readonly string[];
   displayCommand: string;
+}
+
+// Clanky managed workers install Codex into `<root>/runtime/codex-<platform>/node_modules/.bin/codex`,
+// but `codex update` invokes `npm install -g @openai/codex` and updates a global copy instead.
+const CLANKY_MANAGED_CODEX_RUNTIME_RE = /\/runtime\/codex-[^/]+\/node_modules\//;
+
+export function isManagedCodexRuntimeInstall(
+  probe: Pick<WorkerBinaryProbeResult, "executablePath" | "realExecutablePath">,
+): boolean {
+  const target = probe.realExecutablePath ?? probe.executablePath;
+  return typeof target === "string" && CLANKY_MANAGED_CODEX_RUNTIME_RE.test(target);
+}
+
+export function getNativeProviderUpdateUnsupportedReason(
+  adapter: HarnessAdapter,
+  probe: Pick<WorkerBinaryProbeResult, "installed" | "executablePath" | "realExecutablePath">,
+): string | null {
+  if (!probe.installed) {
+    return null;
+  }
+  if (adapter === "codex" && isManagedCodexRuntimeInstall(probe)) {
+    return "In-place updates are disabled for Codex in a Clanky managed runtime because 'codex update' targets the global npm installation.";
+  }
+  return null;
 }
 
 // eslint-disable-next-line no-control-regex
@@ -87,9 +112,12 @@ export function compareProviderBinaryStatus(
 
 export function buildNativeProviderUpdatePlan(
   adapter: HarnessAdapter,
-  probe: Pick<WorkerBinaryProbeResult, "installed" | "executablePath">,
+  probe: Pick<WorkerBinaryProbeResult, "installed" | "executablePath" | "realExecutablePath">,
 ): ProviderBinaryNativeUpdatePlan | null {
   if (!probe.installed || !probe.executablePath) {
+    return null;
+  }
+  if (getNativeProviderUpdateUnsupportedReason(adapter, probe)) {
     return null;
   }
   const spec = PROVIDER_BINARY_SPECS[adapter];

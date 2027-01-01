@@ -17,6 +17,7 @@ export const ProviderBinaryStatusSchema = z.object({
   executablePath: z.string().max(4_096).nullable(),
   updateCommand: z.string().max(4_096).nullable(),
   canUpdate: z.boolean(),
+  updateUnavailableReason: z.string().max(1_000).nullable().optional(),
   checkedAt: z.string().datetime(),
   error: z.string().max(2_000).nullable().optional(),
 }).strict();

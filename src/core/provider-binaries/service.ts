@@ -31,6 +31,7 @@ import { withWorkspaceRuntimeLock } from "../workspace-execution-lock";
 import {
   buildNativeProviderUpdatePlan,
   compareProviderBinaryStatus,
+  getNativeProviderUpdateUnsupportedReason,
   parseProviderBinaryVersion,
   PROVIDER_BINARY_SPECS,
   type ProviderBinaryNativeUpdatePlan,
@@ -85,6 +86,10 @@ export class ProviderBinaryService {
         ? `Version check exited with code ${probe.versionExitCode}.`
         : null);
 
+    const updateUnavailableReason = plan === null
+      ? getNativeProviderUpdateUnsupportedReason(adapter, probe)
+      : null;
+
     return {
       adapter,
       provider,
@@ -96,6 +101,7 @@ export class ProviderBinaryService {
       executablePath: probe.executablePath,
       updateCommand: plan?.displayCommand ?? null,
       canUpdate: plan !== null,
+      updateUnavailableReason,
       checkedAt,
       error,
     };
@@ -174,10 +180,18 @@ export class ProviderBinaryService {
       const currentBinary = before.response.binaries[0]!;
       const plan = before.plans.get(adapter) ?? null;
 
-      if (!currentBinary.installed || !plan) {
+      if (!currentBinary.installed) {
         throw new DomainError(
           "provider_binary_not_installed",
           "This provider binary is not installed on the selected execution host.",
+        );
+      }
+
+      if (!plan) {
+        throw new DomainError(
+          "provider_binary_update_unsupported",
+          currentBinary.updateUnavailableReason
+            ?? "Automatic update is not supported for this provider installation.",
         );
       }
 

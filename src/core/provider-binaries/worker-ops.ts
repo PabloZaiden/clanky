@@ -12,7 +12,9 @@ import type {
   WorkerBinaryProbeResult,
 } from "./catalog";
 
-const PROBE_TIMEOUT_MS = 25_000;
+const PER_PROVIDER_PROBE_TIMEOUT_SECONDS = 10;
+const PER_PROVIDER_PROBE_TIMEOUT_MS = PER_PROVIDER_PROBE_TIMEOUT_SECONDS * 1_000;
+const PROBE_TIMEOUT_OVERHEAD_MS = 10_000;
 const PROBE_MAX_OUTPUT_BYTES = 64 * 1024;
 const UPDATE_TIMEOUT_MS = 5 * 60 * 1000;
 const UPDATE_MAX_OUTPUT_BYTES = 128 * 1024;
@@ -42,15 +44,17 @@ for adapter in "$@"; do
     printf '%s\\n' "${RECORD_END}"
     continue
   fi
+  real_bin=$(readlink -f "$bin" 2>/dev/null || node -e 'const fs=require("node:fs");console.log(fs.realpathSync(process.argv[1]))' "$bin" 2>/dev/null || printf '%s' "$bin")
   ver_exit=0
   if command -v timeout >/dev/null 2>&1; then
-    ver_out=$(timeout 10s "$bin" --version 2>&1) || ver_exit=$?
+    ver_out=$(timeout ${PER_PROVIDER_PROBE_TIMEOUT_SECONDS}s "$bin" --version 2>&1) || ver_exit=$?
   else
     ver_out=$("$bin" --version 2>&1) || ver_exit=$?
   fi
   ver_line=$(printf '%s' "$ver_out" | head -n 5 | tr '\\r\\n' '  ' | cut -c 1-400)
   printf 'INSTALLED=1\\n'
   printf 'EXEC=%s\\n' "$bin"
+  printf 'REAL_EXEC=%s\\n' "$real_bin"
   printf 'VER_EXIT=%s\\n' "$ver_exit"
   printf 'VER_OUT=%s\\n' "$ver_line"
   printf '%s\\n' "${RECORD_END}"
@@ -96,6 +100,7 @@ export function parseWorkerProbeOutput(
         adapter: currentAdapter,
         installed,
         executablePath: fields["EXEC"]?.trim() || null,
+        realExecutablePath: fields["REAL_EXEC"]?.trim() || null,
         versionOutput: fields["VER_OUT"]?.trim() || null,
         versionExitCode: parsedExit !== null && Number.isFinite(parsedExit) ? parsedExit : null,
       });
@@ -139,11 +144,12 @@ export async function probeProviderBinariesOnHost(
     return new Map();
   }
 
+  const timeoutMs = uniqueAdapters.length * PER_PROVIDER_PROBE_TIMEOUT_MS + PROBE_TIMEOUT_OVERHEAD_MS;
   const result = await executor.exec(
     "sh",
     ["-c", WORKER_PROBE_SCRIPT, "_", ...uniqueAdapters],
     {
-      timeout: PROBE_TIMEOUT_MS,
+      timeout: timeoutMs,
       maxOutputBytes: PROBE_MAX_OUTPUT_BYTES,
       logFailures: false,
       signal,
