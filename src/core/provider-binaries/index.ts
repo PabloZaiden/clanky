@@ -1,10 +1,11 @@
 export {
   PROVIDER_BINARY_SPECS,
-  buildNativeProviderUpdatePlan,
+  buildProviderUpdatePlan,
   compareProviderBinaryStatus,
   parseProviderBinaryVersion,
-  type ProviderBinaryNativeUpdatePlan,
+  resolveManagedRuntimePrefix,
   type ProviderBinarySpec,
+  type ProviderBinaryUpdatePlan,
   type WorkerBinaryProbeResult,
 } from "./catalog";
 export {

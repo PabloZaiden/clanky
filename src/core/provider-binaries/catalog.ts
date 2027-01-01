@@ -1,6 +1,7 @@
 /**
- * Pure metadata, version parsing, semver comparison, and native update
- * command resolution for supported agent provider CLI binaries.
+ * Pure metadata, version parsing, semver comparison, and update command
+ * resolution (native CLI vs. Clanky-managed npm prefix) for supported agent
+ * provider CLI binaries.
  */
 
 import { posix as pathPosix } from "node:path";
@@ -11,6 +12,7 @@ import { NATIVE_RUNTIME_PACKAGES } from "../provisioning/worker-assets";
 export interface ProviderBinarySpec {
   readonly adapter: HarnessAdapter;
   readonly executables: readonly string[];
+  readonly managedExecutable: string;
   readonly npmPackage: string;
   readonly nativeUpdateArgs: readonly string[];
 }
@@ -19,24 +21,28 @@ export const PROVIDER_BINARY_SPECS: Readonly<Record<HarnessAdapter, ProviderBina
   copilot: {
     adapter: "copilot",
     executables: ["copilot"],
+    managedExecutable: NATIVE_RUNTIME_PACKAGES.copilot.executable,
     npmPackage: NATIVE_RUNTIME_PACKAGES.copilot.package,
     nativeUpdateArgs: ["update"],
   },
   codex: {
     adapter: "codex",
     executables: ["codex"],
+    managedExecutable: NATIVE_RUNTIME_PACKAGES.codex.executable,
     npmPackage: NATIVE_RUNTIME_PACKAGES.codex.package,
     nativeUpdateArgs: ["update"],
   },
   opencode2: {
     adapter: "opencode2",
     executables: ["opencode2", "opencode"],
+    managedExecutable: NATIVE_RUNTIME_PACKAGES.opencode2.executable,
     npmPackage: NATIVE_RUNTIME_PACKAGES.opencode2.package,
     nativeUpdateArgs: ["upgrade"],
   },
   claude: {
     adapter: "claude",
     executables: ["claude"],
+    managedExecutable: NATIVE_RUNTIME_PACKAGES.claude.executable,
     npmPackage: NATIVE_RUNTIME_PACKAGES.claude.package,
     nativeUpdateArgs: ["update"],
   },
@@ -52,34 +58,38 @@ export interface WorkerBinaryProbeResult {
   error?: string | null;
 }
 
-export interface ProviderBinaryNativeUpdatePlan {
-  executablePath: string;
-  args: readonly string[];
-  displayCommand: string;
-}
+export type ProviderBinaryUpdatePlan =
+  | {
+      kind: "native";
+      executablePath: string;
+      args: readonly string[];
+      displayCommand: string;
+    }
+  | {
+      kind: "managed-npm";
+      prefixDir: string;
+      npmPackage: string;
+      executableName: string;
+      displayCommand: string;
+    };
 
-// Clanky managed workers install Codex into `<root>/runtime/codex-<platform>/node_modules/.bin/codex`,
-// but `codex update` invokes `npm install -g @openai/codex` and updates a global copy instead.
-const CLANKY_MANAGED_CODEX_RUNTIME_RE = /\/runtime\/codex-[^/]+\/node_modules\//;
+// Clanky managed workers install provider CLIs into
+// `<root>/runtime/<adapter>-<platform>/node_modules/.bin/<executable>`.
+const CLANKY_MANAGED_RUNTIME_RE = /^(.*\/runtime\/([a-z0-9]+)-[^/]+)\/node_modules\//;
 
-export function isManagedCodexRuntimeInstall(
-  probe: Pick<WorkerBinaryProbeResult, "executablePath" | "realExecutablePath">,
-): boolean {
-  const target = probe.realExecutablePath ?? probe.executablePath;
-  return typeof target === "string" && CLANKY_MANAGED_CODEX_RUNTIME_RE.test(target);
-}
-
-export function getNativeProviderUpdateUnsupportedReason(
+export function resolveManagedRuntimePrefix(
   adapter: HarnessAdapter,
-  probe: Pick<WorkerBinaryProbeResult, "installed" | "executablePath" | "realExecutablePath">,
+  probe: Pick<WorkerBinaryProbeResult, "executablePath" | "realExecutablePath">,
 ): string | null {
-  if (!probe.installed) {
+  const target = probe.realExecutablePath ?? probe.executablePath;
+  if (typeof target !== "string") {
     return null;
   }
-  if (adapter === "codex" && isManagedCodexRuntimeInstall(probe)) {
-    return "In-place updates are disabled for Codex in a Clanky managed runtime because 'codex update' targets the global npm installation.";
+  const match = CLANKY_MANAGED_RUNTIME_RE.exec(target);
+  if (!match || match[2] !== adapter) {
+    return null;
   }
-  return null;
+  return match[1]!;
 }
 
 // eslint-disable-next-line no-control-regex
@@ -110,20 +120,28 @@ export function compareProviderBinaryStatus(
   }
 }
 
-export function buildNativeProviderUpdatePlan(
+export function buildProviderUpdatePlan(
   adapter: HarnessAdapter,
   probe: Pick<WorkerBinaryProbeResult, "installed" | "executablePath" | "realExecutablePath">,
-): ProviderBinaryNativeUpdatePlan | null {
+): ProviderBinaryUpdatePlan | null {
   if (!probe.installed || !probe.executablePath) {
     return null;
   }
-  if (getNativeProviderUpdateUnsupportedReason(adapter, probe)) {
-    return null;
-  }
   const spec = PROVIDER_BINARY_SPECS[adapter];
+  const managedPrefix = resolveManagedRuntimePrefix(adapter, probe);
+  if (managedPrefix) {
+    return {
+      kind: "managed-npm",
+      prefixDir: managedPrefix,
+      npmPackage: spec.npmPackage,
+      executableName: spec.managedExecutable,
+      displayCommand: `npm install ${spec.npmPackage}@latest`,
+    };
+  }
   const executableBase = pathPosix.basename(probe.executablePath);
   const displayCommand = [executableBase, ...spec.nativeUpdateArgs].join(" ");
   return {
+    kind: "native",
     executablePath: probe.executablePath,
     args: spec.nativeUpdateArgs,
     displayCommand,
