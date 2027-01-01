@@ -23,7 +23,9 @@ import { join, resolve } from "node:path";
 import { createBaseSchema } from "../src/persistence/base-schema";
 import { migrateControllerRelaySigningKey } from "../src/persistence/controller-relay-pairing";
 import { closeDatabase, initializeDatabase } from "../src/persistence/database";
+import { listPendingWorkerRevocations } from "../src/persistence/mesh";
 import { getMeshNodeFingerprint } from "../src/persistence/mesh-node-identity";
+import { MeshManager, PENDING_WORKER_REVOCATION_TTL_MS } from "../src/core/mesh-manager";
 import {
   BASELINE_SCHEMA_VERSION,
   getSchemaVersion,
@@ -941,6 +943,9 @@ async function runPopulatedV110Scenario(): Promise<void> {
       const expectedColumns: Array<[string, string]> = [
         ["mesh_worker_registrations", "controller_key_confirmed_fingerprint"],
         ["mesh_worker_registrations", "display_name"],
+        ["mesh_worker_revocations", "created_at"],
+        ["mesh_worker_revocations", "attempts"],
+        ["mesh_worker_revocations", "next_attempt_at"],
         ["mesh_controller_grants", "worker_key_confirmed_fingerprint"],
         ["mesh_controller_relays", "controller_key_confirmed_fingerprint"],
         ["collaboration_guests", "controller_key_confirmed_fingerprint"],
@@ -1001,6 +1006,110 @@ async function runPopulatedV110Scenario(): Promise<void> {
       assert(
         migratedRelay !== null && migratedRelay.relayFingerprint === nextRelayFingerprint,
         "[v110->latest] migrateControllerRelaySigningKey did not persist the new relay fingerprint",
+      );
+
+      // Verify pending worker revocation lifecycle: unsupported protocol discard,
+      // removed-relay discard, TTL expiry, backoff skipping, and transient relay startup preservation.
+      const manager = new MeshManager();
+      await manager.retryWorkerRevocations("owner-1");
+      assert(
+        (await listPendingWorkerRevocations("owner-1")).length === 0,
+        "[v110->latest] legacy unsupported-protocol revocation rev-1 should be discarded",
+      );
+
+      const seededDb = new Database(dbPath);
+      try {
+        const baseWorker = seededDb
+          .query("SELECT * FROM mesh_worker_registrations WHERE worker_node_id = 'worker-1'")
+          .get() as Record<string, unknown>;
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const expiredIso = new Date(nowMs - PENDING_WORKER_REVOCATION_TTL_MS - 60_000).toISOString();
+        const futureIso = new Date(nowMs + 60 * 60_000).toISOString();
+        const validV9 = {
+          ...baseWorker,
+          worker_supported_protocol_versions_json: "[9,8]",
+          worker_preferred_protocol_version: 9,
+          worker_negotiated_protocol_version: 9,
+          grant_status: "revoked",
+        };
+        const insertRevocation = seededDb.query(`
+          INSERT INTO mesh_worker_revocations (
+            id, local_user_id, worker_node_id, registration_json, created_at, attempts, next_attempt_at
+          ) VALUES (?, 'owner-1', ?, ?, ?, ?, ?)
+        `);
+        insertRevocation.run(
+          "rev-expired",
+          "worker-expired",
+          JSON.stringify({ ...validV9, worker_node_id: "worker-expired" }),
+          expiredIso,
+          3,
+          futureIso,
+        );
+        insertRevocation.run(
+          "rev-removed-relay",
+          "worker-removed-relay",
+          JSON.stringify({
+            ...validV9,
+            worker_node_id: "worker-removed-relay",
+            route_kind: "relay",
+            relay_url: "https://removed-relay.example.test",
+            relay_fingerprint: "sha256:removed",
+          }),
+          nowIso,
+          1,
+          futureIso,
+        );
+        insertRevocation.run(
+          "rev-backed-off",
+          "worker-backed-off",
+          JSON.stringify({
+            ...validV9,
+            worker_node_id: "worker-backed-off",
+            route_kind: "relay",
+            relay_url: "https://relay.example.test",
+            relay_fingerprint: nextRelayFingerprint,
+          }),
+          nowIso,
+          2,
+          futureIso,
+        );
+        insertRevocation.run(
+          "rev-transient-relay",
+          "worker-transient-relay",
+          JSON.stringify({
+            ...validV9,
+            worker_node_id: "worker-transient-relay",
+            route_kind: "relay",
+            relay_url: "https://relay.example.test",
+            relay_fingerprint: nextRelayFingerprint,
+          }),
+          nowIso,
+          0,
+          null,
+        );
+        // Paired relay exists but has not negotiated a current generation yet (startup transient).
+        seededDb.run(
+          "UPDATE mesh_controller_relays SET relay_negotiated_protocol_version = 7, relay_supported_protocol_versions_json = '[7]' WHERE name = 'primary'",
+        );
+      } finally {
+        seededDb.close();
+      }
+
+      const retryNowMs = Date.now();
+      await manager.retryWorkerRevocations("owner-1", undefined, retryNowMs);
+      const remaining = await listPendingWorkerRevocations("owner-1");
+      const remainingIds = remaining.map((item) => item.id).sort();
+      deepStrictEqual(remainingIds, ["rev-backed-off", "rev-transient-relay"]);
+      const transientNotice = remaining.find((item) => item.id === "rev-transient-relay")!;
+      assert(
+        transientNotice.attempts === 1 && transientNotice.nextAttemptAt !== null && Date.parse(transientNotice.nextAttemptAt) > retryNowMs,
+        "[v110->latest] transient relay startup failure should back off instead of discarding",
+      );
+      const backedOffNotice = remaining.find((item) => item.id === "rev-backed-off")!;
+      assert(
+        backedOffNotice.attempts === 2,
+        "[v110->latest] backed-off revocation should be skipped before next_attempt_at",
       );
     }
 

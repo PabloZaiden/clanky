@@ -3,6 +3,7 @@
  */
 import type { MeshPeerRoute, MeshRouteSecurity, MeshWorkerRegistration } from "@/shared/mesh";
 import {
+  MESH_SUPPORTED_PROTOCOL_VERSIONS,
   meshTransportProtocolVersions,
   isSupportedMeshProtocolVersion,
   negotiateMeshProtocolVersion,
@@ -31,6 +32,40 @@ export async function meshWorkerRouteVersion(worker: MeshWorkerRegistration): Pr
   );
   if (!version) throw new DomainError("mesh_execution_protocol_mismatch", "The Mesh route has no mutually supported generation.");
   return version;
+}
+
+export type UndeliverableWorkerRevocationReason =
+  | "unsupported_worker_protocol"
+  | "unsupported_transport"
+  | "relay_pairing_removed";
+
+/**
+ * Classifies pending worker revocations that can never be delivered by this
+ * controller, while treating paired relays whose generation has not yet been
+ * negotiated during startup as transient.
+ */
+export async function findUndeliverableWorkerRevocationReason(
+  worker: MeshWorkerRegistration,
+): Promise<UndeliverableWorkerRevocationReason | null> {
+  if (!negotiateMeshProtocolVersion(MESH_SUPPORTED_PROTOCOL_VERSIONS, worker.workerSupportedProtocolVersions ?? [])) {
+    return "unsupported_worker_protocol";
+  }
+  const endpoint = worker.route.kind === "direct" ? worker.route.endpoint : worker.route.relayUrl;
+  if (meshTransportProtocolVersions(endpoint).length === 0) {
+    return "unsupported_transport";
+  }
+  const route = worker.route;
+  if (route.kind === "relay") {
+    const pairing = (await listControllerRelayPairings()).find(
+      (candidate) =>
+        candidate.relayUrl === route.relayUrl
+        && candidate.relayFingerprint === route.relayFingerprint,
+    );
+    if (!pairing) {
+      return "relay_pairing_removed";
+    }
+  }
+  return null;
 }
 
 export async function meshWorkerRouteSecurity(worker: MeshWorkerRegistration): Promise<MeshRouteSecurity> {
