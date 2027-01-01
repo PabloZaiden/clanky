@@ -104,7 +104,7 @@ try {
   })()), createWriteStream(image, { flags: "wx", mode: 0o755 }));
   const digest = await checksum(image);
   if (signing) {
-    await run(["bun", "x", "--package", "@tauri-apps/cli@2.12.6", "tauri", "signer", "sign", "--app-version", updateVersion, image], root, process.env);
+    await run(["bun", "x", "--package", "@tauri-apps/cli@2.13.1", "tauri", "signer", "sign", "--app-version", updateVersion, image], root, process.env);
     const publicKey = join(stage, "minisign.pub");
     const signature = join(stage, "appimage.minisig");
     await Bun.write(publicKey, Buffer.from(process.env["CLANKY_LINUX_UPDATE_PUBLIC_KEY"]!.trim(), "base64"));

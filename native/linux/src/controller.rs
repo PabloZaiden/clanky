@@ -414,9 +414,7 @@ fn health_client(certificate: Option<&[u8]>) -> DesktopResult<reqwest::blocking:
         // The managed certificate is both the authority and the server identity.
         let certificate = reqwest::Certificate::from_pem(pem)
             .map_err(|error| format!("Cannot trust the local certificate: {error}"))?;
-        client = client
-            .tls_built_in_root_certs(false)
-            .add_root_certificate(certificate);
+        client = client.tls_certs_only([certificate]);
     }
     client.build().map_err(|error| error.to_string())
 }
