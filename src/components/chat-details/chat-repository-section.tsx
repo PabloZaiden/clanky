@@ -1,10 +1,11 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useLiveQuery, useToast } from "@pablozaiden/webapp/web";
 import type { ChatRepositoryContext } from "@/contracts";
 import { CLANKY_REALTIME_RESOURCES } from "@/shared";
 import { apiRequest } from "../../lib/api-client";
 import { SNAPSHOT_REQUEST_TIMEOUT_MS } from "../../lib/request-lifecycle";
 import { PULL_REQUEST_STATE_COLORS, PullRequestIcon } from "../common/Icons";
+import { githubReferencesStore } from "../log-viewer/github-references-store";
 import { writeTextToClipboard } from "../../utils/clipboard";
 
 export function ChatRepositorySection({
@@ -43,6 +44,20 @@ export function ChatRepositorySection({
     };
   }, [onRegisterRefresh, refresh]);
   const repository = query.data;
+  const lastSyncedPullRequestRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const pr = repository?.pullRequest;
+    if (!pr) {
+      lastSyncedPullRequestRef.current = null;
+      return;
+    }
+    const signature = `${pr.url.toLowerCase()}\0${pr.state}`;
+    if (lastSyncedPullRequestRef.current === signature) {
+      return;
+    }
+    lastSyncedPullRequestRef.current = signature;
+    githubReferencesStore.syncPullRequests([pr]);
+  }, [repository?.pullRequest]);
   async function copyBranch(): Promise<void> {
     if (!repository?.branch) return;
     try {
