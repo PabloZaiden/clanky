@@ -10,15 +10,36 @@ import type { HarnessConversationBinding } from "@/shared/harness-control";
 
 export const GROK_ACP_PROTOCOL_VERSION = 1;
 
+export interface GrokReasoningEffortOptionWire {
+  id?: string;
+  value?: string;
+  label?: string;
+  description?: string;
+  default?: boolean;
+}
+
+export interface GrokModelMetaWire {
+  totalContextTokens?: number;
+  contextWindow?: number;
+  contextWindows?: number[];
+  maxOutputTokens?: number;
+  supportsReasoningEffort?: boolean;
+  reasoningEffort?: string;
+  defaultReasoningEffort?: string;
+  reasoningEfforts?: Array<string | GrokReasoningEffortOptionWire>;
+  [key: string]: unknown;
+}
+
 export interface GrokModelInfoWire {
   modelId: string;
   name?: string;
   description?: string;
-  reasoningEfforts?: string[];
+  reasoningEfforts?: Array<string | GrokReasoningEffortOptionWire>;
   defaultReasoningEffort?: string;
   contextWindow?: number;
   contextWindows?: number[];
   maxOutputTokens?: number;
+  _meta?: GrokModelMetaWire;
 }
 
 export interface GrokModelStateWire {
@@ -171,6 +192,15 @@ export interface GrokUsageCountersWire {
   modelUsage?: Record<string, GrokUsageCountersWire>;
 }
 
+export interface GrokSessionStateSummaryWire {
+  info?: { id?: string; cwd?: string };
+  session_summary?: string;
+  created_at?: string;
+  updated_at?: string;
+  current_model_id?: string;
+  [key: string]: unknown;
+}
+
 export interface GrokSessionStateResponse {
   sessionId?: string;
   parentSessionId?: string;
@@ -182,6 +212,7 @@ export interface GrokSessionStateResponse {
   status?: string;
   createdAt?: string;
   updatedAt?: string;
+  summary?: GrokSessionStateSummaryWire;
   usage?: {
     session?: GrokUsageCountersWire;
     turns?: Array<GrokUsageCountersWire & { turnId?: string }>;

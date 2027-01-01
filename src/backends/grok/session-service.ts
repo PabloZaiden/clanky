@@ -239,6 +239,7 @@ export class GrokSessionService {
   readonly secrets: SecretCoordinator;
   private readonly sessions = new Map<string, GrokSessionRecord>();
   private readonly sdkServerToSession = new Map<string, { sessionId: string; kind: "control" | "secrets" }>();
+  private readonly pendingSdkServers = new Map<string, { mcp: SessionMcpRegistration; kind: "control" | "secrets" }>();
   private readonly subagentToRoot = new Map<string, string>();
   private readonly env?: NodeJS.ProcessEnv;
   private readonly controlTools?: ClankyControlToolService;
@@ -277,6 +278,7 @@ export class GrokSessionService {
     }
     this.sessions.clear();
     this.sdkServerToSession.clear();
+    this.pendingSdkServers.clear();
     this.subagentToRoot.clear();
   }
 
@@ -614,85 +616,94 @@ export class GrokSessionService {
       includeHook,
     });
 
-    let created: GrokSessionNewResult;
+    // Register SDK MCP servers before `session/new` because Grok probes them (`server/discover`) during creation.
+    const cleanupPendingSdk = this.registerPendingSdkServers(prepared.mcpRegistration);
+    let registered = false;
     try {
-      created = await this.runtime.rpc.request<GrokSessionNewResult>("session/new", {
-        cwd: options.directory,
-        mcpServers: prepared.wireMcpServers,
-        _meta: meta,
-      });
-    } catch (error) {
-      await prepared.stagedSkills?.cleanup();
-      throw mapGrokError(error);
-    }
-
-    const sessionId = created.sessionId;
-    if (!sessionId) {
-      await prepared.stagedSkills?.cleanup();
-      throw new HarnessError("harness_request_failed", "Grok did not return a sessionId.");
-    }
-
-    if (created.models) this.catalog.updateFromModelState(created.models);
-    if (created.configOptions) this.catalog.updateFromConfigOptions(created.configOptions);
-
-    let activeModel = created.configOptions?.find((opt) => opt.id === "model" || opt.category === "model")?.currentValue
-      ?? created.models?.currentModelId
-      ?? this.catalog.getDefaultModelId();
-    const activeEffort = created.configOptions?.find((opt) => opt.id === "reasoning_effort" || opt.category === "thought_level")?.currentValue;
-    let latestWireOptions = created.configOptions;
-
-    if (options.model && options.model !== activeModel) {
+      let created: GrokSessionNewResult;
       try {
-        const res = await this.applyConfigOption(sessionId, "model", options.model);
-        activeModel = options.model;
-        if (res) latestWireOptions = res;
+        created = await this.runtime.rpc.request<GrokSessionNewResult>("session/new", {
+          cwd: options.directory,
+          mcpServers: prepared.wireMcpServers,
+          _meta: meta,
+        });
       } catch (error) {
-        log.warn("Failed setting initial Grok model", { sessionId, model: options.model, error: String(error) });
+        throw mapGrokError(error);
+      }
+
+      const sessionId = created.sessionId;
+      if (!sessionId) {
+        throw new HarnessError("harness_request_failed", "Grok did not return a sessionId.");
+      }
+
+      if (created.models) this.catalog.updateFromModelState(created.models);
+      if (created.configOptions) this.catalog.updateFromConfigOptions(created.configOptions);
+
+      let activeModel = created.configOptions?.find((opt) => opt.id === "model" || opt.category === "model")?.currentValue
+        ?? created.models?.currentModelId
+        ?? this.catalog.getDefaultModelId();
+      const activeEffort = created.configOptions?.find((opt) => opt.id === "reasoning_effort" || opt.category === "thought_level")?.currentValue;
+      let latestWireOptions = created.configOptions;
+
+      if (options.model && options.model !== activeModel) {
+        try {
+          const res = await this.applyConfigOption(sessionId, "model", options.model);
+          activeModel = options.model;
+          if (res) latestWireOptions = res;
+        } catch (error) {
+          log.warn("Failed setting initial Grok model", { sessionId, model: options.model, error: String(error) });
+        }
+      }
+
+      const binding: HarnessConversationBinding = {
+        adapter: "grok",
+        nativeId: sessionId,
+        ownerId: options.ownership?.ownerId ?? "local",
+        contextId: options.ownership?.contextId ?? sessionId,
+        directory: options.directory,
+        ...(options.ownership?.executionHost ? { executionHost: options.ownership.executionHost } : {}),
+        ...(options.ownership?.questionPolicy ? { questionPolicy: options.ownership.questionPolicy } : {}),
+        ...(options.ownership?.secretFiles !== undefined ? { secretFiles: options.ownership.secretFiles } : {}),
+      };
+      await writeGrokBinding(binding, this.env);
+
+      const configOptions = this.catalog.buildConfigOptions(activeModel, activeEffort, latestWireOptions);
+      const info: AgentSession & { binding: HarnessConversationBinding } = {
+        id: sessionId,
+        binding,
+        continuity: "live",
+        title: options.title,
+        createdAt: new Date().toISOString(),
+        model: activeModel,
+        configOptions,
+      };
+
+      const record: GrokSessionRecord = {
+        info,
+        directory: options.directory,
+        model: activeModel,
+        reasoningEffort: activeEffort,
+        translator: new GrokEventTranslator(sessionId),
+        stagedSkills: prepared.stagedSkills,
+        mcp: prepared.mcpRegistration,
+        subagents: new Map(),
+        nativeProcessing: false,
+        historyMessageCounterSeeded: true,
+        pendingSecretCallers: [],
+        receivedInputs: new Set(),
+        limitsFetchedAt: 0,
+        limitsDirty: true,
+      };
+
+      this.registerSession(record);
+      registered = true;
+      return info;
+    } finally {
+      cleanupPendingSdk();
+      if (!registered) {
+        await prepared.stagedSkills?.cleanup();
       }
     }
-
-    const binding: HarnessConversationBinding = {
-      adapter: "grok",
-      nativeId: sessionId,
-      ownerId: options.ownership?.ownerId ?? "local",
-      contextId: options.ownership?.contextId ?? sessionId,
-      directory: options.directory,
-      ...(options.ownership?.executionHost ? { executionHost: options.ownership.executionHost } : {}),
-      ...(options.ownership?.questionPolicy ? { questionPolicy: options.ownership.questionPolicy } : {}),
-      ...(options.ownership?.secretFiles !== undefined ? { secretFiles: options.ownership.secretFiles } : {}),
-    };
-    await writeGrokBinding(binding, this.env);
-
-    const configOptions = this.catalog.buildConfigOptions(activeModel, activeEffort, latestWireOptions);
-    const info: AgentSession & { binding: HarnessConversationBinding } = {
-      id: sessionId,
-      binding,
-      continuity: "live",
-      title: options.title,
-      createdAt: new Date().toISOString(),
-      model: activeModel,
-      configOptions,
-    };
-
-    const record: GrokSessionRecord = {
-      info,
-      directory: options.directory,
-      model: activeModel,
-      reasoningEffort: activeEffort,
-      translator: new GrokEventTranslator(sessionId),
-      stagedSkills: prepared.stagedSkills,
-      mcp: prepared.mcpRegistration,
-      subagents: new Map(),
-      nativeProcessing: false,
-      historyMessageCounterSeeded: true,
-      pendingSecretCallers: [],
-      receivedInputs: new Set(),
-      limitsFetchedAt: 0,
-      limitsDirty: true,
-    };
-
-    this.registerSession(record);
-    return info;
   }
 
   async resume(
@@ -730,81 +741,91 @@ export class GrokSessionService {
       includeHook,
     });
 
-    let loaded: GrokSessionLoadResult;
+    const cleanupPendingSdk = this.registerPendingSdkServers(prepared.mcpRegistration);
+    let registered = false;
     try {
-      loaded = await this.runtime.rpc.request<GrokSessionLoadResult>("session/load", {
-        sessionId: binding.nativeId,
-        cwd: binding.directory,
-        mcpServers: prepared.wireMcpServers,
-        _meta: meta,
-      });
-    } catch (error) {
-      await prepared.stagedSkills?.cleanup();
-      throw mapGrokError(error);
+      let loaded: GrokSessionLoadResult;
+      try {
+        loaded = await this.runtime.rpc.request<GrokSessionLoadResult>("session/load", {
+          sessionId: binding.nativeId,
+          cwd: binding.directory,
+          mcpServers: prepared.wireMcpServers,
+          _meta: meta,
+        });
+      } catch (error) {
+        throw mapGrokError(error);
+      }
+
+      if (loaded?.models) this.catalog.updateFromModelState(loaded.models);
+      if (loaded?.configOptions) this.catalog.updateFromConfigOptions(loaded.configOptions);
+
+      let state: GrokSessionStateResponse | undefined;
+      try {
+        state = await this.runtime.rpc.request<GrokSessionStateResponse>("_x.ai/session/state", {
+          sessionId: binding.nativeId,
+          cwd: binding.directory,
+        });
+      } catch {
+        // State query is best-effort during resume.
+      }
+
+      const activeModel = loaded?.configOptions?.find((opt) => opt.id === "model" || opt.category === "model")?.currentValue
+        ?? state?.currentModelId
+        ?? state?.summary?.current_model_id
+        ?? state?.model
+        ?? this.catalog.getDefaultModelId();
+      const activeEffort = loaded?.configOptions?.find((opt) => opt.id === "reasoning_effort" || opt.category === "thought_level")?.currentValue
+        ?? state?.reasoningEffort;
+      const configOptions = this.catalog.buildConfigOptions(activeModel, activeEffort, loaded?.configOptions);
+
+      const info: AgentSession & { binding: HarnessConversationBinding } = {
+        id: binding.nativeId,
+        binding,
+        continuity: "cold",
+        title: state?.title ?? state?.summary?.session_summary,
+        createdAt: state?.createdAt ?? state?.summary?.created_at ?? new Date().toISOString(),
+        model: activeModel,
+        configOptions,
+      };
+
+      const persistedDescendants = await readGrokDescendants(binding.nativeId, this.env);
+      const stateStatus = typeof state?.status === "string" ? state.status.trim().toLowerCase() : "";
+      const nativeProcessing = stateStatus === "running"
+        || stateStatus === "busy"
+        || stateStatus === "active"
+        || stateStatus === "in_progress";
+
+      const record: GrokSessionRecord = {
+        info,
+        directory: binding.directory,
+        model: activeModel,
+        reasoningEffort: activeEffort,
+        translator: new GrokEventTranslator(binding.nativeId),
+        stagedSkills: prepared.stagedSkills,
+        mcp: prepared.mcpRegistration,
+        subagents: new Map(),
+        nativeProcessing,
+        historyMessageCounterSeeded: false,
+        pendingSecretCallers: [],
+        receivedInputs: new Set(),
+        usage: state ? mapUsageSnapshot(binding.nativeId, state, undefined) : undefined,
+        limitsFetchedAt: 0,
+        limitsDirty: true,
+      };
+
+      for (const descendant of persistedDescendants) {
+        this.registerRestoredSubagent(record, descendant.id, descendant.parentId, descendant.description);
+      }
+
+      this.registerSession(record);
+      registered = true;
+      return info;
+    } finally {
+      cleanupPendingSdk();
+      if (!registered) {
+        await prepared.stagedSkills?.cleanup();
+      }
     }
-
-    if (loaded?.models) this.catalog.updateFromModelState(loaded.models);
-    if (loaded?.configOptions) this.catalog.updateFromConfigOptions(loaded.configOptions);
-
-    let state: GrokSessionStateResponse | undefined;
-    try {
-      state = await this.runtime.rpc.request<GrokSessionStateResponse>("_x.ai/session/state", {
-        sessionId: binding.nativeId,
-        cwd: binding.directory,
-      });
-    } catch {
-      // State query is best-effort during resume.
-    }
-
-    const activeModel = loaded?.configOptions?.find((opt) => opt.id === "model" || opt.category === "model")?.currentValue
-      ?? state?.currentModelId
-      ?? state?.model
-      ?? this.catalog.getDefaultModelId();
-    const activeEffort = loaded?.configOptions?.find((opt) => opt.id === "reasoning_effort" || opt.category === "thought_level")?.currentValue
-      ?? state?.reasoningEffort;
-    const configOptions = this.catalog.buildConfigOptions(activeModel, activeEffort, loaded?.configOptions);
-
-    const info: AgentSession & { binding: HarnessConversationBinding } = {
-      id: binding.nativeId,
-      binding,
-      continuity: "cold",
-      title: state?.title,
-      createdAt: state?.createdAt ?? new Date().toISOString(),
-      model: activeModel,
-      configOptions,
-    };
-
-    const persistedDescendants = await readGrokDescendants(binding.nativeId, this.env);
-    const stateStatus = typeof state?.status === "string" ? state.status.trim().toLowerCase() : "";
-    const nativeProcessing = stateStatus === "running"
-      || stateStatus === "busy"
-      || stateStatus === "active"
-      || stateStatus === "in_progress";
-
-    const record: GrokSessionRecord = {
-      info,
-      directory: binding.directory,
-      model: activeModel,
-      reasoningEffort: activeEffort,
-      translator: new GrokEventTranslator(binding.nativeId),
-      stagedSkills: prepared.stagedSkills,
-      mcp: prepared.mcpRegistration,
-      subagents: new Map(),
-      nativeProcessing,
-      historyMessageCounterSeeded: false,
-      pendingSecretCallers: [],
-      receivedInputs: new Set(),
-      usage: state ? mapUsageSnapshot(binding.nativeId, state, undefined) : undefined,
-      limitsFetchedAt: 0,
-      limitsDirty: true,
-    };
-
-    for (const descendant of persistedDescendants) {
-      this.registerRestoredSubagent(record, descendant.id, descendant.parentId, descendant.description);
-    }
-
-    this.registerSession(record);
-    return info;
   }
 
   async fork(sourceSessionId: string, options: ForkSessionOptions): Promise<AgentSession> {
@@ -1021,9 +1042,12 @@ export class GrokSessionService {
     let wireOptions: ReturnType<typeof this.applyConfigOption> extends Promise<infer T> ? T : undefined;
     if (effort) {
       wireOptions = await this.applyConfigOption(sessionId, "reasoning_effort", effort);
-    } else if (!model || model.reasoningEfforts.length > 0 || model.defaultReasoningEffort) {
-      const nativeDefault = model?.defaultReasoningEffort ?? "";
-      wireOptions = await this.applyConfigOption(sessionId, "reasoning_effort", nativeDefault);
+    } else {
+      // Grok rejects empty `reasoning_effort`; only reset when the model advertises a native default.
+      const nativeDefault = model?.defaultReasoningEffort;
+      if (nativeDefault) {
+        wireOptions = await this.applyConfigOption(sessionId, "reasoning_effort", nativeDefault);
+      }
     }
     session.reasoningEffort = effort;
     const configOptions = this.catalog.buildConfigOptions(session.model, session.reasoningEffort, wireOptions);
@@ -1042,7 +1066,7 @@ export class GrokSessionService {
         {
           sessionId,
           configId,
-          value: { value },
+          value,
         },
       );
       if (response?.configOptions) {
@@ -1162,6 +1186,23 @@ export class GrokSessionService {
     return this.sessions.get(sessionId)?.receivedInputs.has(inputId) ?? false;
   }
 
+  private registerPendingSdkServers(mcp: SessionMcpRegistration): () => void {
+    const ids: string[] = [];
+    if (mcp.controlServerId) {
+      this.pendingSdkServers.set(mcp.controlServerId, { mcp, kind: "control" });
+      ids.push(mcp.controlServerId);
+    }
+    if (mcp.secretsServerId) {
+      this.pendingSdkServers.set(mcp.secretsServerId, { mcp, kind: "secrets" });
+      ids.push(mcp.secretsServerId);
+    }
+    return () => {
+      for (const id of ids) {
+        this.pendingSdkServers.delete(id);
+      }
+    };
+  }
+
   private registerSession(record: GrokSessionRecord): void {
     this.sessions.set(record.info.id, record);
     if (record.mcp.controlServerId) {
@@ -1263,6 +1304,13 @@ export class GrokSessionService {
   private handleNotification(notification: GrokNotification): void {
     const params = isRecord(notification.params) ? notification.params : undefined;
     if (!params) return;
+
+    if (notification.method === "_x.ai/models/update") {
+      if (Array.isArray(params["availableModels"]) || typeof params["currentModelId"] === "string") {
+        this.catalog.updateFromModelState(params as GrokSessionNewResult["models"]);
+      }
+      return;
+    }
 
     if (
       notification.method === "session/update"
@@ -1414,8 +1462,11 @@ export class GrokSessionService {
         };
       }
       if (mcpTool.name === SECRET_TOOL_NAME) {
+        const unwrappedInput = isRecord(toolInput) && isRecord(toolInput["tool_input"])
+          ? toolInput["tool_input"]
+          : toolInput;
         root.pendingSecretCallers.push({
-          argsKey: secretCallArgsKey(toolInput),
+          argsKey: secretCallArgsKey(unwrappedInput),
           interactivePromptAllowed: isKnownRootCaller,
         });
         if (root.pendingSecretCallers.length > 64) {
@@ -1474,11 +1525,19 @@ export class GrokSessionService {
 
     const registration = this.sdkServerToSession.get(serverId);
     const session = registration ? this.sessions.get(registration.sessionId) : undefined;
-    if (!registration || !session) {
+    const pending = !session ? this.pendingSdkServers.get(serverId) : undefined;
+    const resolvedKind = registration?.kind ?? pending?.kind;
+    const resolvedMcp = session?.mcp ?? pending?.mcp;
+    if (!resolvedKind || !resolvedMcp) {
       return { jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown SDK MCP server '${serverId}'.` } };
     }
 
     switch (method) {
+      case "server/discover":
+      case "notifications/initialized":
+      case "ping":
+        return { jsonrpc: "2.0", id, result: {} };
+
       case "initialize": {
         const protocolVersion = typeof params["protocolVersion"] === "string"
           ? params["protocolVersion"]
@@ -1490,20 +1549,17 @@ export class GrokSessionService {
             protocolVersion,
             capabilities: { tools: {} },
             serverInfo: {
-              name: registration.kind === "control" ? CONTROL_MCP_SERVER_NAME : SECRETS_MCP_SERVER_NAME,
+              name: resolvedKind === "control" ? CONTROL_MCP_SERVER_NAME : SECRETS_MCP_SERVER_NAME,
               version: "1.0.0",
             },
           },
         };
       }
 
-      case "ping":
-        return { jsonrpc: "2.0", id, result: {} };
-
       case "tools/list": {
-        const tools = registration.kind === "control"
-          ? session.mcp.controlTools
-          : session.mcp.secretTools;
+        const tools = resolvedKind === "control"
+          ? resolvedMcp.controlTools
+          : resolvedMcp.secretTools;
         return {
           jsonrpc: "2.0",
           id,
@@ -1518,6 +1574,9 @@ export class GrokSessionService {
       }
 
       case "tools/call": {
+        if (!session) {
+          return { jsonrpc: "2.0", id, error: { code: -32602, message: `SDK MCP server '${serverId}' is not ready yet.` } };
+        }
         const name = typeof params["name"] === "string" ? params["name"] : "";
         const args = params["arguments"] ?? {};
         const turnSignal = session.activeTurn
@@ -1525,7 +1584,7 @@ export class GrokSessionService {
           : signal;
 
         try {
-          if (registration.kind === "control") {
+          if (resolvedKind === "control") {
             if (!this.controlTools || !session.mcp.controlTools.some((tool) => tool.name === name)) {
               return { jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown control tool: ${name}` } };
             }

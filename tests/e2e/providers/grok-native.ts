@@ -92,19 +92,32 @@ const MODELS = [
     modelId: "grok-4",
     name: "Grok 4",
     description: "Flagship Grok reasoning model",
-    reasoningEfforts: ["low", "medium", "high"],
-    defaultReasoningEffort: "medium",
-    contextWindow: 256_000,
-    maxOutputTokens: 32_768,
+    _meta: {
+      totalContextTokens: 256_000,
+      maxOutputTokens: 32_768,
+      supportsReasoningEffort: true,
+      reasoningEffort: "medium",
+      reasoningEfforts: [
+        { id: "low", value: "low", label: "Low", default: false },
+        { id: "medium", value: "medium", label: "Medium", default: true },
+        { id: "high", value: "high", label: "High", default: false },
+      ],
+    },
   },
   {
     modelId: "grok-4-fast",
     name: "Grok 4 Fast",
     description: "Fast Grok coding model",
-    reasoningEfforts: ["low", "high"],
-    defaultReasoningEffort: "low",
-    contextWindow: 256_000,
-    maxOutputTokens: 16_384,
+    _meta: {
+      totalContextTokens: 256_000,
+      maxOutputTokens: 16_384,
+      supportsReasoningEffort: true,
+      reasoningEffort: "low",
+      reasoningEfforts: [
+        { id: "low", value: "low", label: "Low", default: true },
+        { id: "high", value: "high", label: "High", default: false },
+      ],
+    },
   },
 ];
 
@@ -714,16 +727,52 @@ for await (const rawLine of rl) {
         updates: [],
       };
       activeSessions.set(sessionId, session);
-      await saveSession(session);
-      sendJson({
-        jsonrpc: "2.0",
-        id,
-        result: {
-          sessionId,
-          configOptions: buildConfigOptions(session.model, session.reasoningEffort),
-          models: { currentModelId: session.model, availableModels: MODELS },
-        },
-      });
+      void (async () => {
+        try {
+          await saveSession(session);
+          // Match real `grok` behavior: discover SDK MCP servers during `session/new` before returning `sessionId`.
+          for (const srv of sdkServers) {
+            const discoverResponse = await sendReverseRequest("_x.ai/mcp/sdk_call", {
+              serverId: srv.serverId,
+              message: { jsonrpc: "2.0", id: 0, method: "server/discover", params: {} },
+            });
+            const nestedError = discoverResponse && typeof discoverResponse === "object"
+              ? (discoverResponse as { error?: { code?: number; message?: string } }).error
+              : undefined;
+            if (nestedError) {
+              activeSessions.delete(sessionId);
+              sendJson({
+                jsonrpc: "2.0",
+                id,
+                error: {
+                  code: typeof nestedError.code === "number" ? nestedError.code : -32603,
+                  message: nestedError.message ?? `SDK MCP discovery failed for ${srv.serverId}`,
+                },
+              });
+              return;
+            }
+          }
+          sendJson({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              sessionId,
+              configOptions: buildConfigOptions(session.model, session.reasoningEffort),
+              models: { currentModelId: session.model, availableModels: MODELS },
+            },
+          });
+        } catch (error) {
+          activeSessions.delete(sessionId);
+          sendJson({
+            jsonrpc: "2.0",
+            id,
+            error: {
+              code: -32603,
+              message: error instanceof Error ? error.message : String(error),
+            },
+          });
+        }
+      })();
       break;
     }
 
@@ -805,13 +854,24 @@ for await (const rawLine of rl) {
       }
       const configId = String(params["configId"] ?? "");
       const rawVal = params["value"];
-      const value = typeof rawVal === "string"
-        ? rawVal
-        : rawVal && typeof rawVal === "object" && typeof (rawVal as Record<string, unknown>)["value"] === "string"
-          ? String((rawVal as Record<string, unknown>)["value"])
-          : "";
-      if (configId === "model" && value) session.model = value;
-      if (configId === "reasoning_effort") session.reasoningEffort = value;
+      if (typeof rawVal !== "string") {
+        sendJson({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32602, message: "Invalid params: data did not match any variant of untagged enum SessionConfigOptionValue" },
+        });
+        break;
+      }
+      if (configId === "reasoning_effort" && !["low", "medium", "high"].includes(rawVal)) {
+        sendJson({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32602, message: `Invalid params: unknown reasoning_effort value: ${rawVal}` },
+        });
+        break;
+      }
+      if (configId === "model" && rawVal) session.model = rawVal;
+      if (configId === "reasoning_effort") session.reasoningEffort = rawVal;
       await saveSession(session);
       sendJson({
         jsonrpc: "2.0",
@@ -852,7 +912,11 @@ for await (const rawLine of rl) {
           : extractPromptText(params["content"]);
       turn.interjections.push(content);
       turn.wakeInterject?.();
-      sendJson({ jsonrpc: "2.0", id, result: { accepted: true } });
+      sendJson({
+        jsonrpc: "2.0",
+        id,
+        result: { result: { status: "queued" } },
+      });
       break;
     }
 
@@ -890,13 +954,15 @@ for await (const rawLine of rl) {
         result: {
           sessionId: session.sessionId,
           ...(session.parentSessionId ? { parentSessionId: session.parentSessionId } : {}),
-          cwd: session.cwd,
-          title: session.title,
-          model: session.model,
-          reasoningEffort: session.reasoningEffort,
           status: activeTurns.has(sessionId) ? "running" : "idle",
-          createdAt: session.createdAt,
-          updatedAt: session.updatedAt,
+          reasoningEffort: session.reasoningEffort,
+          summary: {
+            info: { id: session.sessionId, cwd: session.cwd },
+            session_summary: session.title,
+            created_at: session.createdAt,
+            updated_at: session.updatedAt,
+            current_model_id: session.model,
+          },
           usage: {
             session: {
               inputTokens: 120,
@@ -925,11 +991,24 @@ for await (const rawLine of rl) {
         sendJson({ jsonrpc: "2.0", id, error: { code: -32001, message: `Session '${sessionId}' not found` } });
         break;
       }
+      const baseMs = Date.parse(session.createdAt) || Date.now();
       sendJson({
         jsonrpc: "2.0",
         id,
         result: {
-          updates: session.updates,
+          updates: session.updates.map((u, idx) => ({
+            timestamp: Math.floor((baseMs + idx * 10) / 1000),
+            timestamp_us: (baseMs + idx * 10) * 1000,
+            method: "session/update",
+            params: {
+              sessionId: session.sessionId,
+              update: u,
+              _meta: {
+                eventId: `${session.sessionId}-${idx + 1}`,
+                agentTimestampMs: baseMs + idx * 10,
+              },
+            },
+          })),
           nextCursor: null,
         },
       });

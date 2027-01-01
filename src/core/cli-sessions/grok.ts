@@ -21,6 +21,7 @@ import {
   type GrokSessionUpdatesResponse,
 } from "../../backends/grok/protocol";
 import { GrokEventTranslator } from "../../backends/grok/event-translator";
+import { unwrapGrokSessionUpdate } from "../../backends/grok/session-history";
 import { redactProviderImagePayloads } from "../../backends/provider-image-output";
 import { DomainError } from "../../domain/domain-error";
 import {
@@ -57,12 +58,7 @@ function translateGrokUpdatesToTranscript(
 
   for (const raw of updates) {
     if (!isRecord(raw)) continue;
-    const nested = isRecord(raw["update"]) ? raw["update"] : raw;
-    const timestamp = typeof raw["timestamp"] === "string"
-      ? raw["timestamp"]
-      : typeof nested["timestamp"] === "string"
-        ? nested["timestamp"]
-        : undefined;
+    const { update: nested, timestamp } = unwrapGrokSessionUpdate(raw);
     events.push(
       ...translator.translateUpdate(sessionId, nested, {
         timestamp,
@@ -218,17 +214,21 @@ export async function readGrokCliSession(
       cursor = next;
     }
 
-    const fallbackIso = optionalIsoTimestamp(state?.createdAt) ?? new Date().toISOString();
+    const stateCreatedAt = state?.createdAt ?? state?.summary?.created_at;
+    const stateUpdatedAt = state?.updatedAt ?? state?.summary?.updated_at ?? stateCreatedAt;
+    const stateTitle = state?.title ?? state?.summary?.session_summary;
+    const stateCwd = state?.cwd ?? state?.summary?.info?.cwd;
+    const fallbackIso = optionalIsoTimestamp(stateCreatedAt) ?? new Date().toISOString();
     const entries = translateGrokUpdatesToTranscript(operation.sessionId, updates, fallbackIso);
 
     const session: CliSessionSummary = {
       sessionId: operation.sessionId,
       provider: "grok",
-      title: deriveSessionTitle([state?.title], "Untitled Grok session"),
-      preview: normalizePreview(state?.title),
-      directory: state?.cwd || undefined,
-      createdAt: optionalIsoTimestamp(state?.createdAt),
-      updatedAt: optionalIsoTimestamp(state?.updatedAt ?? state?.createdAt),
+      title: deriveSessionTitle([stateTitle], "Untitled Grok session"),
+      preview: normalizePreview(stateTitle),
+      directory: stateCwd || undefined,
+      createdAt: optionalIsoTimestamp(stateCreatedAt),
+      updatedAt: optionalIsoTimestamp(stateUpdatedAt),
     };
 
     return buildReadCliSessionResult(session, entries, operation);

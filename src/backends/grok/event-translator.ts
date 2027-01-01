@@ -46,6 +46,10 @@ function extractTextContent(content: unknown): string {
 
 function extractToolName(update: Record<string, unknown>, fallback?: string): string {
   const meta = isRecord(update["_meta"]) ? update["_meta"] : undefined;
+  const xaiTool = meta && isRecord(meta["x.ai/tool"]) ? meta["x.ai/tool"] : undefined;
+  if (xaiTool && typeof xaiTool["name"] === "string" && xaiTool["name"].trim()) {
+    return xaiTool["name"].trim();
+  }
   if (meta && typeof meta["toolName"] === "string" && meta["toolName"].trim()) {
     return meta["toolName"].trim();
   }
