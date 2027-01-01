@@ -1,7 +1,7 @@
-import { useCallback, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createLogger, useLiveQuery, useRealtime, type ResourceRealtimeEvent } from "@pablozaiden/webapp/web";
 import { apiRequest } from "../lib/api-client";
-import type { Chat, ChatActivityUpdate } from "@/shared";
+import type { Chat, ChatActivityUpdate, ChatPullRequest } from "@/shared";
 import type {
   CreateChatRequest,
   CreateExecutionHostChatRequest,
@@ -18,6 +18,7 @@ import { CLANKY_REALTIME_RESOURCES } from "@/shared/realtime";
 import { mergeChatSummarySnapshot, toChatSummarySnapshot } from "../utils/chat-snapshot";
 import { SNAPSHOT_REQUEST_TIMEOUT_MS } from "../lib/request-lifecycle";
 import { prepareChatMessageSubmissionDeletion } from "../lib/chat-message-submissions";
+import { githubReferencesStore } from "../components/log-viewer/github-references-store";
 import { useChatActivityState } from "./chat-state-context";
 
 const log = createLogger("useChats");
@@ -83,6 +84,8 @@ export function useChats(includePrivatePullRequests: boolean): UseChatsResult {
     await query.refresh();
   }, [query.refresh]);
 
+  const seenPullRequestStatesRef = useRef(new Map<string, ChatPullRequest["state"]>());
+
   useLayoutEffect(() => {
     if (!query.data) return;
     // Publish only query-owned cuts, merging against the shared owner's current
@@ -97,6 +100,31 @@ export function useChats(includePrivatePullRequests: boolean): UseChatsResult {
       });
       return [...current.filter((chat) => !isStandaloneChat(chat)), ...standalone];
     });
+
+    const nextStates = new Map<string, ChatPullRequest["state"]>();
+    const byUrl = new Map<string, ChatPullRequest>();
+    for (const chat of query.data) {
+      for (const pr of chat.pullRequests ?? []) {
+        const key = pr.url.toLowerCase();
+        const existing = nextStates.get(key);
+        if (existing === "merged") continue;
+        if (existing === undefined || pr.state === "merged") {
+          nextStates.set(key, pr.state);
+          byUrl.set(key, pr);
+        }
+      }
+    }
+    const previousStates = seenPullRequestStatesRef.current;
+    const changedPullRequests: ChatPullRequest[] = [];
+    for (const [key, pr] of byUrl) {
+      if (previousStates.get(key) !== pr.state) {
+        changedPullRequests.push(pr);
+      }
+    }
+    seenPullRequestStatesRef.current = nextStates;
+    if (changedPullRequests.length > 0) {
+      githubReferencesStore.syncPullRequests(changedPullRequests);
+    }
   }, [query.data, setAllChats]);
 
   const createChat = useCallback(async (request: CreateChatRequest): Promise<Chat> => {
