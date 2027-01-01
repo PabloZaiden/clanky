@@ -38,6 +38,8 @@ interface StoredUpdate {
 
 interface StoredSession {
   sessionId: string;
+  parentSessionId?: string;
+  subagentType?: string;
   cwd: string;
   title?: string;
   model: string;
@@ -399,6 +401,29 @@ async function handlePrompt(
     if (promptText.includes("[spawn-subagent-isolation]")) {
       const childId = `grok-sub-${crypto.randomUUID().slice(0, 8)}`;
       const spawnToolId = `grok-task-${crypto.randomUUID().slice(0, 8)}`;
+      const now = new Date().toISOString();
+      const childSession: StoredSession = {
+        sessionId: childId,
+        parentSessionId: sessionId,
+        subagentType: "explore",
+        cwd: session.cwd,
+        title: "Explore repository",
+        model: session.model,
+        reasoningEffort: session.reasoningEffort,
+        createdAt: now,
+        updatedAt: now,
+        sdkServers: [],
+        hookIds: session.hookIds,
+        askUserQuestion: false,
+        updates: [
+          {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Subagent inspecting files." },
+          },
+        ],
+      };
+      activeSessions.set(childId, childSession);
+      await saveSession(childSession);
       emitUpdate(session, {
         sessionUpdate: "tool_call",
         toolCallId: spawnToolId,
@@ -628,7 +653,7 @@ for await (const rawLine of rl) {
       break;
     }
 
-    case "_x.ai/authInfo": {
+    case "_x.ai/auth/info": {
       sendJson({
         jsonrpc: "2.0",
         id,
@@ -732,8 +757,8 @@ for await (const rawLine of rl) {
       break;
     }
 
-    case "session/fork": {
-      const sourceId = String(params["sessionId"] ?? "");
+    case "_x.ai/session/fork": {
+      const sourceId = String(params["sourceSessionId"] ?? params["sessionId"] ?? "");
       const source = activeSessions.get(sourceId) ?? await loadSession(sourceId);
       if (!source) {
         sendJson({ jsonrpc: "2.0", id, error: { code: -32001, message: `Session '${sourceId}' not found` } });
@@ -747,6 +772,9 @@ for await (const rawLine of rl) {
       const forked: StoredSession = {
         ...source,
         sessionId: forkedId,
+        cwd: typeof params["newCwd"] === "string" && params["newCwd"].trim()
+          ? params["newCwd"].trim()
+          : source.cwd,
         createdAt: now,
         updatedAt: now,
         updates: [...source.updates],
@@ -836,6 +864,8 @@ for await (const rawLine of rl) {
         result: {
           sessions: all.map((entry) => ({
             sessionId: entry.sessionId,
+            ...(entry.parentSessionId ? { parentSessionId: entry.parentSessionId } : {}),
+            ...(entry.subagentType ? { subagentType: entry.subagentType } : {}),
             cwd: entry.cwd,
             title: entry.title,
             createdAt: entry.createdAt,
@@ -859,17 +889,29 @@ for await (const rawLine of rl) {
         id,
         result: {
           sessionId: session.sessionId,
+          ...(session.parentSessionId ? { parentSessionId: session.parentSessionId } : {}),
           cwd: session.cwd,
           title: session.title,
+          model: session.model,
+          reasoningEffort: session.reasoningEffort,
+          status: activeTurns.has(sessionId) ? "running" : "idle",
           createdAt: session.createdAt,
           updatedAt: session.updatedAt,
           usage: {
-            inputTokens: 120,
-            outputTokens: 45,
-            cachedTokens: 20,
-            reasoningTokens: 15,
-            contextUsedTokens: 165,
-            contextLimitTokens: 256_000,
+            session: {
+              inputTokens: 120,
+              outputTokens: 45,
+              cachedReadTokens: 20,
+              reasoningTokens: 15,
+              modelUsage: {
+                [session.model]: {
+                  inputTokens: 120,
+                  outputTokens: 45,
+                  cachedReadTokens: 20,
+                  reasoningTokens: 15,
+                },
+              },
+            },
           },
         },
       });

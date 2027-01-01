@@ -57,20 +57,25 @@ import { toGrokContentBlocks } from "./prompt";
 import {
   deleteGrokBinding,
   readGrokBindingRaw,
+  readGrokDescendants,
   writeGrokBinding,
+  writeGrokDescendants,
   type GrokBillingResponse,
   type GrokMcpServerWire,
   type GrokNotification,
   type GrokPromptResult,
   type GrokRunningSubagentsResponse,
+  type GrokSessionListResponse,
   type GrokSessionLoadResult,
   type GrokSessionNewResult,
   type GrokSessionStateResponse,
+  type GrokSessionUpdatesResponse,
   type GrokUsageCountersWire,
 } from "./protocol";
 import type { GrokQuestionCoordinator } from "./question-coordinator";
 import type { GrokIncomingRequest } from "./rpc-session";
 import type { GrokRuntime } from "./runtime";
+import { countGrokPersistedMessages } from "./session-history";
 import {
   classifyGrokProviderLimit,
   mapGrokError,
@@ -112,6 +117,8 @@ export interface GrokSessionRecord {
     context?: ClankyControlContext;
     turnPromise: Promise<void>;
   };
+  nativeProcessing: boolean;
+  historyMessageCounterSeeded: boolean;
   pendingSecretCallers: PendingSecretHookCaller[];
   receivedInputs: Set<string>;
   usage?: HarnessUsageSnapshot;
@@ -289,6 +296,169 @@ export class GrokSessionService {
     const session = this.sessions.get(rootSessionId);
     if (!session) return false;
     return session.subagents.has(activityId) || this.subagentToRoot.get(activityId) === rootSessionId;
+  }
+
+  seedMessageCounter(rootSessionId: string, targetSessionId: string, count: number): void {
+    const session = this.sessions.get(rootSessionId);
+    if (!session) return;
+    session.translator.seedMessageCounter(targetSessionId, count);
+    if (targetSessionId === rootSessionId) {
+      session.historyMessageCounterSeeded = true;
+    }
+  }
+
+  async verifySubagentOwnership(
+    rootSessionId: string,
+    activityId: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (!activityId || activityId === rootSessionId) return false;
+    const session = this.get(rootSessionId);
+    if (this.hasSubagent(rootSessionId, activityId)) return true;
+
+    await this.reconcileRunningSubagents(rootSessionId);
+    if (this.hasSubagent(rootSessionId, activityId)) return true;
+
+    // 1. Check durable persisted descendant ownership saved alongside the root binding.
+    const persisted = await readGrokDescendants(rootSessionId, this.env);
+    for (const item of persisted) {
+      if (!session.subagents.has(item.id)) {
+        this.registerRestoredSubagent(session, item.id, item.parentId, item.description);
+      }
+    }
+    if (this.hasSubagent(rootSessionId, activityId)) return true;
+
+    if (!this.runtime.isOpen()) return false;
+
+    // 2. Walk native parentSessionId ancestry via `_x.ai/session/state`.
+    try {
+      let current = activityId;
+      let directParent: string | undefined;
+      const visited = new Set<string>([current]);
+      for (let depth = 0; depth < 16; depth += 1) {
+        signal?.throwIfAborted();
+        const state = await this.runtime.rpc.request<GrokSessionStateResponse>(
+          "_x.ai/session/state",
+          { sessionId: current, cwd: session.directory },
+          { signal, timeoutMs: 10_000 },
+        );
+        const parent = typeof state?.parentSessionId === "string" && state.parentSessionId.trim().length > 0
+          ? state.parentSessionId.trim()
+          : undefined;
+        if (!parent) break;
+        if (depth === 0 && parent !== rootSessionId && parent !== activityId) {
+          directParent = parent;
+        }
+        if (parent === rootSessionId) {
+          this.upsertSubagent(session, {
+            id: activityId,
+            ...(directParent ? { parentId: directParent } : {}),
+            description: state?.title?.trim() || "Subagent",
+            status: "idle",
+          });
+          return true;
+        }
+        if (visited.has(parent)) break;
+        visited.add(parent);
+        current = parent;
+      }
+    } catch {
+      // Fall through to session/list and root updates lookup.
+    }
+
+    // 3. Check `session/list` parentSessionId links.
+    try {
+      signal?.throwIfAborted();
+      const listed = await this.runtime.rpc.request<GrokSessionListResponse>(
+        "session/list",
+        { cwd: session.directory },
+        { signal, timeoutMs: 10_000 },
+      );
+      const byId = new Map<string, { parentSessionId?: string; title?: string }>();
+      for (const entry of listed?.sessions ?? []) {
+        if (entry?.sessionId) {
+          byId.set(entry.sessionId, { parentSessionId: entry.parentSessionId, title: entry.title });
+        }
+      }
+      let current: string | undefined = activityId;
+      let directParent: string | undefined;
+      const visited = new Set<string>();
+      for (let depth = 0; depth < 16 && current; depth += 1) {
+        if (visited.has(current)) break;
+        visited.add(current);
+        const parent: string | undefined = byId.get(current)?.parentSessionId;
+        if (!parent) break;
+        if (depth === 0 && parent !== rootSessionId && parent !== activityId) {
+          directParent = parent;
+        }
+        if (parent === rootSessionId) {
+          this.upsertSubagent(session, {
+            id: activityId,
+            ...(directParent ? { parentId: directParent } : {}),
+            description: byId.get(activityId)?.title?.trim() || "Subagent",
+            status: "idle",
+          });
+          return true;
+        }
+        current = parent;
+      }
+    } catch {
+      // Fall through to root updates lookup.
+    }
+
+    // 4. Check root session persisted updates for subagent spawn announcements.
+    try {
+      let cursor: string | undefined;
+      const seenCursors = new Set<string>();
+      for (;;) {
+        signal?.throwIfAborted();
+        const response = await this.runtime.rpc.request<GrokSessionUpdatesResponse>(
+          "_x.ai/session/updates",
+          { sessionId: rootSessionId, cwd: session.directory, ...(cursor ? { cursor } : {}) },
+          { signal, timeoutMs: 10_000 },
+        );
+        for (const raw of response?.updates ?? []) {
+          if (!isRecord(raw)) continue;
+          const update = isRecord(raw["update"]) ? raw["update"] : raw;
+          const kind = typeof update["sessionUpdate"] === "string"
+            ? update["sessionUpdate"]
+            : typeof update["type"] === "string"
+              ? update["type"]
+              : "";
+          if (kind !== "subagent_spawned" && kind !== "subagent_started") continue;
+          const candidate = ["childSessionId", "subagentSessionId", "subagentId", "agentSessionId", "agentId", "id"]
+            .map((key) => update[key])
+            .find((value): value is string => typeof value === "string" && value.trim().length > 0)
+            ?.trim();
+          if (candidate === activityId) {
+            const explicitParent = typeof update["parentSessionId"] === "string"
+              && update["parentSessionId"].trim() !== rootSessionId
+              && update["parentSessionId"].trim() !== activityId
+              ? update["parentSessionId"].trim()
+              : undefined;
+            this.upsertSubagent(session, {
+              id: activityId,
+              ...(explicitParent ? { parentId: explicitParent } : {}),
+              description: typeof update["description"] === "string" && update["description"].trim()
+                ? update["description"].trim()
+                : "Subagent",
+              status: "idle",
+            });
+            return true;
+          }
+        }
+        const next = typeof response?.nextCursor === "string" && response.nextCursor.length > 0
+          ? response.nextCursor
+          : undefined;
+        if (!next || seenCursors.has(next)) break;
+        seenCursors.add(next);
+        cursor = next;
+      }
+    } catch {
+      // Unverified.
+    }
+
+    return false;
   }
 
   forget(sessionId: string): void {
@@ -513,6 +683,8 @@ export class GrokSessionService {
       stagedSkills: prepared.stagedSkills,
       mcp: prepared.mcpRegistration,
       subagents: new Map(),
+      nativeProcessing: false,
+      historyMessageCounterSeeded: true,
       pendingSecretCallers: [],
       receivedInputs: new Set(),
       limitsFetchedAt: 0,
@@ -602,6 +774,13 @@ export class GrokSessionService {
       configOptions,
     };
 
+    const persistedDescendants = await readGrokDescendants(binding.nativeId, this.env);
+    const stateStatus = typeof state?.status === "string" ? state.status.trim().toLowerCase() : "";
+    const nativeProcessing = stateStatus === "running"
+      || stateStatus === "busy"
+      || stateStatus === "active"
+      || stateStatus === "in_progress";
+
     const record: GrokSessionRecord = {
       info,
       directory: binding.directory,
@@ -611,12 +790,18 @@ export class GrokSessionService {
       stagedSkills: prepared.stagedSkills,
       mcp: prepared.mcpRegistration,
       subagents: new Map(),
+      nativeProcessing,
+      historyMessageCounterSeeded: false,
       pendingSecretCallers: [],
       receivedInputs: new Set(),
       usage: state ? mapUsageSnapshot(binding.nativeId, state, undefined) : undefined,
       limitsFetchedAt: 0,
       limitsDirty: true,
     };
+
+    for (const descendant of persistedDescendants) {
+      this.registerRestoredSubagent(record, descendant.id, descendant.parentId, descendant.description);
+    }
 
     this.registerSession(record);
     return info;
@@ -696,6 +881,24 @@ export class GrokSessionService {
       throw new HarnessError("harness_session_busy", "A Grok prompt turn is already active.");
     }
 
+    if (!session.historyMessageCounterSeeded) {
+      try {
+        const persistedCount = await countGrokPersistedMessages(
+          this.runtime.rpc,
+          sessionId,
+          sessionId,
+          session.directory,
+        );
+        session.translator.seedMessageCounter(sessionId, persistedCount);
+        session.historyMessageCounterSeeded = true;
+      } catch (error) {
+        log.warn("Could not seed Grok message counter before resumed turn", {
+          sessionId,
+          error: String(error),
+        });
+      }
+    }
+
     const requestedModel = prompt.model?.modelID;
     const requestedVariant = prompt.model?.variant;
     if (requestedModel && requestedModel !== session.model) {
@@ -708,6 +911,7 @@ export class GrokSessionService {
     const abort = new AbortController();
     const blocks = toGrokContentBlocks(prompt);
     const principalScope = session.translator.scopeFor(sessionId);
+    session.nativeProcessing = true;
 
     this.events.publish(sessionId, {
       type: "session.status",
@@ -787,6 +991,7 @@ export class GrokSessionService {
       } finally {
         if (session.activeTurn?.abort === abort) {
           session.activeTurn = undefined;
+          session.nativeProcessing = false;
         }
         session.pendingSecretCallers.length = 0;
       }
@@ -812,12 +1017,13 @@ export class GrokSessionService {
 
   async setReasoningEffort(sessionId: string, effort: string): Promise<ConfigOption[]> {
     const session = this.get(sessionId);
-    if (session.model) {
-      this.catalog.requireModel(session.model, effort);
-    }
+    const model = session.model ? this.catalog.requireModel(session.model, effort) : undefined;
     let wireOptions: ReturnType<typeof this.applyConfigOption> extends Promise<infer T> ? T : undefined;
     if (effort) {
       wireOptions = await this.applyConfigOption(sessionId, "reasoning_effort", effort);
+    } else if (!model || model.reasoningEfforts.length > 0 || model.defaultReasoningEffort) {
+      const nativeDefault = model?.defaultReasoningEffort ?? "";
+      wireOptions = await this.applyConfigOption(sessionId, "reasoning_effort", nativeDefault);
     }
     session.reasoningEffort = effort;
     const configOptions = this.catalog.buildConfigOptions(session.model, session.reasoningEffort, wireOptions);
@@ -972,11 +1178,55 @@ export class GrokSessionService {
     }
   }
 
+  private registerRestoredSubagent(
+    session: GrokSessionRecord,
+    childId: string,
+    parentId?: string,
+    description?: string,
+  ): void {
+    const normalizedParent = parentId && parentId !== session.info.id && parentId !== childId
+      ? parentId
+      : undefined;
+    session.subagents.set(childId, {
+      id: childId,
+      ...(normalizedParent ? { parentId: normalizedParent } : {}),
+      kind: "subagent",
+      description: description || "Subagent",
+      status: "idle",
+      ownership: "owned",
+      workspaceWrites: "possible",
+      native: {
+        adapter: "grok",
+        conversationId: childId,
+        activityId: childId,
+      },
+    });
+    this.subagentToRoot.set(childId, session.info.id);
+  }
+
+  private persistSubagents(session: GrokSessionRecord): void {
+    const entries = [...session.subagents.values()].map((activity) => ({
+      id: activity.id,
+      ...(activity.parentId ? { parentId: activity.parentId } : {}),
+      ...(activity.description ? { description: activity.description } : {}),
+    }));
+    void writeGrokDescendants(session.info.id, entries, this.env).catch((error) => {
+      log.warn("Failed persisting Grok descendant ownership", {
+        sessionId: session.info.id,
+        error: String(error),
+      });
+    });
+  }
+
   private upsertSubagent(session: GrokSessionRecord, tracked: TrackedSubagent): HarnessActivity {
     const existing = session.subagents.get(tracked.id);
+    const parentCandidate = tracked.parentId ?? existing?.parentId;
+    const normalizedParent = parentCandidate && parentCandidate !== session.info.id && parentCandidate !== tracked.id
+      ? parentCandidate
+      : undefined;
     const activity: HarnessActivity = {
       id: tracked.id,
-      ...(tracked.parentId ?? existing?.parentId ? { parentId: tracked.parentId ?? existing?.parentId } : {}),
+      ...(normalizedParent ? { parentId: normalizedParent } : {}),
       kind: "subagent",
       description: tracked.description || existing?.description || "Subagent",
       status: tracked.status,
@@ -994,8 +1244,12 @@ export class GrokSessionService {
         activityId: tracked.id,
       },
     };
+    const isNew = !existing;
     session.subagents.set(tracked.id, activity);
     this.subagentToRoot.set(tracked.id, session.info.id);
+    if (isNew || existing.parentId !== activity.parentId) {
+      this.persistSubagents(session);
+    }
     return activity;
   }
 
@@ -1039,6 +1293,14 @@ export class GrokSessionService {
       if (updateKind === "config_option_update" && Array.isArray(update["configOptions"])) {
         this.catalog.updateFromConfigOptions(update["configOptions"] as GrokSessionNewResult["configOptions"]);
         return;
+      }
+
+      if (nativeSessionId === root.info.id) {
+        if (updateKind === "turn_started") {
+          root.nativeProcessing = true;
+        } else if (updateKind === "turn_completed" || updateKind === "turn_finished") {
+          root.nativeProcessing = false;
+        }
       }
 
       const events = root.translator.translateUpdate(nativeSessionId, update, {
@@ -1117,26 +1379,44 @@ export class GrokSessionService {
     if (!toolName) return { decision: "continue" };
 
     const root = nativeSessionId ? this.resolveRootSession(nativeSessionId) : undefined;
-    const isSubagent = Boolean(subagentType) || (Boolean(root) && nativeSessionId !== root!.info.id);
+    const isKnownRootCaller = Boolean(root) && nativeSessionId === root!.info.id && !subagentType;
     const mcpTool = parseMcpToolNamespace(toolName);
 
-    // 1. Strict subagent isolation for Clanky Control tools.
+    // 1. Strict root-only isolation for Clanky Control tools (fail closed for subagents and unresolved callers).
     if (mcpTool?.serverName === CONTROL_MCP_SERVER_NAME) {
-      if (isSubagent) {
+      if (!isKnownRootCaller) {
         return {
           decision: "deny",
-          systemMessage: "Clanky control tools are restricted to the root session and cannot be invoked by subagents.",
+          systemMessage: "Clanky control tools are restricted to the root session and cannot be invoked by subagents or unresolved callers.",
+        };
+      }
+      if (!root!.mcp.controlTools.some((tool) => tool.name === mcpTool.name)) {
+        return {
+          decision: "deny",
+          systemMessage: `Clanky control tool '${mcpTool.name}' is not allowed by this session's tool policy.`,
         };
       }
       return { decision: "continue" };
     }
 
-    // 2. Clanky Secret tools: record whether caller is root vs subagent so interactive prompting stays root-only.
+    // 2. Clanky Secret tools: enforce session secret-tool policy and record root vs subagent caller for interactive prompting.
     if (mcpTool?.serverName === SECRETS_MCP_SERVER_NAME) {
-      if (root && mcpTool.name === SECRET_TOOL_NAME) {
+      if (!root) {
+        return {
+          decision: "deny",
+          systemMessage: "Clanky secret tools require an active owning session.",
+        };
+      }
+      if (!root.mcp.secretTools.some((tool) => tool.name === mcpTool.name)) {
+        return {
+          decision: "deny",
+          systemMessage: `Clanky secret tool '${mcpTool.name}' is not allowed by this session's tool policy.`,
+        };
+      }
+      if (mcpTool.name === SECRET_TOOL_NAME) {
         root.pendingSecretCallers.push({
           argsKey: secretCallArgsKey(toolInput),
-          interactivePromptAllowed: !isSubagent,
+          interactivePromptAllowed: isKnownRootCaller,
         });
         if (root.pendingSecretCallers.length > 64) {
           root.pendingSecretCallers.shift();
@@ -1259,6 +1539,9 @@ export class GrokSessionService {
           }
 
           // Secret tools (`clanky_request_secret` / `clanky_list_secrets`).
+          if (!session.mcp.secretTools.some((tool) => tool.name === name)) {
+            return { jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown secret tool: ${name}` } };
+          }
           if (name === LIST_SECRETS_TOOL_NAME) {
             const result = await this.secrets.listNames(session.info.binding, args, turnSignal);
             return {

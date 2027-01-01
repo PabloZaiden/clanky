@@ -98,7 +98,13 @@ export class GrokBackend implements Backend {
     return await this.history.read({
       sessionId: id,
       cursor,
-      source: (read) => readGrokSessionHistory(runtime.rpc, id, session.directory, read),
+      source: (read) => readGrokSessionHistory(
+        runtime.rpc,
+        id,
+        session.directory,
+        read,
+        (count) => sessions.seedMessageCounter(id, id, count),
+      ),
       processing: (signal) => isGrokSessionProcessing(runtime.rpc, id, session.directory, signal),
     });
   }
@@ -129,10 +135,8 @@ export class GrokBackend implements Backend {
   ) {
     const { sessions, runtime } = this.connection.requireServices();
     const session = sessions.get(id);
-    if (!sessions.hasSubagent(id, activityId)) {
-      await sessions.reconcileRunningSubagents(id);
-    }
-    if (!sessions.hasSubagent(id, activityId) || activityId === id) {
+    const owned = await sessions.verifySubagentOwnership(id, activityId, signal);
+    if (!owned) {
       throw new HarnessError("harness_activity_not_owned", "The native subagent is not a child of this conversation.");
     }
     const page = await this.childHistory.read({
@@ -140,7 +144,14 @@ export class GrokBackend implements Backend {
       activityId,
       cursor,
       signal,
-      source: (read) => readGrokSubagentHistory(runtime.rpc, id, activityId, session.directory, read),
+      source: (read) => readGrokSubagentHistory(
+        runtime.rpc,
+        id,
+        activityId,
+        session.directory,
+        read,
+        (count) => sessions.seedMessageCounter(id, activityId, count),
+      ),
       processing: (recovery) => isGrokSessionProcessing(runtime.rpc, activityId, session.directory, recovery),
     });
     return {

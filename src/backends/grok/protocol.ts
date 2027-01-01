@@ -173,6 +173,7 @@ export interface GrokUsageCountersWire {
 
 export interface GrokSessionStateResponse {
   sessionId?: string;
+  parentSessionId?: string;
   cwd?: string;
   title?: string;
   model?: string;
@@ -279,6 +280,60 @@ export async function writeGrokBinding(
   await rename(temp, target);
 }
 
+export interface PersistedGrokDescendant {
+  id: string;
+  parentId?: string;
+  description?: string;
+}
+
+export function grokDescendantsPath(sessionId: string, env?: NodeJS.ProcessEnv): string {
+  const safeId = sessionId.replace(/[^A-Za-z0-9._-]/g, "_");
+  return join(resolveGrokHome(env), "clanky-bindings", `${safeId}.descendants.json`);
+}
+
+export async function readGrokDescendants(
+  sessionId: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<PersistedGrokDescendant[]> {
+  try {
+    const raw = await readFile(grokDescendantsPath(sessionId, env), "utf8");
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const results: PersistedGrokDescendant[] = [];
+    for (const item of parsed) {
+      if (item && typeof item === "object" && typeof (item as Record<string, unknown>)["id"] === "string") {
+        const record = item as Record<string, unknown>;
+        const id = String(record["id"]).trim();
+        if (!id) continue;
+        results.push({
+          id,
+          ...(typeof record["parentId"] === "string" && record["parentId"].trim()
+            ? { parentId: record["parentId"].trim() }
+            : {}),
+          ...(typeof record["description"] === "string" && record["description"].trim()
+            ? { description: record["description"].trim() }
+            : {}),
+        });
+      }
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+export async function writeGrokDescendants(
+  sessionId: string,
+  descendants: readonly PersistedGrokDescendant[],
+  env?: NodeJS.ProcessEnv,
+): Promise<void> {
+  const target = grokDescendantsPath(sessionId, env);
+  await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+  const temp = `${target}.${crypto.randomUUID()}.tmp`;
+  await writeFile(temp, JSON.stringify(descendants), { mode: 0o600 });
+  await rename(temp, target);
+}
+
 export async function deleteGrokBinding(
   sessionId: string,
   env?: NodeJS.ProcessEnv,
@@ -287,6 +342,11 @@ export async function deleteGrokBinding(
     await unlink(grokBindingPath(sessionId, env));
   } catch {
     // Ignore missing binding file during teardown/delete.
+  }
+  try {
+    await unlink(grokDescendantsPath(sessionId, env));
+  } catch {
+    // Ignore missing descendants file during teardown/delete.
   }
 }
 

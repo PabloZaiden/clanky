@@ -48,6 +48,7 @@ async function* replayUpdates<TEvent extends HarnessEvent>(
   cwd: string,
   collector: NativeHistoryCollector<TEvent>,
   read: HistoryRead,
+  onMessageCount?: (count: number) => void,
 ): AsyncGenerator<TEvent[], string | void> {
   const translator = new GrokEventTranslator(rootSessionId);
   let cursor: string | undefined;
@@ -93,6 +94,8 @@ async function* replayUpdates<TEvent extends HarnessEvent>(
   const remaining = collector.flush();
   if (remaining.length > 0) yield remaining;
 
+  onMessageCount?.(translator.getMessageCount(targetSessionId));
+
   return totalUpdates > 0 ? `updates:${totalUpdates}` : undefined;
 }
 
@@ -101,6 +104,7 @@ export async function* readGrokSessionHistory(
   sessionId: string,
   cwd: string,
   read: HistoryRead,
+  onMessageCount?: (count: number) => void,
 ): AsyncGenerator<HarnessHistoryEvent[], string | void> {
   return yield* replayUpdates(
     rpc,
@@ -109,6 +113,7 @@ export async function* readGrokSessionHistory(
     cwd,
     new NativeSessionHistory(),
     read,
+    onMessageCount,
   );
 }
 
@@ -118,6 +123,7 @@ export async function* readGrokSubagentHistory(
   activityId: string,
   cwd: string,
   read: HistoryRead,
+  onMessageCount?: (count: number) => void,
 ): AsyncGenerator<HarnessEvent[], string | void> {
   return yield* replayUpdates(
     rpc,
@@ -126,7 +132,68 @@ export async function* readGrokSubagentHistory(
     cwd,
     new NativeSubagentHistory(activityId),
     read,
+    onMessageCount,
   );
+}
+
+export async function countGrokPersistedMessages(
+  rpc: GrokRpcSession,
+  rootSessionId: string,
+  targetSessionId: string,
+  cwd: string,
+  signal?: AbortSignal,
+): Promise<number> {
+  const translator = new GrokEventTranslator(rootSessionId);
+  let cursor: string | undefined;
+  const seenCursors = new Set<string>();
+  for (;;) {
+    signal?.throwIfAborted();
+    const response = await rpc.request<GrokSessionUpdatesResponse>(
+      "_x.ai/session/updates",
+      { sessionId: targetSessionId, cwd, ...(cursor ? { cursor } : {}) },
+      { signal, timeoutMs: 10_000 },
+    );
+    const updates = Array.isArray(response?.updates) ? response.updates : [];
+    for (const raw of updates) {
+      if (!isRecord(raw)) continue;
+      const { update, timestamp, eventId, sequence } = unwrapUpdateEntry(raw);
+      translator.translateUpdate(targetSessionId, update, {
+        timestamp,
+        sourceEventId: eventId,
+        sourceSequence: sequence,
+        emitDeltas: false,
+      });
+    }
+    const next = typeof response?.nextCursor === "string" && response.nextCursor.length > 0
+      ? response.nextCursor
+      : undefined;
+    if (!next || seenCursors.has(next)) break;
+    seenCursors.add(next);
+    cursor = next;
+  }
+  translator.flushAll();
+  return translator.getMessageCount(targetSessionId);
+}
+
+export async function queryGrokSessionProcessing(
+  rpc: GrokRpcSession,
+  sessionId: string,
+  cwd: string,
+  signal?: AbortSignal,
+): Promise<{ processing: boolean; statusKnown: boolean }> {
+  const state = await rpc.request<GrokSessionStateResponse>(
+    "_x.ai/session/state",
+    { sessionId, cwd },
+    { signal, timeoutMs: 10_000 },
+  );
+  const status = typeof state?.status === "string" ? state.status.trim().toLowerCase() : "";
+  if (!status) {
+    return { processing: false, statusKnown: false };
+  }
+  return {
+    processing: status === "running" || status === "busy" || status === "active" || status === "in_progress",
+    statusKnown: true,
+  };
 }
 
 export async function isGrokSessionProcessing(
@@ -135,15 +202,5 @@ export async function isGrokSessionProcessing(
   cwd: string,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  try {
-    const state = await rpc.request<GrokSessionStateResponse>(
-      "_x.ai/session/state",
-      { sessionId, cwd },
-      { signal, timeoutMs: 10_000 },
-    );
-    const status = typeof state?.status === "string" ? state.status.toLowerCase() : "";
-    return status === "running" || status === "busy" || status === "active" || status === "in_progress";
-  } catch {
-    return false;
-  }
+  return (await queryGrokSessionProcessing(rpc, sessionId, cwd, signal)).processing;
 }

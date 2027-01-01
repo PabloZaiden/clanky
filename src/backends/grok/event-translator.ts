@@ -93,10 +93,22 @@ export class GrokEventTranslator {
   private readonly activeMessages = new Map<string, ActiveMessageState>();
   private readonly activeTools = new Map<string, Map<string, ActiveToolState>>();
   private readonly activeReasoningIds = new Map<string, string>();
-  private messageCounter = 0;
-  private reasoningCounter = 0;
+  private readonly messageCounters = new Map<string, number>();
+  private readonly reasoningCounters = new Map<string, number>();
 
   constructor(private readonly rootSessionId: string) {}
+
+  getMessageCount(sessionId: string): number {
+    return this.messageCounters.get(sessionId) ?? 0;
+  }
+
+  seedMessageCounter(sessionId: string, minimumCount: number): void {
+    if (minimumCount <= 0) return;
+    const current = this.messageCounters.get(sessionId) ?? 0;
+    if (minimumCount > current) {
+      this.messageCounters.set(sessionId, minimumCount);
+    }
+  }
 
   scopeFor(sessionId: string): HarnessEventScope {
     if (sessionId === this.rootSessionId) {
@@ -169,10 +181,11 @@ export class GrokEventTranslator {
         const events: HarnessEvent[] = [];
         let active = this.activeMessages.get(sessionId);
         if (!active) {
-          this.messageCounter += 1;
+          const nextCount = (this.messageCounters.get(sessionId) ?? 0) + 1;
+          this.messageCounters.set(sessionId, nextCount);
           const explicitId = typeof update["messageId"] === "string" && update["messageId"]
             ? update["messageId"]
-            : `grok-msg-${sessionId}-${this.messageCounter}`;
+            : `grok-msg-${sessionId}-${nextCount}`;
           active = { messageId: explicitId, content: "", timestamp };
           this.activeMessages.set(sessionId, active);
           if (emitDeltas) {
@@ -191,8 +204,9 @@ export class GrokEventTranslator {
         if (!text) return [];
         let reasoningId = this.activeReasoningIds.get(sessionId);
         if (!reasoningId) {
-          this.reasoningCounter += 1;
-          reasoningId = `grok-thought-${sessionId}-${this.reasoningCounter}`;
+          const nextCount = (this.reasoningCounters.get(sessionId) ?? 0) + 1;
+          this.reasoningCounters.set(sessionId, nextCount);
+          reasoningId = `grok-thought-${sessionId}-${nextCount}`;
           this.activeReasoningIds.set(sessionId, reasoningId);
         }
         return [{ ...envelope, type: "reasoning.delta", content: text, reasoningId }];
@@ -266,9 +280,17 @@ export class GrokEventTranslator {
       case "subagent_started": {
         const childId = extractSubagentId(update);
         if (!childId || !options?.onSubagent) return [];
-        const parentId = typeof update["parentSessionId"] === "string" && update["parentSessionId"] !== this.rootSessionId
-          ? update["parentSessionId"]
-          : sessionId !== this.rootSessionId ? sessionId : undefined;
+        const explicitParentId = typeof update["parentSessionId"] === "string" && update["parentSessionId"].trim().length > 0
+          ? update["parentSessionId"].trim()
+          : undefined;
+        let parentId: string | undefined;
+        if (explicitParentId !== undefined) {
+          parentId = explicitParentId !== this.rootSessionId && explicitParentId !== childId
+            ? explicitParentId
+            : undefined;
+        } else if (sessionId !== this.rootSessionId && sessionId !== childId) {
+          parentId = sessionId;
+        }
         const description = typeof update["description"] === "string" && update["description"].trim()
           ? update["description"].trim()
           : typeof update["subagentType"] === "string" && update["subagentType"].trim()

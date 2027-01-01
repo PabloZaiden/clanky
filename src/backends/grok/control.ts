@@ -18,6 +18,7 @@ import type { HarnessUsageSnapshot } from "@/shared/harness-usage";
 import { HarnessError } from "../harness-errors";
 import { toGrokInterjection } from "./prompt";
 import type { GrokRuntime } from "./runtime";
+import { queryGrokSessionProcessing } from "./session-history";
 import type { GrokSessionService } from "./session-service";
 import type { GrokQuestionCoordinator } from "./question-coordinator";
 
@@ -69,7 +70,25 @@ export class GrokControl implements HarnessControl {
       return { observation: "unavailable", reason: "disconnected" };
     }
     const session = sessions.get(rootId);
-    const principalProcessing = Boolean(session.activeTurn);
+    let principalProcessing = Boolean(session.activeTurn);
+    if (!principalProcessing) {
+      try {
+        const nativeState = await queryGrokSessionProcessing(runtime.rpc, rootId, session.directory);
+        if (nativeState.statusKnown) {
+          session.nativeProcessing = nativeState.processing;
+          principalProcessing = nativeState.processing;
+        } else {
+          principalProcessing = session.nativeProcessing;
+        }
+      } catch (error) {
+        logHarnessFailure(
+          error,
+          { adapter: "grok", operation: "getActivity", conversationId: rootId },
+          "warn",
+        );
+        return { observation: "unavailable", reason: "gap" };
+      }
+    }
     if (options?.principalOnly) {
       return {
         observation: "available",
@@ -96,14 +115,44 @@ export class GrokControl implements HarnessControl {
     const active = session.activeTurn;
     if (active) {
       active.abort.abort();
-      if (runtime.isOpen()) {
-        try {
-          await runtime.rpc.notify("session/cancel", { sessionId: rootId });
-        } catch (error) {
-          logHarnessFailure(error, { adapter: "grok", operation: "abort", conversationId: rootId }, "warn");
+    }
+
+    let shouldCancel = Boolean(active) || session.nativeProcessing;
+    if (!shouldCancel && runtime.isOpen()) {
+      try {
+        const nativeState = await queryGrokSessionProcessing(runtime.rpc, rootId, session.directory);
+        if (nativeState.statusKnown) {
+          session.nativeProcessing = nativeState.processing;
+          shouldCancel = nativeState.processing;
         }
+      } catch (error) {
+        // When processing state cannot be confirmed, still attempt cancellation defensively.
+        logHarnessFailure(error, { adapter: "grok", operation: "abort-probe", conversationId: rootId }, "warn");
+        shouldCancel = true;
       }
+    }
+
+    if (shouldCancel && runtime.isOpen()) {
+      try {
+        await runtime.rpc.notify("session/cancel", { sessionId: rootId });
+      } catch (error) {
+        logHarnessFailure(error, { adapter: "grok", operation: "abort", conversationId: rootId }, "warn");
+      }
+    }
+
+    if (active) {
       await Promise.race([active.turnPromise.catch(() => {}), Bun.sleep(STOP_SETTLE_WAIT_MS)]);
+    } else if (shouldCancel && runtime.isOpen()) {
+      const deadline = performance.now() + STOP_SETTLE_WAIT_MS;
+      for (;;) {
+        const snapshot = await this.getActivity(rootId, { principalOnly: true });
+        if (snapshot.observation !== "available" || !snapshot.principalProcessing) {
+          break;
+        }
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) break;
+        await Bun.sleep(Math.min(100, remaining));
+      }
     }
   }
 
@@ -120,7 +169,7 @@ export class GrokControl implements HarnessControl {
     if (request.prompt.model) {
       throw new HarnessError("harness_invalid_model_option", "Steering cannot change the active model.");
     }
-    if (!session.activeTurn) {
+    if (!session.activeTurn && !session.nativeProcessing) {
       return { status: "rejected", inputId: request.inputId, code: "not-running" };
     }
     const payload = toGrokInterjection(request.prompt);

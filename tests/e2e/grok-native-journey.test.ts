@@ -124,9 +124,69 @@ test.concurrent("grok supports interactive questions, mid-turn steering, and str
     expect(afterSubagent.transcript.messages.some((message) =>
       message.role === "assistant" && message.content.includes("Subagent completed; control denied:"))).toBe(true);
     const subagents = (await application.json<{
-      items: Array<{ id: string; title?: string; status?: string }>;
+      items: Array<{ id: string; parentId?: string; title?: string; status?: string }>;
     }>(`${path}/subagents`)).data;
     expect(subagents.items.length).toBeGreaterThanOrEqual(1);
+    const childSubagent = subagents.items[0]!;
+    // Direct child of root must never become its own parent.
+    expect(childSubagent.parentId).toBeUndefined();
+
+    // 4. Native usage mapping + auth status via `_x.ai/auth/info`.
+    const usageChat = await pollUntil(
+      async (signal) => (await application.json<{
+        state: {
+          usage?: {
+            inputTokens?: number;
+            outputTokens?: number;
+            cacheReadTokens?: number;
+            reasoningTokens?: number;
+          };
+        };
+      }>(path, { signal })).data,
+      (value) => typeof value.state.usage?.inputTokens === "number",
+      { description: "grok native usage snapshot", timeoutMs: LIFECYCLE_TIMEOUT_MS },
+    );
+    expect(usageChat.state.usage?.inputTokens).toBe(120);
+    expect(usageChat.state.usage?.outputTokens).toBe(45);
+    expect(usageChat.state.usage?.cacheReadTokens).toBe(20);
+    expect(usageChat.state.usage?.reasoningTokens).toBe(15);
+
+    const hosts = (await application.json<Array<{ ref: { kind: string; nodeId: string } }>>("/api/execution-hosts")).data;
+    const localHost = hosts.find((entry) => entry.ref.kind === "local")!;
+    const authStatus = (await application.json<{
+      providers: Array<{ providerID: string; state: string }>;
+    }>(`/api/execution-hosts/local/${encodeURIComponent(localHost.ref.nodeId)}/provider-auth`)).data;
+    expect(authStatus.providers.find((entry) => entry.providerID === "grok")?.state).toBe("authenticated");
+
+    // 5. Fork (`_x.ai/session/fork`) via Side chat.
+    const sideChat = (await application.json<{
+      sideChat: { config: { id: string } };
+    }>(`${path}/side-chats`, {
+      method: "POST",
+      body: JSON.stringify({ message: "Forked follow-up check" }),
+    }, 201)).data.sideChat;
+    const sideChatReady = await pollUntil(
+      async (signal) => (await application.json<Chat>(`/api/chats/${sideChat.config.id}`, { signal })).data,
+      (value) => ["idle", "failed", "stopped"].includes(value.state.status),
+      { description: "grok forked side chat idle", timeoutMs: LIFECYCLE_TIMEOUT_MS },
+    );
+    expect(sideChatReady.state.status).toBe("idle");
+
+    // 6. Cold server restart: durable message IDs preserve resumed responses and completed-child history remains readable.
+    await application.restart();
+    await application.json(`${path}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message: "Post-restart follow-up message" }),
+    });
+    const afterRestart = await waitIdle("grok resumed turn after restart");
+    expect(afterRestart.transcript.messages.some((message) =>
+      message.role === "assistant" && message.content.includes("Post-restart follow-up message"))).toBe(true);
+
+    const childSnapshot = (await application.json<{
+      transcript: { messages: Array<{ role: string; content: string }> };
+    }>(`${path}/subagents/${encodeURIComponent(childSubagent.id)}/snapshot`)).data;
+    expect(childSnapshot.transcript.messages.some((message) =>
+      message.content.includes("Subagent inspecting files."))).toBe(true);
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;
