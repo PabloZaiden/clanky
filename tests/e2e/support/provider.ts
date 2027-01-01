@@ -33,13 +33,6 @@ export async function installExternalNativeGrokProvider(binDirectory: string): P
   await installProviderExecutable(binDirectory, "grok", GROK_NATIVE_PATH);
 }
 
-export async function installProviderAuthFixtures(binDirectory: string): Promise<void> {
-  const fixture = resolve(ROOT_DIR, "tests", "e2e", "providers", "provider-auth-fixtures.ts");
-  for (const name of ["copilot", "codex", "opencode2", "claude", "grok"]) {
-    await installProviderExecutable(binDirectory, name, fixture, name);
-  }
-}
-
 async function installProviderExecutable(binDirectory: string, name: string, providerPath: string, ...args: string[]): Promise<void> {
   await mkdir(binDirectory, { recursive: true, mode: 0o700 });
   const executable = process.execPath;

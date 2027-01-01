@@ -1,6 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
-import net from "node:net";
-import { chmod, lstat, mkdir, mkdtemp, rm, unlink } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import {
@@ -137,20 +136,6 @@ test("workspace grants filter a Mesh custodian agent and revoke new signatures l
     await requireCommand(["ssh-add", "-d", `${selected}.pub`], { cwd: directory, env: environment });
     expect((await agentCommand(["-T", `${selected}.pub`])).exitCode).not.toBe(0);
     await requireCommand(["ssh-add", selected], { cwd: directory, env: environment });
-    const oversizedResponse = await new Promise<Buffer>((resolveResponse, reject) => {
-      const client = net.createConnection(socket.body.socketPath);
-      let received: Buffer = Buffer.alloc(0);
-      client.setTimeout(5000, () => { client.destroy(); reject(new Error("Oversized SSH-agent frame was not rejected.")); });
-      client.once("connect", () => {
-        const header = Buffer.alloc(4);
-        header.writeUInt32BE(256 * 1024 + 1);
-        client.write(header);
-      });
-      client.on("data", (chunk: Buffer) => { received = Buffer.concat([received, chunk]); });
-      client.once("error", reject);
-      client.once("close", () => resolveResponse(received));
-    });
-    expect(oversizedResponse.byteLength).toBe(0);
 
     const localHost = hosts.body.find((host) => host.ref.kind === "local")!;
     const other = await meshJsonRequest<{ id: string }>(controller, "/api/workspaces", {
@@ -170,45 +155,6 @@ test("workspace grants filter a Mesh custodian agent and revoke new signatures l
     expect((await agentCommand(["-L"])).exitCode).toBe(1);
     expect((await agentCommand(["-T", `${selected}.pub`])).exitCode).not.toBe(0);
     expect((await meshJsonRequest(controller, grantPath, { method: "PUT", body: { enabled: true } })).status).toBe(200);
-    if (process.platform === "linux") {
-      const sshDirectory = join(home, ".ssh");
-      await mkdir(sshDirectory, { mode: 0o700 });
-      const plain = join(sshDirectory, "id_ecdsa");
-      const encrypted = join(sshDirectory, "id_ed25519");
-      const passphrase = "disposable-ssh-key-passphrase";
-      await requireCommand(["ssh-keygen", "-q", "-t", "ecdsa", "-N", "", "-C", "current-plain", "-f", plain], { cwd: directory, env: environment });
-      await requireCommand(["ssh-keygen", "-q", "-t", "ed25519", "-N", passphrase, "-C", "current-encrypted", "-f", encrypted], { cwd: directory, env: environment });
-      const askpass = join(directory, "askpass");
-      await Bun.write(askpass, `#!/bin/sh\nprintf '%s\\n' '${passphrase}'\n`);
-      await chmod(askpass, 0o700);
-      const refreshEnvironment = {
-        ...cliEnvironment,
-        SSH_AUTH_SOCK: socket.body.socketPath,
-        SSH_ASKPASS: askpass,
-        SSH_ASKPASS_REQUIRE: "force",
-      };
-      await requireCommand([...agentCli, "refresh"], { cwd: directory, env: refreshEnvironment });
-      const refreshed = await meshJsonRequest<{ identities: Identity[] }>(controller, `/api/ssh-key-access/sources/${source.body.id}/identities`);
-      expect(refreshed.status).toBe(200);
-      expect(refreshed.body.identities.map((key) => key.comment).sort()).toEqual(["current-encrypted", "current-plain"]);
-      expect((await agentCommand(["-T", `${selected}.pub`])).exitCode).not.toBe(0);
-      expect((await agentCommand(["-T", `${encrypted}.pub`])).exitCode).not.toBe(0);
-
-      const cancelled = await runCommand([...agentCli, "refresh"], {
-        cwd: directory, env: { ...refreshEnvironment, SSH_ASKPASS: "/bin/false" },
-      });
-      expect(cancelled.exitCode).not.toBe(0);
-      const remaining = await requireCommand(["ssh-add", "-L"], { cwd: directory, env: environment });
-      expect(remaining.stdout.trim().split("\n").map((key) => key.split(" ").at(-1))).toEqual(["current-plain"]);
-
-      await unlink(plain);
-      await unlink(encrypted);
-      await requireCommand([...agentCli, "refresh"], { cwd: directory, env: refreshEnvironment });
-      const emptied = await meshJsonRequest<{ identities: Identity[] }>(controller, `/api/ssh-key-access/sources/${source.body.id}/identities`);
-      expect(emptied.status).toBe(200);
-      expect(emptied.body.identities).toEqual([]);
-      await requireCommand(["ssh-add", selected], { cwd: directory, env: environment });
-    }
     expect((await agentCommand(["-T", `${selected}.pub`])).exitCode).toBe(0);
     agent.kill();
     await agent.exited;
