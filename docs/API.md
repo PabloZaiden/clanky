@@ -1841,7 +1841,7 @@ Update a workspace.
 | `serverSettings` | object | Update the harness adapter and preset |
 | `executionHost` | object | Replace the registered execution host |
 | `isPrivate` | boolean | Hide the workspace when private items are hidden |
-| `archived` | boolean | Separate the workspace into Archived workspaces and omit its completed chats from top-level Done lists while keeping active work visible |
+| `archived` | boolean | UI-only organization: separate the workspace into Archived workspaces and omit its completed chats from top-level Done lists while keeping active work, schedules, and Home auto-routing available |
 | `allowClankyContext` | boolean | Allow authenticated Clanky CLI access in new execution contexts |
 | `autoContinueOnProviderLimit` | boolean | Enable or disable automatic continuation on provider limits by default for new standalone chats |
 | `allowWorktrees` | boolean | Enable or disable creation of chat and automation worktrees |
