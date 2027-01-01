@@ -8,7 +8,7 @@ import {
   restartMeshNode, runMeshCleanup, startMeshNode, stopMeshNode, type ManagedMeshNode,
 } from "./support/mesh-cluster";
 import { pollUntil } from "./support/polling";
-import { currentEnvironment, requireCommand, runCommand } from "./support/process";
+import { currentEnvironment, requireCommand, runCommand, trackSubprocess } from "./support/process";
 import { MESH_OPERATION_TIMEOUT_MS } from "./support/timeouts";
 import { installExternalNativeCopilotProvider } from "./support/provider";
 import { getMeshTestTls } from "./support/mesh-tls";
@@ -23,6 +23,7 @@ interface AgentFixture { child: ReturnType<typeof Bun.spawn>; output: Promise<st
 async function startAgent(agents: AgentFixture[], directory: string, home: string, socket: string) {
   const env = currentEnvironment({ HOME: home, SSH_AUTH_SOCK: socket, BASH_ENV: undefined, ENV: undefined });
   const child = Bun.spawn(["ssh-agent", "-D", "-a", socket], { cwd: directory, env, stdout: "pipe", stderr: "pipe" });
+  trackSubprocess(child);
   agents.push({ child, output: Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
