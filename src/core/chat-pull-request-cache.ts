@@ -410,7 +410,7 @@ export class ChatPullRequestCache {
       chatPullRequestEvents.emit({
         type: "chat.pull-requests",
         chatId: target.chatId,
-        ...(after?.state === "merged" && before?.state !== "merged" ? { merged: true } : {}),
+        ...(after?.state === "merged" ? { merged: true } : {}),
       }, { userId: target.ownerId });
     }
   }

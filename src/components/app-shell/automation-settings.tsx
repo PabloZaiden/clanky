@@ -53,7 +53,7 @@ export function AutomationSettings({ workspace }: { workspace: Workspace }) {
         {workspace.access !== "read" && <Button icon={<RefreshIcon />} disabled={busy || settings?.refreshing}
           onClick={() => void change(refresh)}>{settings?.refreshing ? "Refreshing…" : "Refresh"}</Button>}
       </div>
-      <p className="text-sm text-(--wapp-muted)">{refreshNote}</p>
+      {workspace.access !== "read" && <p className="text-sm text-(--wapp-muted)">{refreshNote}</p>}
       {error && <ErrorState description={error.message} />}
       {!confirm && failure && <ErrorState description={failure} />}
       {settings?.issues.map((issue, index) => <p role="status" className="text-sm text-(--wapp-danger)" key={index}>{issue}</p>)}
