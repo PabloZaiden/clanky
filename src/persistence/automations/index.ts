@@ -2,6 +2,7 @@ export {
   saveAutomation,
   loadAutomation,
   getAutomationEnabled,
+  listAutomationEnabledWorkspaceIds,
   setAutomationEnabled,
   listAutomations,
   listAutomationsByWorkspace,

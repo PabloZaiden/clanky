@@ -73,6 +73,17 @@ export async function getAutomationEnabled(
   return row?.automations_enabled === 1;
 }
 
+export async function listAutomationEnabledWorkspaceIds(
+  db: SqlExecutor = getSqlConnection(),
+): Promise<Set<string>> {
+  const userId = await requireResourcePersistenceUserId("workspace", undefined, undefined, db);
+  const rows = await db.all<{ id: string }>(
+    "SELECT id FROM workspaces WHERE user_id = $1 AND automations_enabled = 1",
+    [userId],
+  );
+  return new Set(rows.map((row) => row.id));
+}
+
 export async function setAutomationEnabled(
   workspaceId: string, enabled: boolean, db: SqlExecutor = getSqlConnection(),
 ): Promise<void> {

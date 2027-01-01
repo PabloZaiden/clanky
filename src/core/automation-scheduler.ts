@@ -3,7 +3,13 @@ import { runWithExecutionOwner } from "../context/user-context";
 import { listActiveUsers } from "../persistence/users";
 import { getWorkspace, listWorkspaces } from "../persistence/workspaces";
 import { loadChatMetadata } from "../persistence/chats";
-import { listActiveAutomationRuns, listAutomations, listDueAutomations } from "../persistence/automations";
+import {
+  getAutomationEnabled,
+  listActiveAutomationRuns,
+  listAutomationEnabledWorkspaceIds,
+  listAutomations,
+  listDueAutomations,
+} from "../persistence/automations";
 import { refreshSources } from "./automation-catalog";
 import { startAutomation } from "./automation-manager";
 import { automationRunner } from "./automation-runner";
@@ -11,6 +17,7 @@ import { chatPullRequestEvents } from "./chat-pull-request-cache";
 import { meshStateEventEmitter } from "./event-emitter";
 
 const log = createLogger("automation-scheduler");
+const BACKGROUND_REFRESH_INTERVAL_MS = 30 * 60_000;
 
 class AutomationScheduler {
   private timer?: Timer;
@@ -27,20 +34,23 @@ class AutomationScheduler {
       }));
     });
     this.refresh();
-    this.discovery = setInterval(() => this.refresh(), 60_000);
+    this.discovery = setInterval(() => this.refresh(), BACKGROUND_REFRESH_INTERVAL_MS);
     this.subscriptions = [
-      chatPullRequestEvents.subscribe(({ chatId }, { userId }) => {
-        if (!userId) return;
+      chatPullRequestEvents.subscribe(({ chatId, merged }, { userId }) => {
+        if (!userId || !merged) return;
         this.background(async () => {
           const chat = await loadChatMetadata(chatId);
           const workspace = chat?.config.workspaceId && await getWorkspace(chat.config.workspaceId);
-          if (workspace) refreshSources(workspace, true);
+          if (workspace && await getAutomationEnabled(workspace.id)) refreshSources(workspace, true);
         }, userId);
       }),
       meshStateEventEmitter.subscribe(({ connectedWorkerId }, { userId }) => {
         if (!userId || !connectedWorkerId) return;
         this.background(async () => {
+          const enabledIds = await listAutomationEnabledWorkspaceIds();
+          if (enabledIds.size === 0) return;
           for (const workspace of await listWorkspaces()) {
+            if (!enabledIds.has(workspace.id)) continue;
             const host = workspace.executionHostBinding.host;
             if (host.kind === "mesh" && host.nodeId === connectedWorkerId) refreshSources(workspace, true);
           }
@@ -70,7 +80,11 @@ class AutomationScheduler {
 
   private refresh() {
     this.background(async () => {
-      for (const workspace of await listWorkspaces()) refreshSources(workspace);
+      const enabledIds = await listAutomationEnabledWorkspaceIds();
+      if (enabledIds.size === 0) return;
+      for (const workspace of await listWorkspaces()) {
+        if (enabledIds.has(workspace.id)) refreshSources(workspace);
+      }
     });
   }
 

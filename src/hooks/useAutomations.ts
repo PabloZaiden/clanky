@@ -163,6 +163,10 @@ export function runAutomation(automation: Automation, request: RunAutomationRequ
   return submit<AutomationRun>(automation, "run", request, signal);
 }
 
+export function refreshWorkspaceAutomations(workspaceId: string, signal: AbortSignal) {
+  return mutation(`${workspacePath(workspaceId)}/refresh`, "POST", "Refresh automation sources", signal, {});
+}
+
 interface AutomationSettings {
   enabled: boolean;
   issues: string[];
@@ -178,13 +182,17 @@ export function useAutomationSettings(workspaceId: string, canAdminister: boolea
       : undefined,
     realtime: { resources: ["automations"], scopes: [workspaceId] },
   });
+  const { mutate, refresh: reload } = query;
+  const setEnabled = useCallback((enabled: boolean) => mutate((signal) =>
+    mutation<AutomationSettings>(`${base}/settings`, "PUT", "Update automation settings", signal, { enabled }),
+  (_, result) => result), [base, mutate]);
+  const refresh = useCallback(() => mutate((signal) =>
+    refreshWorkspaceAutomations(workspaceId, signal)), [workspaceId, mutate]);
   return {
     settings: query.data,
     error: query.error,
-    setEnabled: (enabled: boolean) => query.mutate((signal) =>
-      mutation<AutomationSettings>(`${base}/settings`, "PUT", "Update automation settings", signal, { enabled }),
-    (_, result) => result),
-    refresh: () => query.mutate((signal) =>
-      mutation(`${base}/refresh`, "POST", "Refresh automation sources", signal, {})),
+    reload,
+    setEnabled,
+    refresh,
   };
 }

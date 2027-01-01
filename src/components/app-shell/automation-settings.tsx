@@ -1,17 +1,25 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button, CheckboxField, Modal, ErrorState, LoadingState } from "@pablozaiden/webapp/web";
 import type { Workspace } from "@/shared";
-import { useAutomationSettings } from "../../hooks/useAutomations";
+import { refreshWorkspaceAutomations, useAutomationSettings } from "../../hooks/useAutomations";
 import { RefreshIcon } from "../common";
 import { useWorkspaceRepositories } from "../common/repository-base-fields";
 
 export function AutomationSettings({ workspace }: { workspace: Workspace }) {
   const admin = !workspace.access || workspace.access === "admin";
-  const { settings, error, setEnabled, refresh } = useAutomationSettings(workspace.id, admin);
+  const { settings, error, reload, setEnabled, refresh } = useAutomationSettings(workspace.id, admin);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string>();
   const repositories = useWorkspaceRepositories(workspace, confirm);
+  useEffect(() => {
+    if (workspace.access === "read") return;
+    const controller = new AbortController();
+    void refreshWorkspaceAutomations(workspace.id, controller.signal)
+      .then(() => { if (!controller.signal.aborted) void reload(); })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [workspace.id, workspace.access, reload]);
   async function change(operation: () => Promise<unknown>) {
     setFailure(undefined);
     setBusy(true);
@@ -27,6 +35,11 @@ export function AutomationSettings({ workspace }: { workspace: Workspace }) {
   if (admin && !settings) return error ? <ErrorState description={error.message} /> : <LoadingState title="Loading schedule settings" />;
   const repositoryNames = workspace.workspaceType === "multi-git"
     ? repositories.data?.map(({ name }) => name).join(", ") : workspace.name;
+  const refreshNote = settings
+    ? settings.enabled
+      ? "Refreshes automatically every 30 minutes. Use Refresh to check now."
+      : "Automatic background refresh is off while schedules are disabled. Use Refresh to check now."
+    : "Use Refresh to check for new or updated automations.";
   return (
     <div className="space-y-2 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -40,6 +53,7 @@ export function AutomationSettings({ workspace }: { workspace: Workspace }) {
         {workspace.access !== "read" && <Button icon={<RefreshIcon />} disabled={busy || settings?.refreshing}
           onClick={() => void change(refresh)}>{settings?.refreshing ? "Refreshing…" : "Refresh"}</Button>}
       </div>
+      <p className="text-sm text-(--wapp-muted)">{refreshNote}</p>
       {error && <ErrorState description={error.message} />}
       {!confirm && failure && <ErrorState description={failure} />}
       {settings?.issues.map((issue, index) => <p role="status" className="text-sm text-(--wapp-danger)" key={index}>{issue}</p>)}
