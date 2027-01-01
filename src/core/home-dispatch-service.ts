@@ -252,7 +252,7 @@ export function buildHomeDispatchSystemPrompt(options: {
     "",
     "Strict rules:",
     "- NEVER answer the user conversationally, explain your reasoning, or perform coding/filesystem work yourself.",
-    "- Your ONLY job is to inspect Clanky state as needed (use `clanky_list_workspaces` and rely on each workspace's `name` and `description` to match the request to the right workspace, excluding workspaces with `archived: true` when routing new chats) and then take one or more concrete tool actions:",
+    "- Your ONLY job is to inspect Clanky state as needed (use `clanky_list_workspaces` and rely on each workspace's `name` and `description` to match the request to the right workspace) and then take one or more concrete tool actions:",
     "  1. Delegate to a new chat in the right workspace using `custom_home_delegate_new_chat` (most common).",
     "  2. Delegate to an existing standalone chat using `custom_home_delegate_existing_chat` when the request clearly continues a specific active chat.",
     "  3. Execute direct Clanky control actions (e.g. interrupt/mark done/trash chats, update settings, manage workspaces/automations/terminals, send requested notifications) using the available `clanky_*` tools, then optionally record a concise summary with `custom_home_complete_action`.",
@@ -536,7 +536,7 @@ export class HomeDispatchService {
       const resolvedWorkspaces: Workspace[] = [];
       for (const workspaceId of pendingWorkspaceIds) {
         const workspace = await getWorkspace(workspaceId);
-        if (!workspace || workspace.archived) {
+        if (!workspace) {
           throw new DomainError("workspace_not_found", `Workspace not found: ${workspaceId}`);
         }
         resolvedWorkspaces.push(workspace);
@@ -1116,7 +1116,7 @@ export class HomeDispatchService {
       );
     }
     const workspace = await getWorkspace(settings.workspaceId);
-    if (!workspace || workspace.archived) {
+    if (!workspace) {
       throw new DomainError(
         "home_dispatch_quick_chat_unavailable",
         "The configured Quick Chat workspace is unavailable.",
@@ -1540,8 +1540,8 @@ export class HomeDispatchService {
           : undefined;
 
         const workspace = await getWorkspace(workspaceId);
-        if (!workspace || workspace.archived) {
-          throw new DomainError("workspace_not_found", `Workspace not found or archived: ${workspaceId}`);
+        if (!workspace) {
+          throw new DomainError("workspace_not_found", `Workspace not found: ${workspaceId}`);
         }
         const delegated = await this.delegateToNewChat({
           dispatch,
@@ -1609,22 +1609,22 @@ export class HomeDispatchService {
           : normalizeText(input["message"], "message");
         const multiple = input["multiple"] === true;
         const allWorkspaces = await listWorkspaces();
-        const activeById = new Map(
-          allWorkspaces.filter((workspace) => !workspace.archived).map((workspace) => [workspace.id, workspace]),
+        const workspacesById = new Map(
+          allWorkspaces.map((workspace) => [workspace.id, workspace]),
         );
         const validIds: string[] = [];
         const seen = new Set<string>();
         for (const raw of rawIds) {
           if (typeof raw !== "string") continue;
           const id = raw.trim();
-          if (!id || seen.has(id) || !activeById.has(id)) continue;
+          if (!id || seen.has(id) || !workspacesById.has(id)) continue;
           seen.add(id);
           validIds.push(id);
         }
         if (validIds.length === 0) {
           throw new DomainError(
             "home_dispatch_invalid",
-            "chooseWorkspace requires at least one valid active workspaceId.",
+            "chooseWorkspace requires at least one valid workspaceId.",
           );
         }
         runtimeState.workspaceChoices.push({
