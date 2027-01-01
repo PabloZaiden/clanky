@@ -153,6 +153,8 @@ export class GitHubReferencesClientStore {
   private readonly foundCache = new Map<string, CachedClientEntry>();
   /** Scoped cache for bare `#123` references and negative (`not_found`) lookups. */
   private readonly scopedCache = new Map<string, CachedClientEntry>();
+  /** Authoritative PR state generations synced from sidebar / repository-context snapshots. */
+  private readonly syncedPrStates = new Map<string, { state: ChatPullRequest["state"]; seq: number }>();
   private readonly chatMeta = new Map<string, ChatScopeMeta>();
   private readonly activeDemands = new Map<string, Map<string, ActiveReferenceDemand>>();
   private readonly inFlight = new Set<string>();
@@ -161,6 +163,7 @@ export class GitHubReferencesClientStore {
   private periodicTimer: ReturnType<typeof setTimeout> | null = null;
   private visibilityBound = false;
   private cacheSeq = 0;
+  private prSyncSeq = 0;
 
   private ensureVisibilityListeners(): void {
     if (this.visibilityBound || typeof document === "undefined") {
@@ -584,6 +587,64 @@ export class GitHubReferencesClientStore {
     this.schedulePeriodicRefresh();
   }
 
+  private recordSyncedPullRequestState(
+    explicitRefKey: string,
+    state: ChatPullRequest["state"],
+  ): void {
+    const existing = this.syncedPrStates.get(explicitRefKey);
+    const effectiveState = existing?.state === "merged" ? "merged" : state;
+    if (existing) {
+      this.syncedPrStates.delete(explicitRefKey);
+    }
+    this.syncedPrStates.set(explicitRefKey, { state: effectiveState, seq: ++this.prSyncSeq });
+    while (this.syncedPrStates.size > MAX_CLIENT_CACHE_ENTRIES) {
+      const oldestKey = this.syncedPrStates.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.syncedPrStates.delete(oldestKey);
+    }
+  }
+
+  private reconcilePullRequestResolution(
+    resolution: Extract<GitHubReferenceResolution, { status: "found" }>,
+    canonicalExplicitKey: string,
+    syncSeqBeforeRequest: number,
+  ): Extract<GitHubReferenceResolution, { status: "found" }> {
+    if (resolution.item.kind !== "pr") {
+      return resolution;
+    }
+
+    let nextState = resolution.item.state;
+    const existingFound = this.foundCache.get(canonicalExplicitKey);
+    if (
+      existingFound?.resolution.status === "found"
+      && existingFound.resolution.item.kind === "pr"
+      && existingFound.resolution.item.state === "merged"
+      && nextState !== "merged"
+    ) {
+      nextState = "merged";
+    }
+
+    const synced = this.syncedPrStates.get(canonicalExplicitKey);
+    if (
+      synced
+      && (synced.seq > syncSeqBeforeRequest || synced.state === "merged")
+      && shouldTransitionPullRequestState(nextState, synced.state)
+    ) {
+      nextState = synced.state;
+    }
+
+    if (nextState === resolution.item.state) {
+      return resolution;
+    }
+    return {
+      status: "found",
+      item: {
+        ...resolution.item,
+        state: nextState,
+      },
+    };
+  }
+
   /**
    * Synchronize cached pull request states from authoritative chat pull request snapshots
    * (sidebar `/api/chats` or repository-context updates) without triggering extra API calls.
@@ -608,45 +669,31 @@ export class GitHubReferencesClientStore {
       const bareRefKey = formatGitHubReferenceKey(null, pr.number, "issue_or_pr");
       const nextState: GitHubReferenceState = pr.state;
 
-      let updatedResolution: GitHubReferenceResolution | null = null;
-      const existingFound = this.foundCache.get(explicitRefKey);
-      if (
-        existingFound
-        && existingFound.resolution.status === "found"
-        && existingFound.resolution.item.kind === "pr"
-        && shouldTransitionPullRequestState(existingFound.resolution.item.state, nextState)
-      ) {
-        const candidate: GitHubReferenceResolution = {
-          status: "found",
-          item: {
-            ...existingFound.resolution.item,
-            state: nextState,
-          },
-        };
-        const ttl = ttlForClientResolution(candidate);
-        if (ttl !== null) {
-          updatedResolution = candidate;
-          this.setBoundedMapEntry(this.foundCache, explicitRefKey, candidate, ttl, now);
-          keysToNotify.add(globalListenerKey(explicitRefKey));
-          changed = true;
+      this.recordSyncedPullRequestState(explicitRefKey, pr.state);
 
-          for (const [cacheKey, entry] of [...this.foundCache.entries()]) {
-            if (cacheKey === explicitRefKey) continue;
-            if (
-              entry.resolution.status === "found"
-              && entry.resolution.item.kind === "pr"
-              && entry.resolution.item.number === pr.number
-              && entry.resolution.item.repository.toLowerCase() === repoLower
-              && shouldTransitionPullRequestState(entry.resolution.item.state, nextState)
-            ) {
-              this.setBoundedMapEntry(
-                this.foundCache,
-                cacheKey,
-                { status: "found", item: { ...entry.resolution.item, state: nextState } },
-                ttl,
-                now,
-              );
-              keysToNotify.add(globalListenerKey(cacheKey));
+      let updatedResolution: GitHubReferenceResolution | null = null;
+      for (const [cacheKey, entry] of [...this.foundCache.entries()]) {
+        if (
+          entry.resolution.status === "found"
+          && entry.resolution.item.kind === "pr"
+          && entry.resolution.item.number === pr.number
+          && (cacheKey === explicitRefKey || entry.resolution.item.repository.toLowerCase() === repoLower)
+          && shouldTransitionPullRequestState(entry.resolution.item.state, nextState)
+        ) {
+          const candidate: GitHubReferenceResolution = {
+            status: "found",
+            item: {
+              ...entry.resolution.item,
+              state: nextState,
+            },
+          };
+          const ttl = ttlForClientResolution(candidate);
+          if (ttl !== null) {
+            this.setBoundedMapEntry(this.foundCache, cacheKey, candidate, ttl, now);
+            keysToNotify.add(globalListenerKey(cacheKey));
+            changed = true;
+            if (cacheKey === explicitRefKey || updatedResolution === null) {
+              updatedResolution = candidate;
             }
           }
         }
@@ -686,9 +733,18 @@ export class GitHubReferencesClientStore {
             if (defaultRepo?.toLowerCase() !== repoLower) continue;
             const bareKey = scopedEntryKey(chatScopeKey, bareRefKey);
             const bareEntry = this.scopedCache.get(bareKey);
-            if (!bareEntry || (bareEntry.resolution.status === "found" && bareEntry.resolution.item.kind === "pr")) {
+            if (!bareEntry) {
               this.setBoundedMapEntry(this.scopedCache, bareKey, updatedResolution, ttl, now);
               keysToNotify.add(bareListenerKey(chatScopeKey, bareRefKey));
+            } else if (bareEntry.resolution.status === "found" && bareEntry.resolution.item.kind === "pr") {
+              if (shouldTransitionPullRequestState(bareEntry.resolution.item.state, nextState)) {
+                this.setBoundedMapEntry(this.scopedCache, bareKey, updatedResolution, ttl, now);
+                keysToNotify.add(bareListenerKey(chatScopeKey, bareRefKey));
+              } else if (bareEntry.resolution.item.state !== nextState) {
+                // Keep protected draft/merged bare entries newer than the updated explicit entry
+                // so lookupCacheEntry does not fall back to the downgraded explicit resolution.
+                bareEntry.seq = ++this.cacheSeq;
+              }
             }
           }
         }
@@ -867,6 +923,9 @@ export class GitHubReferencesClientStore {
       return;
     }
 
+    const syncSeqBeforeRequest = this.prSyncSeq;
+    const staleNotFoundToReenqueue: Array<{ repository: string | null; number: number }> = [];
+
     try {
       const response = await apiRequest<ResolveChatGitHubReferencesResponse>(
         `/api/chats/${encodeURIComponent(chatId)}/github-references`,
@@ -894,37 +953,43 @@ export class GitHubReferencesClientStore {
           hasUnavailableResult = true;
           continue;
         }
-        const ttl = ttlForClientResolution(resolution);
-        if (ttl === null) continue;
 
         const isBare = refKey.startsWith("#");
         if (resolution.status === "found") {
           const itemKind: GitHubReferenceQueryKind = resolution.item.kind === "run" ? "run" : "issue_or_pr";
           const canonicalExplicitKey = formatGitHubReferenceKey(resolution.item.repository, resolution.item.number, itemKind);
-          this.setBoundedMapEntry(this.foundCache, canonicalExplicitKey, resolution, ttl, now);
+          const effectiveResolution = this.reconcilePullRequestResolution(
+            resolution,
+            canonicalExplicitKey,
+            syncSeqBeforeRequest,
+          );
+          const ttl = ttlForClientResolution(effectiveResolution);
+          if (ttl === null) continue;
+
+          this.setBoundedMapEntry(this.foundCache, canonicalExplicitKey, effectiveResolution, ttl, now);
           this.scopedCache.delete(scopedEntryKey(explicitScopeKey, canonicalExplicitKey));
           keysToNotify.add(globalListenerKey(canonicalExplicitKey));
 
           if (!isBare && refKey !== canonicalExplicitKey) {
-            this.setBoundedMapEntry(this.foundCache, refKey, resolution, ttl, now);
+            this.setBoundedMapEntry(this.foundCache, refKey, effectiveResolution, ttl, now);
             this.scopedCache.delete(scopedEntryKey(explicitScopeKey, refKey));
             keysToNotify.add(globalListenerKey(refKey));
           }
 
           if (isBare) {
-            this.setBoundedMapEntry(this.scopedCache, scopedEntryKey(chatScopeKey, refKey), resolution, ttl, now);
+            this.setBoundedMapEntry(this.scopedCache, scopedEntryKey(chatScopeKey, refKey), effectiveResolution, ttl, now);
             keysToNotify.add(bareListenerKey(chatScopeKey, refKey));
           }
 
           if (itemKind === "issue_or_pr") {
-            const bareRefKey = formatGitHubReferenceKey(null, resolution.item.number, "issue_or_pr");
-            const canonicalRepoLower = resolution.item.repository.toLowerCase();
+            const bareRefKey = formatGitHubReferenceKey(null, effectiveResolution.item.number, "issue_or_pr");
+            const canonicalRepoLower = effectiveResolution.item.repository.toLowerCase();
             for (const [otherChatScopeKey, otherMeta] of this.chatMeta.entries()) {
               if (otherMeta.defaultRepository?.toLowerCase() === canonicalRepoLower) {
                 this.setBoundedMapEntry(
                   this.scopedCache,
                   scopedEntryKey(otherChatScopeKey, bareRefKey),
-                  resolution,
+                  effectiveResolution,
                   ttl,
                   now,
                 );
@@ -933,12 +998,33 @@ export class GitHubReferencesClientStore {
             }
           }
         } else {
+          const ttl = ttlForClientResolution(resolution);
+          if (ttl === null) continue;
+
+          // If a PR appeared in a newer sidebar/repository snapshot while this request was in flight,
+          // skip storing the stale not_found and re-fetch after clearing in-flight state.
+          const parsedExplicit = !isBare ? parseExplicitRefKey(refKey) : null;
+          const bareNumber = isBare && !refKey.startsWith("#run:") ? Number(refKey.slice(1)) : null;
+          const notFoundExplicitKey = parsedExplicit && parsedExplicit.kind === "issue_or_pr"
+            ? formatGitHubReferenceKey(parsedExplicit.repository, parsedExplicit.number, "issue_or_pr")
+            : (bareNumber && Number.isSafeInteger(bareNumber) && bareNumber > 0 && response.defaultRepository
+              ? formatGitHubReferenceKey(response.defaultRepository, bareNumber, "issue_or_pr")
+              : null);
+          const newerSync = notFoundExplicitKey ? this.syncedPrStates.get(notFoundExplicitKey) : undefined;
+          if (newerSync && newerSync.seq > syncSeqBeforeRequest) {
+            if (parsedExplicit) {
+              staleNotFoundToReenqueue.push({ repository: parsedExplicit.repository, number: parsedExplicit.number });
+            } else if (bareNumber) {
+              staleNotFoundToReenqueue.push({ repository: null, number: bareNumber });
+            }
+            continue;
+          }
+
           // not_found stays scoped to avoid poisoning other workspaces/hosts.
           const targetScope = isBare ? chatScopeKey : explicitScopeKey;
           this.setBoundedMapEntry(this.scopedCache, scopedEntryKey(targetScope, refKey), resolution, ttl, now);
           keysToNotify.add(isBare ? bareListenerKey(chatScopeKey, refKey) : globalListenerKey(refKey));
 
-          const parsedExplicit = !isBare ? parseExplicitRefKey(refKey) : null;
           if (
             parsedExplicit
             && parsedExplicit.kind === "issue_or_pr"
@@ -976,6 +1062,24 @@ export class GitHubReferencesClientStore {
     } finally {
       for (const key of trackedKeys) {
         this.inFlight.delete(key);
+      }
+      if (staleNotFoundToReenqueue.length > 0) {
+        const retryNow = Date.now();
+        const scopeDemands = this.activeDemands.get(chatScopeKey);
+        for (const item of staleNotFoundToReenqueue) {
+          const refKey = formatGitHubReferenceKey(item.repository, item.number, "issue_or_pr");
+          if (scopeDemands?.has(refKey)) {
+            this.enqueueReference(
+              chatId,
+              chatScopeKey,
+              explicitScopeKey,
+              item.repository,
+              item.number,
+              "issue_or_pr",
+              retryNow,
+            );
+          }
+        }
       }
     }
   }
