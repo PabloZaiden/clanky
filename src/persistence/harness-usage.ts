@@ -165,7 +165,12 @@ export async function saveHarnessUsage(
     }
     const previousSnapshot = previous ? readSnapshot(previous.snapshot_json) : undefined;
     const merged = mergeSnapshot(previousSnapshot, next);
-    if (previous?.status === "current" && isDeepStrictEqual(previousSnapshot, merged)) {
+    if (
+      previous?.status === "current"
+      && previousSnapshot
+      // Ignore poll-only top-level observedAt; real changes (including refreshed subscriptionLimits.observedAt) still persist.
+      && isDeepStrictEqual({ ...previousSnapshot, observedAt: merged.observedAt }, merged)
+    ) {
       return { contexts: [], runs: [] };
     }
     await tx.run(`INSERT INTO harness_usage (user_id, source_key, chat_id, snapshot_json, status)

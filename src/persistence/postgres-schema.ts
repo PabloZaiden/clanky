@@ -9,7 +9,7 @@ import {
 } from "./home-dispatches";
 import { liveVoiceContextsSchema, migrateLiveVoiceContextsPostgres } from "./live-voice-contexts";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 131;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 132;
 
 const attachmentSchemaV115 = (guard: "" | " IF NOT EXISTS") => ({
   blobs: `CREATE TABLE${guard} attachment_blobs (
@@ -1568,5 +1568,11 @@ export async function upgradeControllerPostgresFrom130(transaction: SqlExecutor)
   await transaction.run(
     "ALTER TABLE chats ADD COLUMN IF NOT EXISTS auto_continue_on_provider_limit INTEGER NOT NULL DEFAULT 0",
   );
+  await recordPostgresUpgrade(transaction, 131);
+}
+
+export async function upgradeControllerPostgresFrom131(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  for (const statement of chatRetentionIndexes()) await transaction.run(statement);
   await recordPostgresUpgrade(transaction, CONTROLLER_POSTGRES_SCHEMA_VERSION);
 }

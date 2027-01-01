@@ -44,6 +44,10 @@ export async function fetchDefaultRevision(executor: CommandExecutor, directory:
     expected = head.match(/^([0-9a-f]+)\tHEAD$/m)?.[1];
     if (!branch || !expected || !objectId.test(expected)) throw unavailable("The remote default branch is unknown.");
     ref = `refs/remotes/${remote}/${branch}`;
+    const current = await runGitCommand(executor, directory, ["rev-parse", "--verify", `${ref}^{commit}`], { allowFailure: true });
+    if (current.success && current.stdout.trim() === expected) {
+      return { ref, commit: expected };
+    }
     // Ignore configured mappings and never update FETCH_HEAD, local branches or the checkout.
     await read(executor, directory, [
       "fetch", "--no-tags", "--no-prune", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=",

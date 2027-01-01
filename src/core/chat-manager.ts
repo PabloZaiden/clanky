@@ -8,6 +8,7 @@ import type {
   TranscriptSnapshotOptions,
   ToolCallRecord,
   ConversationLogEntry,
+  Workspace,
 } from "@/shared";
 import { shouldIncludeConversationTranscriptLog } from "@/shared";
 import type { ChatEvent } from "@/shared/events";
@@ -351,11 +352,16 @@ export class ChatManager {
 
   withCachedPullRequests(chats: Chat[], includePrivate: boolean): Promise<Chat[]> {
     const directory = new ChatDirectoryService(this.services.state);
-    return Promise.all(chats.map((chat) => directory.withCachedPullRequests(chat, includePrivate)));
+    const workspaces = new Map<string, Promise<Workspace | null>>();
+    return Promise.all(chats.map((chat) => directory.withCachedPullRequests(chat, includePrivate, workspaces)));
   }
 
-  refreshPullRequests(chat: Chat, signal: AbortSignal): Promise<boolean> {
-    return new ChatDirectoryService(this.services.state).refreshPullRequests(chat, { signal });
+  refreshPullRequests(
+    chat: Chat,
+    signal: AbortSignal,
+    workspaces?: Map<string, Promise<Workspace | null>>,
+  ): Promise<boolean> {
+    return new ChatDirectoryService(this.services.state).refreshPullRequests(chat, { signal, workspaces });
   }
 
   async getChatSummariesByWorkspace(workspaceId: string): Promise<Chat[]> {

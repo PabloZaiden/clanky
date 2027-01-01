@@ -10,6 +10,7 @@ import {
   type ChatRepositoryContext,
 } from "@/shared/chat";
 import { isPrivateMeshExecutionHostRef, serializeExecutionHostRef, type ExecutionHostBinding } from "@/shared/execution-host";
+import type { Workspace } from "@/shared/workspace";
 import { getCollaborationActor, getWorkspaceAccessAuthority, requireExecutionOwnerUserId, runWithExecutionOwner } from "../context/user-context";
 import { DomainError, isDomainError } from "../domain/domain-error";
 import { normalizeGitHubRepositoryUrl } from "../lib/github-repository-url";
@@ -222,20 +223,31 @@ export class ChatDirectoryService {
     });
   }
 
-  async withCachedPullRequests(chat: Chat, includePrivate: boolean): Promise<Chat> {
+  async withCachedPullRequests(
+    chat: Chat,
+    includePrivate: boolean,
+    workspaces?: Map<string, Promise<Workspace | null>>,
+  ): Promise<Chat> {
     const ownerId = requireExecutionOwnerUserId();
     if (!chatPullRequestCache.hasPullRequests(ownerId, chat.config.id)) return chat;
-    const target = await this.pullRequestTarget(chat, ownerId, includePrivate);
+    const target = await this.pullRequestTarget(chat, ownerId, includePrivate, workspaces);
     const pullRequests = target ? chatPullRequestCache.get(target) : [];
     return pullRequests.length ? { ...chat, pullRequests } : chat;
   }
 
   async refreshPullRequests(
     chat: Chat,
-    options: { immediate?: boolean; requestedAt?: number; ifUnresolvedSince?: number; signal?: AbortSignal },
+    options: {
+      immediate?: boolean;
+      requestedAt?: number;
+      ifUnresolvedSince?: number;
+      signal?: AbortSignal;
+      workspaces?: Map<string, Promise<Workspace | null>>;
+    },
   ): Promise<boolean> {
     const ownerId = requireExecutionOwnerUserId();
-    const target = await this.pullRequestTarget(chat, ownerId, true);
+    const { workspaces, ...cacheOptions } = options;
+    const target = await this.pullRequestTarget(chat, ownerId, true, workspaces);
     if (!target) return false;
     const active = isChatBusyStatus(chat.state.status) || hasActiveChatBackgroundWork(chat.state);
     await chatPullRequestCache.refresh(target, async (repository, freshAfter) => {
@@ -254,13 +266,36 @@ export class ChatDirectoryService {
         const currentAccount = await getAccountStore().getUserById(target.ownerId);
         return currentAccount && !currentAccount.disabledAt && await isCurrent() ? result : null;
       });
-    }, { ...options, active });
+    }, { ...cacheOptions, active });
     return true;
   }
 
-  private async pullRequestTarget(chat: Chat, ownerId: string, includePrivate: boolean): Promise<ChatPullRequestTarget | null> {
+  private getWorkspaceCached(
+    workspaceId: string,
+    workspaces?: Map<string, Promise<Workspace | null>>,
+  ): Promise<Workspace | null> {
+    if (!workspaces) return this.state.getWorkspace(workspaceId);
+    let pending = workspaces.get(workspaceId);
+    if (!pending) {
+      pending = this.state.getWorkspace(workspaceId).catch((error) => {
+        workspaces.delete(workspaceId);
+        throw error;
+      });
+      workspaces.set(workspaceId, pending);
+    }
+    return pending;
+  }
+
+  private async pullRequestTarget(
+    chat: Chat,
+    ownerId: string,
+    includePrivate: boolean,
+    workspaces?: Map<string, Promise<Workspace | null>>,
+  ): Promise<ChatPullRequestTarget | null> {
     if (!isStandaloneChat(chat) || (chat.config.useWorktree && !chat.state.worktree?.worktreePath)) return null;
-    const workspace = isWorkspaceChat(chat) ? await this.state.getWorkspace(getChatWorkspaceId(chat)) : null;
+    const workspace = isWorkspaceChat(chat)
+      ? await this.getWorkspaceCached(getChatWorkspaceId(chat), workspaces)
+      : null;
     if (isWorkspaceChat(chat) && !workspace) return null;
     const worktree = chat.state.worktree;
     const group = worktree?.group;

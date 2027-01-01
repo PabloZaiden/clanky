@@ -1299,6 +1299,14 @@ export const migrations: Migration[] = [
       }
     },
   },
+  {
+    version: 133,
+    name: "add_chat_turn_stats_workspace_index",
+    up(db) {
+      if (!tableExists(db, "chat_turn_stats")) return;
+      for (const statement of chatRetentionIndexes()) db.run(statement);
+    },
+  },
 ];
 
 const MESH_PROTOCOL_PREFIXES = {
