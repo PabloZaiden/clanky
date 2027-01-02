@@ -11,17 +11,16 @@ import type { AutomationHistory, UseAutomationsResult } from "../../hooks/useAut
 import { apiRequest } from "../../lib/api-client";
 import { useWorkspaceRepositories } from "../common/repository-base-fields";
 import { ActivityIcon, EditIcon, PlayIcon, RefreshIcon, TrashIcon } from "../common";
-import { AutomationIcon } from "../common/Icons";
 import { AutomationRow, AutomationStatusPill, formatDate, scheduleText, sourceLabel } from "../ConfiguredAutomationsSection";
-import { DestinationBack, DestinationIcon, DestinationSection } from "./destination-section";
+import { DestinationBack } from "./destination-section";
 import { automationContextFields, getRouteString } from "./route-fields";
 import { getPrivateHidden } from "./shell-sidebar-utils";
-import { automationChatRoute } from "./shell-sidebar-automation";
+import { automationChatRoute, automationStatusLabel } from "./shell-sidebar-automation";
 import { AutomationSettings } from "./automation-settings";
 import { AutomationRunForm } from "./automation-run-form";
 import { AutomationRunDetail } from "./automation-run";
 import { AutomationGraph } from "./automation-graph";
-import { elapsed, runLabel, StepContract } from "./automation-values";
+import { DataValue, FormatToggle, SchemaFields, StructuredFields, elapsed, runLabel } from "./automation-values";
 
 type Navigate = (route: WebAppRoute) => void;
 
@@ -116,7 +115,18 @@ function RunHistory({ automation, history, onNavigate }: {
     }
   }
   return (
-    <DestinationSection title="Run history" icon={<ActivityIcon />}>
+    <section aria-label="Run history" className="min-w-0 space-y-3 rounded-xl border border-(--wapp-border) p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-(--wapp-muted)">
+          <span className="text-(--wapp-primary) [&_svg]:size-4"><ActivityIcon /></span>
+          Run history
+        </h2>
+        {runs && !history.newer && !history.older && (
+          <span className="text-xs tabular-nums text-(--wapp-muted)">
+            {runs.length} {runs.length === 1 ? "run" : "runs"}
+          </span>
+        )}
+      </div>
       {history.error && <ErrorState description={history.error} />}
       {!runs && !history.error && <LoadingState title="Loading runs" />}
       {runs?.length === 0 && <p className="text-sm text-(--wapp-muted)">{history.newer ? "No older runs" : "No runs yet"}</p>}
@@ -142,12 +152,46 @@ function RunHistory({ automation, history, onNavigate }: {
         loading={busy} onClose={() => { if (!busy) setTarget(undefined); }} onConfirm={() => void confirm()}>
         {error && <ErrorState description={error} />}
       </ConfirmModal>
-    </DestinationSection>
+    </section>
   );
 }
 
-function revealContract(node: HTMLHeadingElement | null) {
-  node?.scrollIntoView({ block: "nearest" });
+function StepKindDot({ kind }: { kind: "code" | "agent" }) {
+  return (
+    <span
+      aria-hidden
+      className={`inline-block size-2 shrink-0 rounded-full ${kind === "agent" ? "bg-(--wapp-primary)" : "bg-(--wapp-muted)"}`}
+    />
+  );
+}
+
+function TagRow({ label, items, mono = false }: { label: string; items: readonly string[]; mono?: boolean }) {
+  if (items.length === 0) return null;
+  return (
+    <div className="rounded-lg bg-(--wapp-surface) px-3 py-2">
+      <div className="mb-1 text-xs font-medium text-(--wapp-muted)">{label}</div>
+      <div className="flex flex-wrap gap-1.5">
+        {items.map((item) => (
+          <span
+            key={item}
+            className={`rounded-md border border-(--wapp-border) bg-(--wapp-surface-pill) px-2 py-0.5 text-xs [overflow-wrap:anywhere] ${mono ? "font-mono" : ""}`}
+          >
+            {item}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ToolPolicyRows({ tools }: { tools: { allow?: string[]; add?: string[]; deny?: string[] } }) {
+  return (
+    <>
+      {tools.allow && <TagRow label="Allowed tools" items={tools.allow} mono />}
+      {tools.add && <TagRow label="Added tools" items={tools.add} mono />}
+      {tools.deny && <TagRow label="Denied tools" items={tools.deny} mono />}
+    </>
+  );
 }
 
 function AutomationDetail({ automation, history, onNavigate, showRun }: {
@@ -157,51 +201,458 @@ function AutomationDetail({ automation, history, onNavigate, showRun }: {
   showRun: boolean;
 }) {
   const readOnly = useWorkspaceReadOnly();
-  const { config } = automation;
+  const { config, state } = automation;
   const { definition, source } = config;
-  const [list, setList] = useState(false);
   const [selected, setSelected] = useState<string>();
-  const graph = !list && definition.steps.length > 1;
-  const names = new Map(definition.steps.map(({ id, name }) => [id, name]));
+  const [showGraph, setShowGraph] = useState(true);
+  const [rawJson, setRawJson] = useState(false);
+
+  const steps = definition.steps;
+  const hasGraph = steps.length > 1;
+  const stepById = new Map(steps.map((step) => [step.id, step]));
+  const selectedStep = selected ? stepById.get(selected) : undefined;
+  const selectedId = selectedStep?.id;
+  const toggleStep = (id: string) => {
+    setSelected(id === selectedId ? undefined : id);
+  };
+
+  const agentCount = steps.filter((step) => step.kind === "agent").length;
+  const codeCount = steps.length - agentCount;
+  const kindSummary = [
+    agentCount > 0 ? `${agentCount} agent` : null,
+    codeCount > 0 ? `${codeCount} code` : null,
+  ].filter(Boolean).join(" · ");
+
+  const scheduledInputEntries = definition.schedule?.inputs
+    ? Object.entries(definition.schedule.inputs).map(([key, value]) => ({ key, label: key, value }))
+    : [];
+
+  const customToolEntries = definition.customTools ? Object.entries(definition.customTools) : [];
+  const hasWorkflowConfig = Boolean(
+    definition.repositories?.length
+    || definition.agent
+    || definition.contextFiles?.length
+    || definition.contextModule
+    || definition.skills?.length
+    || customToolEntries.length
+    || definition.inheritInstructions === false
+    || definition.inheritSkills === false,
+  );
+
+  const upstreamSteps = selectedStep
+    ? selectedStep.dependsOn.map((id) => stepById.get(id)).filter((step): step is NonNullable<typeof step> => Boolean(step))
+    : [];
+  const downstreamSteps = selectedStep
+    ? steps.filter((step) => step.dependsOn.includes(selectedStep.id))
+    : [];
+  const selectedBindingEntries = selectedStep?.in ? Object.entries(selectedStep.in) : [];
+  const hasSelectedConfig = Boolean(
+    selectedStep && (
+      upstreamSteps.length > 0
+      || downstreamSteps.length > 0
+      || selectedStep.module
+      || selectedStep.agent
+      || selectedStep.contextFiles?.length
+      || selectedStep.contextModule
+      || selectedStep.skills?.length
+      || selectedStep.tools
+      || selectedStep.inheritInstructions === false
+      || selectedStep.inheritSkills === false
+    ),
+  );
+
+  const statusLabel = automationStatusLabel(automation);
+  const schedule = scheduleText(automation);
+  const showSchedule = schedule !== statusLabel;
+  const selectedInputProps = selectedStep?.input && typeof selectedStep.input["properties"] === "object"
+    && selectedStep.input["properties"] !== null && !Array.isArray(selectedStep.input["properties"])
+    ? (selectedStep.input["properties"] as Record<string, unknown>)
+    : undefined;
+  const standaloneBindings = selectedBindingEntries.filter(([field]) => !(selectedInputProps && field in selectedInputProps));
+
   return (
-    <div className="mx-auto max-w-[960px] space-y-5 [overflow-wrap:anywhere]">
+    <div className="mx-auto max-w-[1200px] space-y-4 [overflow-wrap:anywhere]">
       <DestinationBack label="Workspace automations" onBack={() => onNavigate({ view: "automations", workspaceId: config.workspaceId })} />
-      <DestinationSection title={sourceLabel(source)}
-        icon={<DestinationIcon name="branch" />}
-        actions={!readOnly && <div className="flex flex-wrap">
-          {isManualSource(source) && !config.retired && <Button size="sm" icon={<PlayIcon />} disabled={Boolean(config.issue)}
-            onClick={() => onNavigate({ view: "automation", automationId: config.id, action: "run" })}>Run</Button>}
-          <Button size="sm" icon={<EditIcon />} onClick={() => onNavigate(automationChatRoute(automation))}>Edit in chat</Button>
-        </div>}>
-        <p>{scheduleText(automation)}</p>
-        {config.issue && <ErrorState description={config.issue} />}
-      </DestinationSection>
-      <DestinationSection title="Steps" icon={<AutomationIcon />} actions={definition.steps.length > 1 &&
-        <Button size="sm" onClick={() => setList(!list)}>{graph ? "List" : "Graph"}</Button>}>
-        {graph && <AutomationGraph definition={definition} selected={selected}
-          onSelect={key => setSelected(key === selected ? undefined : key)} />}
-        {definition.steps.map((step) => graph ? selected === step.id &&
-          <div key={step.id} className="mt-3 space-y-2">
-            <h3 className="scroll-mb-36 font-semibold" ref={revealContract}>{step.name}</h3>
-            <StepContract step={step} config={config} />
-          </div> : (
-          <details key={step.id} className="border-b border-(--wapp-border) py-2">
-            <summary className="min-h-11 cursor-pointer">
-              <span className="font-medium">{step.name}</span>
-              <span className="ml-2 text-sm text-(--wapp-muted)">
-                {step.kind === "code" ? "Code" : "Agent"}{step.each && " · Per item"}
-              </span>
-              <span className="block text-sm text-(--wapp-muted)">
-                {step.dependsOn.length ? `After ${step.dependsOn.map((key) => names.get(key)).join(", ")}` : "Independent"}
-              </span>
-            </summary>
-            <div className="mt-2 space-y-2">
-              <StepContract step={step} config={config} />
+
+      <div className="space-y-2 border-b border-(--wapp-border) pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <AutomationStatusPill status={state.status} label={statusLabel} />
+            {showSchedule && <span className="font-medium">{schedule}</span>}
+            <span className="text-sm tabular-nums text-(--wapp-muted)">
+              {steps.length} {steps.length === 1 ? "step" : "steps"}
+            </span>
+            <span className="text-sm text-(--wapp-muted)">· {sourceLabel(source)}</span>
+          </div>
+          {!readOnly && (
+            <div className="flex flex-wrap gap-2">
+              {isManualSource(source) && !config.retired && (
+                <Button size="sm" icon={<PlayIcon />} disabled={Boolean(config.issue)}
+                  onClick={() => onNavigate({ view: "automation", automationId: config.id, action: "run" })}>
+                  Run
+                </Button>
+              )}
+              <Button size="sm" icon={<EditIcon />} onClick={() => onNavigate(automationChatRoute(automation))}>
+                Edit in chat
+              </Button>
             </div>
-          </details>
-        ))}
-      </DestinationSection>
+          )}
+        </div>
+        {definition.description && <p className="text-sm text-(--wapp-muted)">{definition.description}</p>}
+        {config.issue && <ErrorState description={config.issue} />}
+      </div>
+
+      {hasGraph && (
+        <section aria-label="Workflow graph" className="rounded-xl border border-(--wapp-border) p-3">
+          <div className={`flex flex-wrap items-center justify-between gap-2 ${showGraph ? "mb-2" : ""}`}>
+            <h2 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-(--wapp-muted)">
+              <span className="text-(--wapp-primary) [&_svg]:size-4"><ActivityIcon /></span>
+              Graph · {steps.length} steps
+            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedId && (
+                <Button size="sm" onClick={() => setSelected(undefined)}>Show entire workflow</Button>
+              )}
+              <Button size="sm" aria-expanded={showGraph} onClick={() => setShowGraph(!showGraph)}>
+                {showGraph ? "Hide graph" : "Show graph"}
+              </Button>
+            </div>
+          </div>
+          {showGraph && (
+            <AutomationGraph
+              definition={definition}
+              selected={selectedId}
+              onSelect={toggleStep}
+            />
+          )}
+        </section>
+      )}
+
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
+        <nav aria-label="Workflow steps" className="space-y-1 rounded-xl border border-(--wapp-border) p-1.5">
+          <button
+            type="button"
+            aria-current={!selectedId ? "true" : undefined}
+            onClick={() => setSelected(undefined)}
+            className={`block w-full cursor-pointer rounded-lg border px-2.5 py-2 text-left transition-colors ${
+              !selectedId
+                ? "border-(--wapp-primary) bg-(--wapp-surface-pill)"
+                : "border-transparent hover:bg-(--wapp-surface)"
+            }`}
+          >
+            <span className="flex items-center justify-between gap-2">
+              <span className="min-w-0 truncate text-sm font-semibold">Workflow overview</span>
+              <span className="shrink-0 text-xs tabular-nums text-(--wapp-muted)">
+                {steps.length} {steps.length === 1 ? "step" : "steps"}
+              </span>
+            </span>
+            {kindSummary && (
+              <span className="mt-0.5 block text-xs text-(--wapp-muted)">{kindSummary}</span>
+            )}
+          </button>
+
+          <div className="my-1 border-t border-(--wapp-border)" />
+
+          {steps.map((step) => {
+            const isSelected = selectedId === step.id;
+            const depsText = step.dependsOn.length > 0
+              ? `After ${step.dependsOn.map((id) => stepById.get(id)?.name ?? id).join(", ")}`
+              : "Independent";
+            const target = step.kind === "code" ? step.module : (step.model ?? config.model).modelID;
+            return (
+              <button
+                key={step.id}
+                type="button"
+                aria-current={isSelected ? "true" : undefined}
+                onClick={() => toggleStep(step.id)}
+                className={`block w-full cursor-pointer rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                  isSelected
+                    ? "border-(--wapp-primary) bg-(--wapp-surface-pill)"
+                    : "border-transparent hover:bg-(--wapp-surface)"
+                }`}
+              >
+                <span className="flex items-center justify-between gap-2">
+                  <span className="flex min-w-0 items-center gap-2 text-sm font-medium">
+                    <StepKindDot kind={step.kind} />
+                    <span className="truncate">{step.name}</span>
+                  </span>
+                  <span className="shrink-0 rounded-md bg-(--wapp-surface) px-1.5 py-0.5 text-[11px] text-(--wapp-muted)">
+                    {step.kind === "agent" ? "Agent" : "Code"}
+                  </span>
+                </span>
+                <span className="mt-0.5 block truncate text-xs text-(--wapp-muted)">
+                  {depsText}{step.each ? ` · Per ${step.each.key}` : ""}
+                </span>
+                {target && (
+                  <span className="mt-0.5 block truncate font-mono text-xs text-(--wapp-muted)">
+                    {target}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="min-w-0 space-y-4">
+          {!selectedStep ? (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-(--wapp-border) px-4 py-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-base font-semibold">Workflow overview</h2>
+                  {kindSummary && (
+                    <span className="rounded-md bg-(--wapp-surface) px-2 py-0.5 text-xs text-(--wapp-muted)">
+                      {kindSummary}
+                    </span>
+                  )}
+                  {agentCount > 0 && (
+                    <span className="font-mono text-xs text-(--wapp-muted)">
+                      {config.model.modelID}
+                    </span>
+                  )}
+                </div>
+                <FormatToggle raw={rawJson} onChange={setRawJson} />
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <section aria-label="Workflow inputs" className="min-w-0 space-y-3 rounded-xl border border-(--wapp-border) p-4">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-(--wapp-muted)">Workflow inputs</h3>
+                  <SchemaFields schema={definition.input} raw={rawJson} emptyText="No inputs" />
+                  {scheduledInputEntries.length > 0 && (
+                    <div className="space-y-2 border-t border-(--wapp-border) pt-3">
+                      <div className="text-xs font-semibold uppercase tracking-wide text-(--wapp-muted)">Scheduled defaults</div>
+                      <StructuredFields
+                        entries={scheduledInputEntries}
+                        raw={rawJson}
+                        rawPayload={definition.schedule?.inputs}
+                      />
+                    </div>
+                  )}
+                </section>
+
+                <section aria-label="Workflow steps summary" className="min-w-0 space-y-2 rounded-xl border border-(--wapp-border) p-4">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-(--wapp-muted)">Steps</h3>
+                  <div className="space-y-1.5">
+                    {steps.map((step) => {
+                      const depsText = step.dependsOn.length > 0
+                        ? `After ${step.dependsOn.map((id) => stepById.get(id)?.name ?? id).join(", ")}`
+                        : "Independent";
+                      const target = step.kind === "code" ? step.module : (step.model ?? config.model).modelID;
+                      return (
+                        <button
+                          key={step.id}
+                          type="button"
+                          onClick={() => toggleStep(step.id)}
+                          className="block w-full cursor-pointer rounded-lg border border-(--wapp-border) bg-(--wapp-surface) px-3 py-2 text-left transition-colors hover:border-(--wapp-primary)"
+                        >
+                          <span className="flex items-center justify-between gap-2">
+                            <span className="flex min-w-0 items-center gap-2 text-sm font-medium">
+                              <StepKindDot kind={step.kind} />
+                              <span className="truncate">{step.name}</span>
+                            </span>
+                            <span className="flex shrink-0 items-center gap-1.5">
+                              {step.each && (
+                                <span className="rounded-md border border-(--wapp-border) px-1.5 py-0.5 text-[11px] text-(--wapp-muted)">
+                                  Per {step.each.key}
+                                </span>
+                              )}
+                              <span className="rounded-md bg-(--wapp-surface-pill) px-2 py-0.5 text-xs text-(--wapp-muted)">
+                                {step.kind === "agent" ? "Agent" : "Code"}
+                              </span>
+                            </span>
+                          </span>
+                          <span className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-(--wapp-muted)">
+                            <span className="truncate">{depsText}</span>
+                            {target && <span className="truncate font-mono">{target}</span>}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              </div>
+
+              {hasWorkflowConfig && (
+                <section aria-label="Workflow configuration" className="min-w-0 space-y-2 rounded-xl border border-(--wapp-border) p-4">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-(--wapp-muted)">Configuration</h3>
+                  <div className="space-y-2">
+                    {definition.repositories && <TagRow label="Repositories" items={definition.repositories} mono />}
+                    {definition.agent && <TagRow label="Agent" items={[definition.agent]} mono />}
+                    {definition.contextFiles && <TagRow label="Context files" items={definition.contextFiles} mono />}
+                    {definition.contextModule && <TagRow label="Context module" items={[definition.contextModule]} mono />}
+                    {definition.skills && <TagRow label="Skills" items={definition.skills} mono />}
+                    {customToolEntries.length > 0 && (
+                      <div className="rounded-lg bg-(--wapp-surface) px-3 py-2">
+                        <div className="mb-1 text-xs font-medium text-(--wapp-muted)">Custom tools</div>
+                        <div className="space-y-1">
+                          {customToolEntries.map(([name, tool]) => (
+                            <div key={name} className="flex flex-wrap items-baseline gap-x-2 text-xs">
+                              <span className="font-mono font-semibold">{name}</span>
+                              <span className="font-mono text-(--wapp-muted)">{tool.module}</span>
+                              {tool.description && <span className="text-(--wapp-muted)">{tool.description}</span>}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {(definition.inheritInstructions === false || definition.inheritSkills === false) && (
+                      <TagRow
+                        label="Inheritance"
+                        items={[
+                          ...(definition.inheritInstructions === false ? ["Workspace instructions off"] : []),
+                          ...(definition.inheritSkills === false ? ["Workspace skills off"] : []),
+                        ]}
+                      />
+                    )}
+                  </div>
+                </section>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-(--wapp-border) px-4 py-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-base font-semibold">{selectedStep.name}</h2>
+                  <span className="rounded-md bg-(--wapp-surface) px-2 py-0.5 text-xs text-(--wapp-muted)">
+                    {selectedStep.kind === "agent" ? "Agent" : "Code"}
+                  </span>
+                  {selectedStep.each && (
+                    <span className="rounded-md bg-(--wapp-surface) px-2 py-0.5 text-xs text-(--wapp-muted)">
+                      Per {selectedStep.each.key}
+                    </span>
+                  )}
+                  <span className="font-mono text-xs text-(--wapp-muted)">
+                    {selectedStep.kind === "code" ? selectedStep.module : (selectedStep.model ?? config.model).modelID}
+                  </span>
+                </div>
+                <FormatToggle raw={rawJson} onChange={setRawJson} />
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <section aria-label="Step inputs" className="min-w-0 space-y-3 rounded-xl border border-(--wapp-border) p-4">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-(--wapp-muted)">Inputs</h3>
+                  {!selectedStep.each && selectedBindingEntries.length === 0 && !selectedStep.input ? (
+                    <p className="text-sm text-(--wapp-muted)">No inputs</p>
+                  ) : (
+                    <div className="space-y-3">
+                      {selectedStep.each && (
+                        <div className="rounded-lg bg-(--wapp-surface) px-3 py-2 text-xs">
+                          <span className="font-medium text-(--wapp-muted)">For each </span>
+                          <span className="font-mono text-(--wapp-primary)">{selectedStep.each.from}</span>
+                          <span className="font-medium text-(--wapp-muted)"> by </span>
+                          <span className="font-mono font-semibold">{selectedStep.each.key}</span>
+                        </div>
+                      )}
+                      {rawJson ? (
+                        <>
+                          {selectedBindingEntries.length > 0 && <DataValue label="Bindings" value={selectedStep.in} raw />}
+                          {selectedStep.input && (
+                            <div className={selectedBindingEntries.length > 0 ? "space-y-2 border-t border-(--wapp-border) pt-3" : "space-y-2"}>
+                              {selectedBindingEntries.length > 0 && (
+                                <div className="text-xs font-semibold uppercase tracking-wide text-(--wapp-muted)">Schema</div>
+                              )}
+                              <SchemaFields schema={selectedStep.input} raw />
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          {standaloneBindings.length > 0 && (
+                            <div className="space-y-2">
+                              {standaloneBindings.map(([field, expr]) => (
+                                <div key={field} className="rounded-lg bg-(--wapp-surface) px-3 py-2 text-xs">
+                                  <span className="font-semibold [overflow-wrap:anywhere]">{field}</span>
+                                  <span className="ml-2 font-mono text-(--wapp-primary) [overflow-wrap:anywhere]">← {expr}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {selectedStep.input && (
+                            <SchemaFields schema={selectedStep.input} bindings={selectedStep.in} />
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
+                </section>
+
+                <section aria-label="Step output" className="min-w-0 space-y-2 rounded-xl border border-(--wapp-border) p-4">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-(--wapp-muted)">Output</h3>
+                  <SchemaFields schema={selectedStep.output} raw={rawJson} emptyText="No output schema" />
+                </section>
+              </div>
+
+              {selectedStep.prompt && (
+                <section aria-label="Step prompt" className="min-w-0 space-y-2 rounded-xl border border-(--wapp-border) p-4">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-(--wapp-muted)">Prompt</h3>
+                  <div className="max-h-96 overflow-auto whitespace-pre-wrap rounded-lg bg-(--wapp-surface) p-3 text-sm leading-relaxed [overflow-wrap:anywhere]">
+                    {selectedStep.prompt}
+                  </div>
+                </section>
+              )}
+
+              {hasSelectedConfig && (
+                <section aria-label="Step configuration" className="min-w-0 space-y-2 rounded-xl border border-(--wapp-border) p-4">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-(--wapp-muted)">Configuration</h3>
+                  <div className="space-y-2">
+                    {upstreamSteps.length > 0 && (
+                      <div className="rounded-lg bg-(--wapp-surface) px-3 py-2">
+                        <div className="mb-1 text-xs font-medium text-(--wapp-muted)">After</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {upstreamSteps.map((dep) => (
+                            <button
+                              key={dep.id}
+                              type="button"
+                              onClick={() => setSelected(dep.id)}
+                              className="cursor-pointer rounded-md border border-(--wapp-border) bg-(--wapp-surface-pill) px-2 py-0.5 text-xs transition-colors hover:border-(--wapp-primary)"
+                            >
+                              {dep.name}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {downstreamSteps.length > 0 && (
+                      <div className="rounded-lg bg-(--wapp-surface) px-3 py-2">
+                        <div className="mb-1 text-xs font-medium text-(--wapp-muted)">Feeds</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {downstreamSteps.map((next) => (
+                            <button
+                              key={next.id}
+                              type="button"
+                              onClick={() => setSelected(next.id)}
+                              className="cursor-pointer rounded-md border border-(--wapp-border) bg-(--wapp-surface-pill) px-2 py-0.5 text-xs transition-colors hover:border-(--wapp-primary)"
+                            >
+                              {next.name}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {selectedStep.module && <TagRow label="Module" items={[selectedStep.module]} mono />}
+                    {selectedStep.agent && <TagRow label="Agent" items={[selectedStep.agent]} mono />}
+                    {selectedStep.contextFiles && <TagRow label="Context files" items={selectedStep.contextFiles} mono />}
+                    {selectedStep.contextModule && <TagRow label="Context module" items={[selectedStep.contextModule]} mono />}
+                    {selectedStep.skills && <TagRow label="Skills" items={selectedStep.skills} mono />}
+                    {selectedStep.tools && <ToolPolicyRows tools={selectedStep.tools} />}
+                    {(selectedStep.inheritInstructions === false || selectedStep.inheritSkills === false) && (
+                      <TagRow
+                        label="Inheritance"
+                        items={[
+                          ...(selectedStep.inheritInstructions === false ? ["Workspace instructions off"] : []),
+                          ...(selectedStep.inheritSkills === false ? ["Workspace skills off"] : []),
+                        ]}
+                      />
+                    )}
+                  </div>
+                </section>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
       <RunHistory automation={automation} history={history} onNavigate={onNavigate} />
+
       {showRun && !readOnly && !config.issue && !config.retired && (
         <AutomationRunForm key={source.revision} automation={automation} onNavigate={onNavigate}
           onClose={() => onNavigate({ view: "automation", automationId: config.id })} />

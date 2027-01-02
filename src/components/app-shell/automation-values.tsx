@@ -207,6 +207,193 @@ export function StructuredFields({ entries, raw = false, rawPayload, emptyText =
   );
 }
 
+export function FormatToggle({ raw, onChange }: { raw: boolean; onChange: (raw: boolean) => void }) {
+  return (
+    <div role="group" aria-label="Data format" className="inline-flex rounded-lg border border-(--wapp-border) bg-(--wapp-surface) p-0.5 text-xs">
+      <button
+        type="button"
+        aria-pressed={!raw}
+        onClick={() => onChange(false)}
+        className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors ${
+          !raw ? "bg-(--wapp-surface-pill) text-(--wapp-text)" : "text-(--wapp-muted) hover:text-(--wapp-text)"
+        }`}
+      >
+        Formatted
+      </button>
+      <button
+        type="button"
+        aria-pressed={raw}
+        onClick={() => onChange(true)}
+        className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors ${
+          raw ? "bg-(--wapp-surface-pill) text-(--wapp-text)" : "text-(--wapp-muted) hover:text-(--wapp-text)"
+        }`}
+      >
+        JSON
+      </button>
+    </div>
+  );
+}
+
+function describeSchemaType(node: Record<string, unknown>): string {
+  const type = node["type"];
+  if (type === "array") {
+    const items = node["items"];
+    if (isPlainObject(items)) {
+      const itemType = describeSchemaType(items);
+      return `array<${itemType}>`;
+    }
+    return "array";
+  }
+  if (typeof type === "string") return type;
+  if (Array.isArray(type)) return type.map(String).join(" | ");
+  if (Array.isArray(node["enum"])) return "enum";
+  if (isPlainObject(node["properties"])) return "object";
+  return "any";
+}
+
+function SchemaPropertyList({
+  properties,
+  required,
+  bindings,
+  depth = 0,
+}: {
+  properties: Record<string, unknown>;
+  required: ReadonlySet<string>;
+  bindings?: Readonly<Record<string, string>>;
+  depth?: number;
+}) {
+  const entries = Object.entries(properties);
+  if (entries.length === 0) return <p className="text-sm text-(--wapp-muted)">No fields</p>;
+  return (
+    <div className={depth === 0 ? "space-y-2" : "mt-2 space-y-1.5 border-l border-(--wapp-border) pl-3"}>
+      {entries.map(([name, rawProp]) => {
+        const prop = isPlainObject(rawProp) ? rawProp : undefined;
+        const typeLabel = prop ? describeSchemaType(prop) : "any";
+        const isRequired = required.has(name);
+        const lineage = depth === 0 ? bindings?.[name] : undefined;
+        const description = prop && typeof prop["description"] === "string" ? prop["description"] : undefined;
+        const enumValues = prop && Array.isArray(prop["enum"]) ? prop["enum"] : undefined;
+        const hasDefault = prop !== undefined && Object.prototype.hasOwnProperty.call(prop, "default");
+        const nestedObject = prop && isPlainObject(prop["properties"])
+          ? {
+              properties: prop["properties"] as Record<string, unknown>,
+              required: new Set(Array.isArray(prop["required"]) ? prop["required"].map(String) : []),
+            }
+          : prop && prop["type"] === "array" && isPlainObject(prop["items"]) && isPlainObject(prop["items"]["properties"])
+            ? {
+                properties: prop["items"]["properties"] as Record<string, unknown>,
+                required: new Set(Array.isArray(prop["items"]["required"]) ? prop["items"]["required"].map(String) : []),
+              }
+            : undefined;
+        return (
+          <div
+            key={name}
+            className={depth === 0
+              ? "rounded-lg bg-(--wapp-surface) px-3 py-2"
+              : "rounded-md border border-(--wapp-border)/60 bg-(--wapp-surface) px-2.5 py-1.5"}
+          >
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+              <span className="font-semibold [overflow-wrap:anywhere]">{name}</span>
+              <span className="rounded border border-(--wapp-border) bg-(--wapp-surface-pill) px-1.5 py-0.5 font-mono text-[11px] text-(--wapp-muted)">
+                {typeLabel}
+              </span>
+              {isRequired && (
+                <span className="text-[11px] font-medium text-(--wapp-primary)">required</span>
+              )}
+              {hasDefault && (
+                <span className="font-mono text-[11px] text-(--wapp-muted)">
+                  default: {summarizeValue(prop!["default"])}
+                </span>
+              )}
+              {lineage && (
+                <span className="font-mono text-[11px] text-(--wapp-primary) [overflow-wrap:anywhere]">
+                  ← {lineage}
+                </span>
+              )}
+            </div>
+            {description && (
+              <p className="mt-1 text-xs text-(--wapp-muted) [overflow-wrap:anywhere]">{description}</p>
+            )}
+            {enumValues && enumValues.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {enumValues.map((val, idx) => (
+                  <span key={idx} className="rounded border border-(--wapp-border) px-1.5 py-0.5 font-mono text-[11px]">
+                    {String(val)}
+                  </span>
+                ))}
+              </div>
+            )}
+            {nestedObject && depth < 3 && (
+              <SchemaPropertyList
+                properties={nestedObject.properties}
+                required={nestedObject.required}
+                depth={depth + 1}
+              />
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function SchemaFields({
+  schema,
+  bindings,
+  raw = false,
+  emptyText = "None",
+}: {
+  schema?: Record<string, unknown>;
+  bindings?: Readonly<Record<string, string>>;
+  raw?: boolean;
+  emptyText?: string;
+}) {
+  if (!schema || Object.keys(schema).length === 0) {
+    return <p className="text-sm text-(--wapp-muted)">{emptyText}</p>;
+  }
+  if (raw) {
+    return <RawJsonBlock value={schema} />;
+  }
+  const properties = isPlainObject(schema["properties"]) ? (schema["properties"] as Record<string, unknown>) : undefined;
+  if (properties && Object.keys(properties).length > 0) {
+    const required = new Set(Array.isArray(schema["required"]) ? schema["required"].map(String) : []);
+    return <SchemaPropertyList properties={properties} required={required} bindings={bindings} />;
+  }
+  if (schema["type"] === "array" && isPlainObject(schema["items"]) && isPlainObject(schema["items"]["properties"])) {
+    const required = new Set(Array.isArray(schema["items"]["required"]) ? schema["items"]["required"].map(String) : []);
+    return (
+      <div className="space-y-1.5">
+        <span className="inline-block rounded border border-(--wapp-border) bg-(--wapp-surface-pill) px-1.5 py-0.5 font-mono text-[11px] text-(--wapp-muted)">
+          {describeSchemaType(schema)}
+        </span>
+        <SchemaPropertyList properties={schema["items"]["properties"] as Record<string, unknown>} required={required} />
+      </div>
+    );
+  }
+  if (typeof schema["type"] === "string" || Array.isArray(schema["enum"])) {
+    const description = typeof schema["description"] === "string" ? schema["description"] : undefined;
+    const enumValues = Array.isArray(schema["enum"]) ? schema["enum"] : undefined;
+    return (
+      <div className="rounded-lg bg-(--wapp-surface) px-3 py-2">
+        <span className="rounded border border-(--wapp-border) bg-(--wapp-surface-pill) px-1.5 py-0.5 font-mono text-[11px] text-(--wapp-muted)">
+          {describeSchemaType(schema)}
+        </span>
+        {description && <p className="mt-1 text-xs text-(--wapp-muted)">{description}</p>}
+        {enumValues && enumValues.length > 0 && (
+          <div className="mt-1.5 flex flex-wrap gap-1">
+            {enumValues.map((val, idx) => (
+              <span key={idx} className="rounded border border-(--wapp-border) px-1.5 py-0.5 font-mono text-[11px]">
+                {String(val)}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+  return <RawJsonBlock value={schema} />;
+}
+
 export function DataValue({ label, value, raw = false, lineage }: {
   label?: string;
   value: unknown;
