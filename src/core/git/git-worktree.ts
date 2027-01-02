@@ -228,6 +228,10 @@ export async function worktreeExists(
   const absoluteRepoDirectory = await resolveGitDirectory(executor, repoDirectory);
   const managedWorktreePath = new ManagedPathService().assertManagedWorktreePath(absoluteRepoDirectory, worktreePath);
   const worktrees = await listWorktrees(executor, absoluteRepoDirectory);
+  const directKey = worktreePathComparisonKey(managedWorktreePath);
+  if (worktrees.some((wt) => worktreePathComparisonKey(wt.path) === directKey)) {
+    return true;
+  }
   const comparablePaths = await getComparableWorktreePaths(executor, managedWorktreePath);
   return worktrees.some((wt) => comparablePaths.has(
     worktreePathComparisonKey(wt.path),

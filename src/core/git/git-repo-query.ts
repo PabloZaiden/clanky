@@ -117,21 +117,38 @@ export async function getBranches(
   executor: CommandExecutor,
   directory: string,
 ): Promise<{ name: string; current: boolean; ref?: string }[]> {
-  const localArgs = ["branch", "--format=%(refname:short)%09%(HEAD)%09%(refname)"];
-  const localResult = await runGitCommand(executor, directory, localArgs);
-  if (!localResult.success) {
-    throw gitError("Failed to get local branches", localResult, localArgs);
+  const args = [
+    "for-each-ref",
+    "--format=%(refname:short)%09%(HEAD)%09%(symref)%09%(refname)",
+    "refs/heads",
+    "refs/remotes",
+  ];
+  const result = await runGitCommand(executor, directory, args);
+  if (!result.success) {
+    throw gitError("Failed to get branches", result, args);
   }
 
-  const localLines = localResult.stdout.replace(/\r\n?/g, "\n").trim().split("\n").filter(Boolean);
-  const localBranches = localLines.map((line) => {
-    const [name, head, ref] = line.split("\t");
-    return {
-      ref,
-      name: name?.trim() ?? "",
-      current: head?.trim() === "*",
-    };
-  }).filter((b) => b.name.length > 0);
+  const localBranches: { name: string; current: boolean; ref?: string }[] = [];
+  const remoteBranches: { name: string; current: boolean; ref?: string }[] = [];
+  const lines = result.stdout.replace(/\r\n?/g, "\n").trim().split("\n").filter(Boolean);
+  for (const line of lines) {
+    const [rawName, head, symbolicRef, ref] = line.split("\t");
+    const name = rawName?.trim() ?? "";
+    if (!name || !ref) continue;
+    if (ref.startsWith("refs/heads/")) {
+      localBranches.push({
+        ref,
+        name,
+        current: head?.trim() === "*",
+      });
+    } else if (ref.startsWith("refs/remotes/") && (symbolicRef?.trim() ?? "").length === 0) {
+      remoteBranches.push({
+        ref,
+        name,
+        current: false,
+      });
+    }
+  }
 
   // Handle newly initialized repos with no commits.
   if (localBranches.length === 0) {
@@ -140,28 +157,6 @@ export async function getBranches(
       localBranches.push({ name: symbolicResult.stdout.trim(), current: true, ref: undefined });
     }
   }
-
-  const remoteArgs = [
-    "for-each-ref",
-    "--format=%(refname:short)%09%(symref)%09%(refname)",
-    "refs/remotes",
-  ];
-  const remoteResult = await runGitCommand(executor, directory, remoteArgs);
-  if (!remoteResult.success) {
-    throw gitError("Failed to get remote branches", remoteResult, remoteArgs);
-  }
-
-  const remoteLines = remoteResult.stdout.replace(/\r\n?/g, "\n").trim().split("\n").filter(Boolean);
-  const remoteBranches = remoteLines.map((line) => {
-    const [name, symbolicRef, ref] = line.split("\t");
-    return {
-      ref,
-      name: name?.trim() ?? "",
-      current: false,
-      symbolicRef: symbolicRef?.trim() ?? "",
-    };
-  }).filter((branch) => branch.name.length > 0 && branch.symbolicRef.length === 0)
-    .map(({ name, current, ref }) => ({ name, current, ref }));
 
   const branches = [...localBranches, ...remoteBranches];
   branches.sort((a, b) => a.name.localeCompare(b.name));

@@ -40,6 +40,9 @@ import { ensureLocalMeshNodeIdentity } from "../../persistence/mesh-node-identit
 import { getWorkerRegistration } from "../../persistence/mesh";
 import { requireExecutionOwnerUserId } from "../../context/user-context";
 import { executionHostService } from "../execution-host-service";
+import {
+  clearReadOnlyWorkspaceCommandExecutors,
+} from "../readonly-command-executor";
 import { invalidateSshAgentContexts, sshKeyAccessService } from "../ssh-key-access-service";
 import type { SshKeyAccessTarget } from "@/shared/ssh-key-access";
 import { executionHostBindingsEqual, getAgentExecutionHostCapability } from "@/shared/execution-host";
@@ -307,6 +310,7 @@ class BackendManager {
   }
 
   private clearCommandExecutorsForWorkspace(workspaceId: string): void {
+    clearReadOnlyWorkspaceCommandExecutors(workspaceId);
     for (const [key, cached] of this.commandExecutors) {
       if (cached.workspaceId === workspaceId) {
         this.evictCommandExecutor(key);
@@ -315,6 +319,7 @@ class BackendManager {
   }
 
   private clearAllCommandExecutors(): void {
+    clearReadOnlyWorkspaceCommandExecutors();
     for (const key of this.commandExecutors.keys()) {
       this.evictCommandExecutor(key);
     }

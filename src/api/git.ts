@@ -11,6 +11,7 @@ import { GitRemoteStatusQuerySchema, WorkspaceGitQuerySchema, WorkspaceQuerySche
  */
 
 import { backendManager } from "../core/backend-manager";
+import { getReadOnlyWorkspaceCommandExecutor } from "../core/readonly-command-executor";
 import { GitCommandError, GitService } from "../core/git";
 import { listOpenGitHubIssues } from "../core/github-issues";
 import { normalizeGitHubRepositoryUrl } from "../lib/github-repository-url";
@@ -168,7 +169,7 @@ export const gitRoutes = defineRoutes({
       if (workspace.workspaceType !== "multi-git") {
         return errorResponse("repository_group_unavailable", "This workspace is not multirepository", 409);
       }
-      const executor = await backendManager.getCommandExecutorAsync(workspace.id, workspace.directory);
+      const executor = await getReadOnlyWorkspaceCommandExecutor(workspace, workspace.directory);
       try {
         return Response.json(await listWorkspaceRepositories(executor, workspace.directory));
       } catch (error) {
@@ -192,11 +193,51 @@ export const gitRoutes = defineRoutes({
       log.debug("GET /api/git/branches");
 
       try {
-        const result = await validateGitRequest(req);
-        if (result instanceof Response) return result;
-        const { git, directory } = result;
+        const url = new URL(req.url);
+        const workspaceId = url.searchParams.get("workspaceId");
+        if (!workspaceId) {
+          log.debug("Missing workspaceId parameter");
+          return errorResponse("missing_workspace_id", "workspaceId query parameter is required");
+        }
 
-        const branches = await git.getBranches(directory);
+        const workspace = await requireWorkspace(workspaceId);
+        if (workspace instanceof Response) return workspace;
+
+        let directory: string;
+        let git: GitService;
+        if (workspace.workspaceType === "multi-git") {
+          const repository = RepositoryNameSchema.safeParse(url.searchParams.get("repository"));
+          if (!repository.success) return errorResponse("repository_required", "Choose a repository in this workspace", 400);
+          const executor = await getReadOnlyWorkspaceCommandExecutor(workspace, workspace.directory);
+          try {
+            directory = await resolveWorkspaceRepository(executor, workspace.directory, repository.data);
+          } catch (error) {
+            if (isDomainError(error) && error.code === "repository_group_unavailable") {
+              return errorResponse(error.code, error.message, 409);
+            }
+            throw error;
+          }
+          git = GitService.withExecutor(executor);
+        } else {
+          if (url.searchParams.has("repository")) {
+            return errorResponse("validation_error", "This workspace does not have multiple repositories", 400);
+          }
+          const gitWorkspace = requireGitBackedWorkspace(workspace);
+          if (gitWorkspace instanceof Response) return gitWorkspace;
+          directory = gitWorkspace.directory;
+          git = GitService.withExecutor(await getReadOnlyWorkspaceCommandExecutor(gitWorkspace, directory));
+        }
+
+        let branches: BranchInfo[];
+        try {
+          branches = await git.getBranches(directory);
+        } catch (error) {
+          if (workspace.workspaceType !== "multi-git" && !(await git.isGitRepo(directory))) {
+            log.debug("Workspace directory is not a git repository", { workspaceId: workspace.id, directory });
+            return errorResponse("not_git_repo", "Workspace directory is not a git repository");
+          }
+          throw error;
+        }
         const currentBranch = branches.find((b) => b.current)?.name ?? "";
 
         const response: BranchesResponse = {
