@@ -62,7 +62,7 @@ export const WorkingGroupEntry = memo(function WorkingGroupEntry({
     : `Worked for ${formatThoughtDuration(entry.timestamp, entry.endedAt ?? entry.lastTimestamp)} · thought and used ${toolSummary}`;
   const renderContent = useCallback(
     () => (
-      <div className="clanky-work-list clanky-work-list-scroll" data-working-group-panel="true">
+      <div className="clanky-work-list" data-working-group-panel="true">
         {flatItems.map((item) => {
           if (item.type === "tool") {
             return (

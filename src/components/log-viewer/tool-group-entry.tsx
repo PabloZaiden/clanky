@@ -143,7 +143,7 @@ export const ToolGroupEntry = memo(function ToolGroupEntry({
   );
   const renderContent = useCallback(
     () => (
-      <div className="clanky-work-list clanky-work-list-scroll" data-tool-group-panel="true">
+      <div className="clanky-work-list" data-tool-group-panel="true">
         {entry.tools.map((tool) => (
           <ToolEntry
             key={`tool-${tool.id}`}
