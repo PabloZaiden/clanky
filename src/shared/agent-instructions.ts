@@ -45,6 +45,9 @@ export function composeCustomAgentInstructions(options: {
   return prefix + origin + suffix;
 }
 
+export const AGENT_MARKDOWN_MEDIA_INSTRUCTIONS =
+  "You can embed images and videos (`.mp4`, `.m4v`, `.webm`) from the execution host inline in Markdown replies using Markdown image syntax with an absolute file path (for example `![screenshot](/abs/path/image.png)` or `![demo](/abs/path/video.mp4)`). Referenced files load live from the host while they exist on disk.";
+
 export function buildAgentInstructions(options: {
   controlTools?: boolean;
   operationTools?: boolean;
@@ -65,10 +68,13 @@ export function buildAgentInstructions(options: {
         "Use only authorized tools. For actions without a direct tool use `clanky_list_operations` and `clanky_describe_operation` before `clanky_execute_operation`. Never guess contracts or infer them from source. Delegate with `parentChat: \"current\"` unless the user requests a standalone chat.",
       ] : []),
       AGENT_NOTIFICATION_INSTRUCTIONS,
+      AGENT_MARKDOWN_MEDIA_INSTRUCTIONS,
       ...(options.htmlArtifacts ? [
         "Use clanky_html_render for requested inline visuals and charts that explain data better than prose. Follow the `clanky` skill. Never start a development server or install a browser solely to preview an artifact.",
       ] : []),
     );
+  } else {
+    sections.push("## Clanky replies", AGENT_MARKDOWN_MEDIA_INSTRUCTIONS);
   }
   const custom = options.customInstructions?.trim();
   if (custom) {

@@ -15,6 +15,7 @@ import {
   TranscriptPathLink,
 } from "./log-viewer/transcript-file-links";
 import { endsWithTrailingGitHubReferenceDigits } from "./log-viewer/github-reference-parser";
+import { MarkdownWorkerMedia, transformMarkdownMediaUrl } from "./log-viewer/markdown-worker-media";
 import { rehypeStreamingText } from "./log-viewer/streaming-text";
 
 // react-markdown 10 no longer passes the legacy `inline` renderer prop, so
@@ -96,6 +97,29 @@ function MarkdownCode({
   );
 }
 
+function MarkdownImage({
+  src,
+  alt,
+  title,
+  fileLinkContext,
+}: {
+  src?: string;
+  alt?: string;
+  title?: string;
+  fileLinkContext?: TranscriptFileLinkContext;
+}) {
+  const isInsideLink = useContext(MarkdownLinkContext);
+  return (
+    <MarkdownWorkerMedia
+      src={src}
+      alt={alt}
+      title={title}
+      fileLinkContext={fileLinkContext}
+      interactive={!isInsideLink}
+    />
+  );
+}
+
 export interface MarkdownRendererProps {
   content: string;
   className?: string;
@@ -163,6 +187,9 @@ function createMarkdownComponents(
     },
     p: ({ children, className, ...props }) => (
       <p {...props} className={className}>{renderTranscriptTextNodes(children, fileLinkContext, proseOptions)}</p>
+    ),
+    img: ({ src, alt, title }) => (
+      <MarkdownImage src={src} alt={alt} title={title} fileLinkContext={fileLinkContext} />
     ),
     li: ({ children, className, ...props }) => (
       <li {...props} className={className}>{renderTranscriptTextNodes(children, fileLinkContext, proseOptions)}</li>
@@ -265,6 +292,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
         <Markdown
           remarkPlugins={remarkPlugins}
           rehypePlugins={rehypePlugins}
+          urlTransform={fileLinkContext ? transformMarkdownMediaUrl : undefined}
           components={components}
         >
           {content}
