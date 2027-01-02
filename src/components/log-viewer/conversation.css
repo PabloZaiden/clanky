@@ -344,20 +344,11 @@ button.clanky-work-disclosure {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-}
-
-.clanky-work-list-scroll {
   margin-left: 7px;
   margin-bottom: 10px;
   padding-left: 11px;
-  padding-right: 4px;
   padding-block: 2px;
   border-left: 1px solid color-mix(in srgb, var(--wapp-border) 75%, transparent);
-  max-height: min(20rem, 50dvh);
-  overflow-y: auto;
-  overflow-x: hidden;
-  overscroll-behavior: contain;
-  scrollbar-gutter: stable;
 }
 
 .clanky-work-row {
