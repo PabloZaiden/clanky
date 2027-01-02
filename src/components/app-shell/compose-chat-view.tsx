@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
+  type AutomationRun,
   type Chat,
   type ExecutionHostDescriptor,
   type Workspace,
 } from "@/shared";
 import { createAgentSettings, getHarnessAdapterForProvider } from "@/shared/settings";
 import type { ChatAgentConfigInput, DiscoveredAgentConfig } from "@/shared/agent-profile";
+import { apiRequest } from "../../lib/api-client";
 import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 import { listWorkspaceAgents } from "../../lib/workspace-agents-api";
+import { automationRunPath } from "../../hooks/useAutomations";
 import {
   executionHostRefsEqual,
   MANAGED_WORKTREES_SELECTED_BRANCH_VERSION,
@@ -103,7 +106,11 @@ export function ComposeChatView({
   const [groupBases, setGroupBases] = useState<{ workspaceId: string; value: ChatRepositoryBaseSelection[] }>();
   const [customizeBases, setCustomizeBases] = useState(false);
   const loadedWorkspaceRef = useRef<string | null>(null);
+  const userEditedBranchRef = useRef(false);
+  const userEditedBasesRef = useRef(false);
   const selectedWorkspaceId = composeWorkspace?.id ?? workspaceSelectionId;
+  const linkedRunId = initialAgentRun?.runId
+    ?? (automationLink && "runId" in automationLink.context ? automationLink.context.runId : undefined);
 
   const selectedWorkspace = useMemo(
     () => workspaces.find((workspace) => workspace.id === selectedWorkspaceId) ?? null,
@@ -205,6 +212,8 @@ export function ComposeChatView({
       return;
     }
     loadedWorkspaceRef.current = workspaceKey;
+    userEditedBranchRef.current = false;
+    userEditedBasesRef.current = false;
     setSelectedModel("");
     setUseChatNameAsBranch(false);
     setUseSelectedBranchForWorktree(false);
@@ -227,6 +236,51 @@ export function ComposeChatView({
     selectedWorkspace?.id,
     showError,
   ]);
+
+  const selectedWorkspaceType = selectedWorkspace?.workspaceType;
+  useEffect(() => {
+    if (!linkedRunId || !selectedWorkspaceId) {
+      return;
+    }
+    if (selectedWorkspaceType !== "git" && selectedWorkspaceType !== "multi-git") {
+      return;
+    }
+    const workspaceId = selectedWorkspaceId;
+    const workspaceType = selectedWorkspaceType;
+    const controller = new AbortController();
+    void apiRequest<AutomationRun>(automationRunPath(linkedRunId), {
+      signal: controller.signal,
+      action: "Load automation run",
+    })
+      .then((run) => {
+        if (controller.signal.aborted) return;
+        const source = run.configSnapshot?.source;
+        if (!source) return;
+        if (workspaceType === "multi-git" && !userEditedBasesRef.current) {
+          const bases: ChatRepositoryBaseSelection[] = [];
+          const seen = new Set<string>();
+          const pushBase = (repository?: string, ref?: string) => {
+            if (!repository || !ref || seen.has(repository)) return;
+            if (!/^refs\/(?:heads|remotes)\/[^\s]+$/.test(ref)) return;
+            seen.add(repository);
+            bases.push({ repository, ref });
+          };
+          pushBase(source.repository, source.ref);
+          for (const dep of source.dependencies ?? []) {
+            pushBase(dep.repository, dep.ref);
+          }
+          if (bases.length > 0) {
+            setGroupBases({ workspaceId, value: bases });
+          }
+        } else if (workspaceType === "git" && source.ref && !userEditedBranchRef.current) {
+          setBaseBranch(source.ref.replace(/^refs\/(?:heads|remotes)\//, ""));
+        }
+      })
+      .catch(() => {
+        // Fall back to workspace defaults or return-route branch if the run summary cannot be fetched.
+      });
+    return () => controller.abort();
+  }, [linkedRunId, selectedWorkspaceId, selectedWorkspaceType, setBaseBranch]);
 
   const worktreesAllowed = selectedWorkspace?.workspaceType === "git"
     && selectedWorkspace.allowWorktrees !== false;
@@ -495,7 +549,10 @@ export function ComposeChatView({
             <>
               <BranchOption
                 selectedBranch={selectedWorkspaceBaseBranch}
-                onBranchChange={setBaseBranch}
+                onBranchChange={(branch) => {
+                  userEditedBranchRef.current = true;
+                  setBaseBranch(branch);
+                }}
                 branches={selectedWorkspaceBranches}
                 branchesLoading={!branchDataReady}
                 defaultBranch={selectedWorkspaceDefaultBranch}
@@ -569,7 +626,10 @@ export function ComposeChatView({
                 key={selectedWorkspace.id}
                 workspace={selectedWorkspace}
                 value={repositoryBases}
-                onChange={(value) => setGroupBases({ workspaceId: selectedWorkspace.id, value })}
+                onChange={(value) => {
+                  userEditedBasesRef.current = true;
+                  setGroupBases({ workspaceId: selectedWorkspace.id, value });
+                }}
                 directBranch={{
                   supported: selectedBranchSupported,
                   checking: executionTargetsLoading,

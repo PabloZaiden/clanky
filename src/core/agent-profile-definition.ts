@@ -197,28 +197,65 @@ export function mergeToolPolicies(
 
 /**
  * Union tool policies across sibling agent steps for a run-level interactive chat.
- * Any tool permitted by at least one agent step remains permitted.
+ * Computes the union of effective permissions so any tool permitted by at least one
+ * agent step remains permitted, while tools forbidden by every step stay forbidden.
  */
 function unionStepToolPolicies(
   policies: Array<AutomationToolPolicy | undefined>,
 ): AutomationToolPolicy | undefined {
-  if (policies.length === 0) return undefined;
-  const allRestricted = policies.every((p) => Boolean(p?.allow));
-  const allow = allRestricted
-    ? [...new Set(policies.flatMap((p) => [...(p?.allow ?? []), ...(p?.add ?? [])]))]
-    : undefined;
-  const addItems = !allRestricted
-    ? [...new Set(policies.flatMap((p) => p?.add ?? []))]
-    : [];
-  const denyLists = policies.map((p) => new Set(p?.deny ?? []));
-  const commonDeny = denyLists.length > 0
-    ? [...denyLists[0]!].filter((tool) => denyLists.every((set) => set.has(tool)))
-    : [];
-  if (!allow && addItems.length === 0 && commonDeny.length === 0) return undefined;
+  if (policies.length === 0 || policies.every((policy) => !policy)) return undefined;
+
+  const openPolicies: AutomationToolPolicy[] = [];
+  const restrictedAllowed = new Set<string>();
+
+  for (const raw of policies) {
+    const policy = raw ?? {};
+    if (policy.allow) {
+      const denied = new Set(policy.deny ?? []);
+      for (const tool of policy.allow) {
+        if (!denied.has(tool)) {
+          restrictedAllowed.add(tool);
+        }
+      }
+    } else {
+      openPolicies.push(policy);
+    }
+  }
+
+  if (openPolicies.length === 0) {
+    return { allow: [...restrictedAllowed] };
+  }
+
+  // Non-custom tools are denied only when every open policy denies them and no restricted policy permits them.
+  const openDenySets = openPolicies.map((policy) => new Set(policy.deny ?? []));
+  const firstOpenDeny = openDenySets[0]!;
+  const effectiveNonCustomDeny = [...firstOpenDeny].filter(
+    (tool) => !tool.startsWith("custom:")
+      && openDenySets.every((set) => set.has(tool))
+      && !restrictedAllowed.has(tool),
+  );
+
+  // Custom tools are permitted when any restricted policy allows them or any open policy adds them (without denying).
+  const allowedCustomTools = new Set<string>();
+  for (const tool of restrictedAllowed) {
+    if (tool.startsWith("custom:")) {
+      allowedCustomTools.add(tool);
+    }
+  }
+  for (const policy of openPolicies) {
+    const denied = new Set(policy.deny ?? []);
+    for (const tool of policy.add ?? []) {
+      if (tool.startsWith("custom:") && !denied.has(tool)) {
+        allowedCustomTools.add(tool);
+      }
+    }
+  }
+
+  const add = [...allowedCustomTools];
+  if (add.length === 0 && effectiveNonCustomDeny.length === 0) return undefined;
   return {
-    ...(allow ? { allow } : {}),
-    ...(addItems.length > 0 ? { add: addItems } : {}),
-    ...(commonDeny.length > 0 ? { deny: commonDeny } : {}),
+    ...(add.length > 0 ? { add } : {}),
+    ...(effectiveNonCustomDeny.length > 0 ? { deny: effectiveNonCustomDeny } : {}),
   };
 }
 

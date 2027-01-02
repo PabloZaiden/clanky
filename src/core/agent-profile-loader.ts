@@ -33,6 +33,7 @@ import {
   sanitizeAgentId,
   type CompiledAgentConfig,
 } from "./agent-profile-definition";
+import { loadRunStepLogsByKey } from "./automation-run-inspect-tool";
 import { closeCommandExecutor, type CommandExecutor } from "./command-executor";
 import { createExecutionControlConnection, type ExecutionControlConnection } from "./control-tool-transport";
 import { DeterministicAutomationOutput } from "./deterministic-automation-output";
@@ -431,14 +432,15 @@ function serializedCharCount(value: unknown): number {
   }
 }
 
-function buildAutomationRunContextSections(
+async function buildAutomationRunContextSections(
   run: AutomationRun,
   stepId?: string,
-): AgentContextSection[] {
+): Promise<AgentContextSection[]> {
   const defById = new Map(run.configSnapshot.definition.steps.map((step) => [step.id, step]));
   const customToolNames = Object.keys(run.configSnapshot.definition.customTools ?? {}).map((id) => `custom_${id}`);
   const runInputKeys = Object.keys(run.trace.inputs ?? {});
   const runInputsChars = serializedCharCount(run.trace.inputs);
+  const stepLogsByKey = await loadRunStepLogsByKey(run);
 
   const stepLines = run.trace.steps.map((row) => {
     const def = defById.get(row.stepId);
@@ -447,10 +449,7 @@ function buildAutomationRunContextSections(
     const payload = row.output ?? row.submitted;
     const inputChars = serializedCharCount(row.input);
     const outputChars = serializedCharCount(payload);
-    const logCount = run.logs.filter((entry) => {
-      const key = entry.details?.["stepKey"];
-      return key === row.key || key === `${row.key}:contextModule`;
-    }).length;
+    const logCount = stepLogsByKey.get(row.key)?.length ?? 0;
     const meta: string[] = [kind, `status: ${row.status}`];
     if (inputChars > 0) meta.push(`input: ${inputChars} chars`);
     if (outputChars > 0) meta.push(`output: ${outputChars} chars`);
@@ -479,9 +478,10 @@ function buildAutomationRunContextSections(
     "",
     "How to inspect this run on demand (inputs and outputs are not preloaded because they can be large):",
     "- Run inputs: call `clanky_inspect_automation_run` with `{ \"view\": \"inputs\" }` (supports `offset` / `maxChars` pagination).",
-    "- Step input, output, definition/prompt, or logs: call `clanky_inspect_automation_run` with `{ \"view\": \"step\", \"step\": \"<step-key>\", \"field\": \"output\" }` (or `\"input\"`, `\"definition\"`, `\"logs\"`, `\"all\"`; supports `offset` / `maxChars`).",
-    "- Full run or step logs: call `clanky_inspect_automation_run` with `{ \"view\": \"logs\" }` (optional `step`, `offset`, `limit`).",
-    "- Agent step conversation transcript: call `clanky_inspect_automation_run` with `{ \"view\": \"step_messages\", \"step\": \"<step-key>\" }` (supports `offset` / `limit`).",
+    "- Step input, output, definition/prompt, or logs: call `clanky_inspect_automation_run` with `{ \"view\": \"step\", \"step\": \"<step-key>\", \"field\": \"output\" }` (or `\"input\"`, `\"definition\"`, `\"logs\"`, `\"all\"`; supports `offset` / `charOffset` / `maxChars`).",
+    "- Full run or step logs: call `clanky_inspect_automation_run` with `{ \"view\": \"logs\" }` (optional `step`, `offset`, `charOffset`, `limit`).",
+    "- Agent step conversation transcript: call `clanky_inspect_automation_run` with `{ \"view\": \"step_messages\", \"step\": \"<step-key>\" }` (supports `offset`, `charOffset`, `limit`).",
+    "- Agent step tool calls & payloads: call `clanky_inspect_automation_run` with `{ \"view\": \"step_tool_calls\", \"step\": \"<step-key>\" }` to list paginated calls with IDs, or pass `toolCallId` (and optional `field`: `\"input\"` / `\"output\"` / `\"all\"`) to inspect full inputs and outputs.",
     "- Frozen automation package files (prompts, scripts, `automation.json`): call `clanky_inspect_automation_run` with `{ \"view\": \"files\" }` to list or pass `filePath` to read.",
   ];
 
@@ -836,7 +836,7 @@ export async function resolveChatAgentProfile(
       };
     }
 
-    contextSections.push(...buildAutomationRunContextSections(run, input.automationStep));
+    contextSections.push(...await buildAutomationRunContextSections(run, input.automationStep));
   } else if (input.path) {
     const loaded = await loadAgentPackageFromPath(executor, baseDirectory, input.path, {
       stepId: input.automationStep,

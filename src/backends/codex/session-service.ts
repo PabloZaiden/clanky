@@ -27,6 +27,7 @@ import { codexQuestionConfig } from "./question-policy";
 import { ClankyControlToolService, type ClankyControlToolDefinition } from "../clanky-control-tools";
 import { CodexControlMcpServer } from "./control-mcp-server";
 import { SIDE_CHAT_PARENT_TOOL_NAME } from "../../core/side-chat-parent-tool";
+import { AUTOMATION_RUN_INSPECT_TOOL_NAME } from "../../core/automation-run-inspect-tool";
 import type { ControlToolConnection } from "../../core/control-tool-transport";
 import { listSecretsToolDefinition, SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
 import { LIST_SECRETS_TOOL_NAME, SECRET_TOOL_NAME, type WorkspaceSecretResolver } from "@/shared/harness-secrets";
@@ -860,13 +861,15 @@ export class CodexSessionService {
     key: string,
     definitions: readonly ClankyControlToolDefinition[],
   ): { url: string; headers: Record<string, string>; toolNames: string[] } | undefined {
-    const sideChatTools = definitions.filter((tool) => tool.name === SIDE_CHAT_PARENT_TOOL_NAME);
-    if (sideChatTools.length === 0) {
+    const bridgedTools = definitions.filter(
+      (tool) => tool.name === SIDE_CHAT_PARENT_TOOL_NAME || tool.name === AUTOMATION_RUN_INSPECT_TOOL_NAME,
+    );
+    if (bridgedTools.length === 0) {
       return undefined;
     }
     let server = this.sideChatMcpServers.get(key);
     if (!server) {
-      server = new CodexControlMcpServer(sideChatTools, async (name, input) => {
+      server = new CodexControlMcpServer(bridgedTools, async (name, input) => {
         const conversation = [...this.conversations.values()].find(
           (entry) => (entry.info.binding?.controlChatId ?? entry.info.id) === key,
         );
@@ -890,7 +893,7 @@ export class CodexSessionService {
       server.start();
       this.sideChatMcpServers.set(key, server);
     } else {
-      server.updateDefinitions(sideChatTools);
+      server.updateDefinitions(bridgedTools);
     }
     return server.getEndpoint();
   }
