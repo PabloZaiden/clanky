@@ -104,10 +104,23 @@ class Execution {
     }
     this.files = await loadAutomationRunFiles(run.id);
     const workspaceExecutor = await backendManager.getCommandExecutorAsync(workspaceId, workspace.directory);
-    const workspaceRoot = await resolveCommandExecutorDirectory(workspaceExecutor, workspace.directory);
-    this.runDirectory = new ManagedPathService().getAutomationRunDirectory(workspaceRoot, run.id);
-    if (await isGitRepo(workspaceExecutor, workspaceRoot)) {
-      await ensureWorktreeExcluded(workspaceExecutor, workspaceRoot);
+    if (recovery && run.trace.artifactLocation) {
+      this.runDirectory = run.trace.artifactLocation.directory;
+      if (await isGitRepo(workspaceExecutor, run.trace.artifactLocation.workspaceDirectory)) {
+        await ensureWorktreeExcluded(workspaceExecutor, run.trace.artifactLocation.workspaceDirectory);
+      }
+    } else {
+      const workspaceRoot = await resolveCommandExecutorDirectory(workspaceExecutor, workspace.directory);
+      this.runDirectory = new ManagedPathService().getAutomationRunDirectory(workspaceRoot, run.id);
+      run.trace.artifactLocation = {
+        directory: this.runDirectory,
+        workspaceDirectory: workspaceRoot,
+        executionHost: workspace.executionHostBinding,
+      };
+      await this.save();
+      if (await isGitRepo(workspaceExecutor, workspaceRoot)) {
+        await ensureWorktreeExcluded(workspaceExecutor, workspaceRoot);
+      }
     }
     if (workspaceExecutor.createDirectory) {
       await workspaceExecutor.createDirectory(this.runDirectory);

@@ -1,5 +1,5 @@
 import type { Automation, AutomationRun, AutomationRunStatus } from "@/shared/automation";
-import { isManualSource } from "@/shared/automation-workflow";
+import { isManualSource, type AutomationTrace } from "@/shared/automation-workflow";
 import { executionHostRefFromParts, type TranscriptChangeSet } from "@/shared";
 import { AutomationConfigSnapshotSchema, AutomationTraceSchema } from "@/contracts/schemas/automation-storage";
 import { getSqlConnection } from "../database";
@@ -479,6 +479,52 @@ export async function deleteAutomationRun(runId: string, automationId: string): 
     await pruneAutomationFiles(tx, userId);
     return true;
   });
+}
+
+function collectReferencedRunIds(trace: AutomationTrace, runId: string): Set<string> {
+  const referenced = new Set<string>();
+  if (trace.previousRunId && trace.previousRunId !== runId) {
+    referenced.add(trace.previousRunId);
+  }
+  for (const step of trace.steps) {
+    if (step.reusedFrom && step.reusedFrom !== runId) {
+      referenced.add(step.reusedFrom);
+    }
+  }
+  return referenced;
+}
+
+export async function listAutomationRunDependents(
+  automationId: string,
+  db: SqlExecutor = getSqlConnection(),
+): Promise<Map<string, Set<string>>> {
+  const userId = await requireResourcePersistenceUserId("automation", automationId, undefined, db);
+  const rows = await db.all<{ id: string; trace_summary_json: string }>(`
+    SELECT id, trace_summary_json FROM automation_runs
+    WHERE automation_id = $1 AND user_id = $2 AND trace_json IS NOT NULL
+  `, [automationId, userId]);
+  const dependents = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const trace = AutomationTraceSchema.parse(JSON.parse(row.trace_summary_json));
+    for (const sourceRunId of collectReferencedRunIds(trace, row.id)) {
+      let set = dependents.get(sourceRunId);
+      if (!set) {
+        set = new Set();
+        dependents.set(sourceRunId, set);
+      }
+      set.add(row.id);
+    }
+  }
+  return dependents;
+}
+
+export async function hasDependentAutomationRuns(
+  automationId: string,
+  runId: string,
+  db: SqlExecutor = getSqlConnection(),
+): Promise<boolean> {
+  const dependents = await listAutomationRunDependents(automationId, db);
+  return (dependents.get(runId)?.size ?? 0) > 0;
 }
 
 export async function listAutomationRunsForDeletion(

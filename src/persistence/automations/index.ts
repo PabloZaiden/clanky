@@ -20,6 +20,8 @@ export {
   listActiveAutomationRuns,
   listActiveAutomationRunsByMeshWorkerForUser,
   deleteAutomationRun,
+  hasDependentAutomationRuns,
+  listAutomationRunDependents,
   listAutomationRunsForDeletion,
   type ActiveMeshAutomationRun,
   type AutomationRunListOptions,

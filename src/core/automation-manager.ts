@@ -4,12 +4,14 @@ import { createTranscriptChangeSet, isAutomationRunActiveStatus } from "@/shared
 import { createTimestamp } from "@/shared/events";
 import { isManualSource } from "@/shared/automation-workflow";
 import type { RunAutomationRequest } from "@/contracts/schemas/automation";
+import { requireExecutionOwnerUserId } from "../context/user-context";
 import { DomainError, isDomainError } from "../domain/domain-error";
 import { getSqlConnection } from "../persistence/database";
 import { getWorkspace } from "../persistence/workspaces";
 import type { SqlExecutor } from "../persistence/sql-connection";
 import {
-  activeCatalogRunId, deleteAutomationRun, getAutomationEnabled, listAutomationRunsForDeletion,
+  activeCatalogRunId, deleteAutomationRun, getAutomationEnabled, hasDependentAutomationRuns,
+  listAutomationRunDependents, listAutomationRunsForDeletion,
   loadAutomation, loadAutomationRun, loadAutomationRunByRequestKey, saveAutomation, saveAutomationRun,
   type AutomationRunPurgeOptions,
 } from "../persistence/automations";
@@ -19,9 +21,10 @@ import { sourceVerified } from "./automation-catalog";
 import { checkPlan, planGraph } from "./automation-graph";
 import { automationRunner, publishRun } from "./automation-runner";
 import { calculateNextRunAt } from "./automation-schedule";
-import { backendManager } from "./backend";
 import { chatManager } from "./chat-manager";
-import { resolveCommandExecutorDirectory } from "./command-executor";
+import { closeCommandExecutor, type CommandExecutor } from "./command-executor";
+import { dirnameExecutionPath, executionPathsEqual } from "./execution-path";
+import { executionHostService } from "./execution-host-service";
 import { automationEventEmitter } from "./event-emitter";
 import { managedContextIdentityResolver } from "./managed-context-identity";
 import { managedCredentialService } from "./managed-credential-service";
@@ -149,44 +152,105 @@ export async function startAutomation(target: Target, request: RunAutomationRequ
   return run;
 }
 
+async function assertManagedRunDirectories(
+  executor: CommandExecutor,
+  runDirectory: string,
+  workspaceDirectory: string,
+): Promise<void> {
+  for (let current = runDirectory; !executionPathsEqual(current, workspaceDirectory);) {
+    const metadata = await executor.getFileMetadata(current, { includeContentHash: false });
+    if (metadata && (metadata.kind !== "directory" || metadata.isSymbolicLink)) {
+      throw new DomainError("automation_run_cleanup_failed", "The automation run artifact directory is not valid.");
+    }
+    const parent = dirnameExecutionPath(current);
+    if (executionPathsEqual(parent, current)) {
+      throw new DomainError("automation_run_cleanup_failed", "The automation run artifact path is outside its workspace.");
+    }
+    current = parent;
+  }
+}
+
+async function removeRunArtifacts(run: AutomationRun): Promise<void> {
+  const location = run.trace.artifactLocation;
+  if (!location) return;
+  const expectedDirectory = new ManagedPathService().getAutomationRunDirectory(location.workspaceDirectory, run.id);
+  if (!executionPathsEqual(location.directory, expectedDirectory)) {
+    throw new DomainError("automation_run_cleanup_failed", "The automation run artifact path does not match this run.");
+  }
+  let executor: CommandExecutor;
+  try {
+    executor = await executionHostService.getCommandExecutorForRef(location.executionHost.host, {
+      directory: location.workspaceDirectory,
+      operationId: `automation-run-cleanup:${run.id}`,
+      localUserId: requireExecutionOwnerUserId(),
+    });
+  } catch (error) {
+    log.warn("Failed to connect to execution host to remove automation run artifacts", {
+      runId: run.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    if (isDomainError(error)) throw error;
+    throw new DomainError(
+      "automation_run_cleanup_failed",
+      `Failed to connect to the execution host to remove run artifacts: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  try {
+    await assertManagedRunDirectories(executor, location.directory, location.workspaceDirectory);
+    const metadata = await executor.getFileMetadata(location.directory, { includeContentHash: false });
+    if (metadata && !await executor.deletePath(location.directory, { kind: "directory", recursive: true })) {
+      throw new DomainError("automation_run_cleanup_failed", "The automation run artifact directory could not be removed.");
+    }
+  } catch (error) {
+    log.warn("Failed to remove automation run directory during deletion", {
+      runId: run.id,
+      directory: location.directory,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    if (isDomainError(error)) throw error;
+    throw new DomainError(
+      "automation_run_cleanup_failed",
+      `Failed to remove automation run artifacts: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  } finally {
+    closeCommandExecutor(executor);
+  }
+}
+
 export async function deleteRun(id: string) {
   const run = await loadAutomationRun(id);
   if (!run) throw new DomainError("automation_run_not_found", "Run not found");
   if (isAutomationRunActiveStatus(run.status)) throw new DomainError("automation_already_running", "Stop this run first.");
+  if (await hasDependentAutomationRuns(run.automationId, run.id)) {
+    throw new DomainError(
+      "automation_run_in_use",
+      "Cannot delete this run while newer restarted runs still reuse its steps. Delete dependent runs first.",
+    );
+  }
+  await removeRunArtifacts(run);
   const identity = await managedContextIdentityResolver.forAutomationRun(id, run.configSnapshot.workspaceId);
   await managedCredentialService.revokeContextIfConfigured(identity);
   const ids = new Set(run.trace.steps.map(step => step.chatId));
   ids.delete(run.chatId);
   await Promise.all([...ids].map(chatId => chatId && chatManager.deleteChat(chatId)));
   if (run.chatId) await chatManager.deleteChat(run.chatId);
-  const workspace = await getWorkspace(run.configSnapshot.workspaceId);
-  if (workspace) {
-    try {
-      const executor = await backendManager.getCommandExecutorAsync(workspace.id, workspace.directory);
-      const root = await resolveCommandExecutorDirectory(executor, workspace.directory);
-      const runDirectory = new ManagedPathService().getAutomationRunDirectory(root, run.id);
-      if (await executor.directoryExists(runDirectory)) {
-        await executor.deletePath(runDirectory, { kind: "directory", recursive: true });
-      }
-    } catch (error) {
-      log.warn("Failed to remove automation run directory during deletion", {
-        runId: run.id,
-        workspaceId: workspace.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
   if (!await deleteAutomationRun(id, run.automationId)) throw new DomainError("automation_run_not_found", "Run not found");
   automationEventEmitter.emit({ type: "automation.run.deleted", automationId: run.automationId, automationRunId: id, timestamp: createTimestamp() });
 }
 
 export async function purgeRuns(id: string, options: AutomationRunPurgeOptions) {
+  if (!options.statuses?.length) return [];
   const deletedRunIds: string[] = [];
-  while (options.statuses?.length) {
+  while (true) {
+    const dependents = await listAutomationRunDependents(id);
     const rows = await listAutomationRunsForDeletion(id, options);
     if (!rows.length) break;
-    await Promise.all(rows.map(run => deleteRun(run.id)));
-    deletedRunIds.push(...rows.map(run => run.id));
+    const deletable = rows.filter(run => (dependents.get(run.id)?.size ?? 0) === 0);
+    if (!deletable.length) break;
+    for (const run of deletable) {
+      await deleteRun(run.id);
+      deletedRunIds.push(run.id);
+    }
   }
   return deletedRunIds;
 }

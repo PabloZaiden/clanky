@@ -146,6 +146,8 @@ const API_DOMAIN_ERROR_CODES = {
   automation_invalid: true,
   automation_source_unavailable: true,
   automation_run_not_found: true,
+  automation_run_in_use: true,
+  automation_run_cleanup_failed: true,
   automation_not_found: true,
   automation_run_not_ready: true,
   conflict: true,
@@ -681,6 +683,14 @@ const POLICY_PROFILES = {
       automation_run_not_ready: {
         status: 409,
         message: "The automation run is not ready.",
+      },
+      automation_run_in_use: {
+        status: 409,
+        messageFromDetails: error => error.message,
+      },
+      automation_run_cleanup_failed: {
+        status: 502,
+        messageFromDetails: error => error.message,
       },
       workspace_not_found: {
         status: 404,

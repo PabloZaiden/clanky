@@ -234,6 +234,7 @@ function traceSummary(trace: AutomationTrace): AutomationTrace {
     requestKey: trace.requestKey,
     requestDigest: trace.requestDigest,
     stopping: trace.stopping,
+    artifactLocation: trace.artifactLocation,
     steps: trace.steps.map(({ key, stepId, name, status, startedAt, completedAt, chatId, error, reusedFrom }) =>
       ({ key, stepId, name, status, startedAt, completedAt, chatId, error, reusedFrom })),
   };

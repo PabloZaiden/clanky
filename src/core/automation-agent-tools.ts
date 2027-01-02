@@ -1,3 +1,4 @@
+import { createLogger } from "@pablozaiden/webapp/server";
 import { permitsTool, referencedTools, type AutomationObject, type AutomationTool, type AutomationToolPolicy, type AutomationValue } from "@/shared/automation-workflow";
 import type { AgentSkillInventory, ChatAgentBundle } from "@/shared/agent-profile";
 import { getCurrentChatDirectory, type Chat } from "@/shared/chat";
@@ -20,6 +21,8 @@ import {
   executeAutomationRunInspect,
 } from "./automation-run-inspect-tool";
 import { workspaceMcpService } from "./workspace-mcp-service";
+
+const log = createLogger("automation-agent-tools");
 
 export interface AgentCatalog {
   id: string;
@@ -357,11 +360,13 @@ async function executeValidatedCustomTool(
   } catch (error) {
     if (signal.aborted || isDomainError(error)) throw error;
     const detail = error instanceof Error ? error.message.trim() : String(error).trim();
+    const message = detail || "Unexpected tool error.";
+    log.warn("Custom tool execution failed", { toolName: name, error: message });
     return {
       ok: false as const,
       code: "tool_execution_failed",
       completion: "outcome_unknown" as const,
-      message: `Tool "${name}" failed: ${detail || "Unexpected tool error."}`,
+      message: `Tool "${name}" failed: ${message}`,
     };
   }
   try {

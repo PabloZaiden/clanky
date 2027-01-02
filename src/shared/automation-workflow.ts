@@ -1,5 +1,6 @@
 import type { ModelConfig } from "./model";
 import type { AutomationSchedule } from "./automation";
+import type { ExecutionHostBinding } from "./execution-host";
 
 export type AutomationValue = null | boolean | number | string | AutomationValue[] | { [key: string]: AutomationValue };
 export type AutomationObject = Record<string, AutomationValue>;
@@ -111,6 +112,12 @@ export interface AutomationStepRun {
   reusedFrom?: string;
 }
 
+export interface AutomationRunArtifactLocation {
+  directory: string;
+  workspaceDirectory: string;
+  executionHost: ExecutionHostBinding;
+}
+
 export interface AutomationTrace {
   inputs: AutomationObject;
   steps: AutomationStepRun[];
@@ -118,6 +125,7 @@ export interface AutomationTrace {
   requestKey?: string;
   requestDigest?: string;
   stopping?: boolean;
+  artifactLocation?: AutomationRunArtifactLocation;
 }
 
 export interface AutomationRestart {
