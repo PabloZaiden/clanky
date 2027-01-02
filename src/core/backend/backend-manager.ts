@@ -42,6 +42,7 @@ import { requireExecutionOwnerUserId } from "../../context/user-context";
 import { executionHostService } from "../execution-host-service";
 import {
   clearReadOnlyWorkspaceCommandExecutors,
+  invalidateReadOnlyWorkspaceCommandExecutorsForMeshWorkers,
 } from "../readonly-command-executor";
 import { invalidateSshAgentContexts, sshKeyAccessService } from "../ssh-key-access-service";
 import type { SshKeyAccessTarget } from "@/shared/ssh-key-access";
@@ -591,6 +592,7 @@ class BackendManager {
     for (const pending of this.pendingExecutionHosts) {
       if (matches(pending)) pending.invalidated = true;
     }
+    invalidateReadOnlyWorkspaceCommandExecutorsForMeshWorkers(userId, workerNodeIds);
     for (const [key, cached] of this.commandExecutors) {
       if (matches(cached)) this.evictCommandExecutor(key);
     }

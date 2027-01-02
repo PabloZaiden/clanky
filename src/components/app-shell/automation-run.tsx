@@ -8,7 +8,7 @@ import { useMarkdownPreference, useTranscriptResource } from "../../hooks";
 import { automationRunPath, interruptAutomation, useAutomationTrace, type AutomationHistory } from "../../hooks/useAutomations";
 import { useWorkspaceReadOnly } from "../../context/workspace-access-context";
 import { ConversationViewer } from "../log-viewer";
-import { ActivityIcon, ChatIcon, PlayIcon, StopCircleIcon } from "../common";
+import { ActivityIcon, ChatIcon, PlayIcon, StopCircleIcon, formatStatusLabel } from "../common";
 import { AutomationStatusPill, formatDate, sourceLabel } from "../ConfiguredAutomationsSection";
 import { DestinationBack } from "./destination-section";
 import { AutomationRunForm, stepName } from "./automation-run-form";
@@ -94,6 +94,33 @@ function StepLogStream({ logs, onSelectStep }: {
           </div>
         );
       })}
+    </div>
+  );
+}
+
+function TranscriptHistoryControls({
+  hasOlder,
+  loading,
+  onLoadMore,
+  onLoadFull,
+}: {
+  hasOlder?: boolean;
+  loading: boolean;
+  onLoadMore: () => Promise<void>;
+  onLoadFull: () => Promise<void>;
+}) {
+  if (!hasOlder) return null;
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-(--wapp-border) bg-(--wapp-surface) px-3 py-2 text-xs text-(--wapp-muted)">
+      <span>Older activity available</span>
+      <div className="flex items-center gap-2">
+        <Button size="sm" disabled={loading} onClick={() => void onLoadMore()}>
+          {loading ? "Loading…" : "Load older"}
+        </Button>
+        <Button size="sm" disabled={loading} onClick={() => void onLoadFull()}>
+          Load all
+        </Button>
+      </div>
     </div>
   );
 }
@@ -374,7 +401,7 @@ export function AutomationRunDetail({ automation, runId, history, historyOnly, i
               </span>
             </span>
             <span className="mt-0.5 block text-xs text-(--wapp-muted)">
-              {completed}/{steps.length} complete
+              {pendingStop ? "Stopping" : formatStatusLabel(run.status)} · {completed}/{steps.length} complete
             </span>
           </button>
 
@@ -407,6 +434,9 @@ export function AutomationRunDetail({ automation, runId, history, historyOnly, i
                   <span className="shrink-0 text-xs tabular-nums text-(--wapp-muted)">
                     {elapsed(step, step.status === "running" ? clock : undefined)}
                   </span>
+                </span>
+                <span className="mt-0.5 block text-xs text-(--wapp-muted)">
+                  {formatStatusLabel(step.status)}
                 </span>
                 <StepTiming step={step} run={run} now={clock} />
                 {outcome && (
@@ -484,8 +514,11 @@ export function AutomationRunDetail({ automation, runId, history, historyOnly, i
                               <StatusDot status={step.status} />
                               <span className="truncate">{stepName(step)}</span>
                             </span>
-                            <span className="shrink-0 text-xs tabular-nums text-(--wapp-muted)">
-                              {elapsed(step, step.status === "running" ? clock : undefined)}
+                            <span className="flex shrink-0 items-center gap-2">
+                              <AutomationStatusPill status={step.status} />
+                              <span className="text-xs tabular-nums text-(--wapp-muted)">
+                                {elapsed(step, step.status === "running" ? clock : undefined)}
+                              </span>
                             </span>
                           </span>
                           {outcome && (
@@ -510,6 +543,14 @@ export function AutomationRunDetail({ automation, runId, history, historyOnly, i
                     {transcript.totalEntries} {transcript.totalEntries === 1 ? "entry" : "entries"}
                   </span>
                 </div>
+                {!hasConversationEntries && (
+                  <TranscriptHistoryControls
+                    hasOlder={transcript.hasOlder}
+                    loading={stream.loadingTranscript}
+                    onLoadMore={stream.loadMoreTranscript}
+                    onLoadFull={stream.loadFullTranscript}
+                  />
+                )}
                 {runStreamLogs.length > 0 && (
                   <StepLogStream logs={runStreamLogs} onSelectStep={toggleStep} />
                 )}
@@ -520,7 +561,7 @@ export function AutomationRunDetail({ automation, runId, history, historyOnly, i
                     onLoadMoreTranscript={stream.loadMoreTranscript} onLoadFullTranscript={stream.loadFullTranscript}
                     loadingTranscript={stream.loadingTranscript} />
                 )}
-                {runStreamLogs.length === 0 && !hasConversationEntries && (
+                {runStreamLogs.length === 0 && !hasConversationEntries && !transcript.hasOlder && (
                   <p className="text-sm text-(--wapp-muted)">No activity recorded</p>
                 )}
               </section>
@@ -610,6 +651,12 @@ export function AutomationRunDetail({ automation, runId, history, historyOnly, i
                     Activity · {stepName(selectedStep)}
                   </h3>
                 </div>
+                <TranscriptHistoryControls
+                  hasOlder={transcript.hasOlder}
+                  loading={stream.loadingTranscript}
+                  onLoadMore={stream.loadMoreTranscript}
+                  onLoadFull={stream.loadFullTranscript}
+                />
                 {selectedLogs.length > 0 && (
                   <StepLogStream logs={selectedLogs} />
                 )}
@@ -618,7 +665,11 @@ export function AutomationRunDetail({ automation, runId, history, historyOnly, i
                 )}
                 {selectedLogs.length === 0 && !selectedStep.chatId && (
                   <p className="text-sm text-(--wapp-muted)">
-                    {selectedStep.reusedFrom ? "Reused from previous run" : "No activity recorded"}
+                    {selectedStep.reusedFrom
+                      ? "Reused from previous run"
+                      : transcript.hasOlder
+                        ? "No activity in loaded pages"
+                        : "No activity recorded"}
                   </p>
                 )}
               </section>

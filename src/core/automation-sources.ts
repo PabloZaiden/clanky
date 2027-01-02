@@ -18,7 +18,7 @@ import {
   readRevisionFiles,
 } from "./git/git-source";
 import { ManagedPathService } from "./managed-path-service";
-import { getReadOnlyWorkspaceCommandExecutor } from "./readonly-command-executor";
+import { withReadOnlyWorkspaceCommandExecutor } from "./readonly-command-executor";
 import { discoverRepositorySources, requireGroupRepository, requireRepositoryGroupDirectory } from "./repository-group-service";
 
 export interface AutomationSourceListing {
@@ -188,7 +188,11 @@ async function scanFolderFromTree(
   return [...symlinkFolders, ...loaded];
 }
 
-async function scanFolder(executor: CommandExecutor, directory: string): Promise<Package[]> {
+async function scanFolder(
+  executor: CommandExecutor,
+  directory: string,
+  mode: "list" | "verify",
+): Promise<Package[]> {
   const metadata = (path: string) => executor.getFileMetadata(path, { includeContentHash: false });
   const clankyPath = joinExecutionPath(directory, ".clanky");
   const base = joinExecutionPath(directory, root);
@@ -196,7 +200,7 @@ async function scanFolder(executor: CommandExecutor, directory: string): Promise
     metadata(directory),
     metadata(clankyPath),
     metadata(base),
-    executor.walkDirectoryTree
+    mode === "list" && executor.walkDirectoryTree
       ? executor.walkDirectoryTree(base, {
           includeHidden: true,
           deferredDirectoryNames: [...ignored],
@@ -223,8 +227,8 @@ async function scanFolder(executor: CommandExecutor, directory: string): Promise
 }
 
 async function readStableFolder(executor: CommandExecutor, directory: string) {
-  const before = new Map((await scanFolder(executor, directory)).map((pkg) => [pkg.folder, pkg]));
-  const packages = await scanFolder(executor, directory);
+  const before = new Map((await scanFolder(executor, directory, "verify")).map((pkg) => [pkg.folder, pkg]));
+  const packages = await scanFolder(executor, directory, "verify");
   if (packages.length !== before.size || packages.some((pkg) => !before.has(pkg.folder))) {
     throw unavailable("The automation listing changed during capture.");
   }
@@ -321,14 +325,7 @@ export async function readAutomationSources(
       kind: chat ? "chat" : branch ? "branch" : workspace.workspaceType === "directory" ? "folder" : "git",
       ...(chat && { chatId: chat.config.id, chatName: chat.config.name }),
     };
-    const usesRemoteFetch = source.kind === "git";
-    // A local executor queues commands. Give each remote-fetching repository its own
-    // executor so an unreachable remote cannot block a sibling's fetch or catalog update.
-    let ownedExecutor: CommandExecutor | undefined;
-    try {
-      const executor = usesRemoteFetch
-        ? (ownedExecutor = await openRemoteExecutor(workspace, directory))
-        : await getReadOnlyWorkspaceCommandExecutor(workspace, workspace.directory);
+    const runWithExecutor = async (executor: CommandExecutor) => {
       if (chat) source.directory = await chatDirectory(executor, chat, repository, mode);
       if (source.kind === "branch" && branch) {
         const revision = await readBranchSourceRevision(executor, directory, branch);
@@ -353,13 +350,26 @@ export async function readAutomationSources(
         }
       } else {
         source.packages = mode === "list"
-          ? await scanFolder(executor, source.directory)
+          ? await scanFolder(executor, source.directory, "list")
           : await readStableFolder(executor, source.directory);
+      }
+    };
+    const usesRemoteFetch = source.kind === "git";
+    // A local executor queues commands. Give each remote-fetching repository its own
+    // executor so an unreachable remote cannot block a sibling's fetch or catalog update.
+    try {
+      if (usesRemoteFetch) {
+        const ownedExecutor = await openRemoteExecutor(workspace, directory);
+        try {
+          await runWithExecutor(ownedExecutor);
+        } finally {
+          closeCommandExecutor(ownedExecutor);
+        }
+      } else {
+        await withReadOnlyWorkspaceCommandExecutor(workspace, workspace.directory, runWithExecutor);
       }
     } catch (error) {
       source.issue = isDomainError(error) ? error.message : "Could not read the automation source on its execution host.";
-    } finally {
-      if (ownedExecutor) closeCommandExecutor(ownedExecutor);
     }
     return source;
   }
@@ -372,11 +382,10 @@ export async function readAutomationSources(
     return;
   }
   if (selected) {
-    const executor = await getReadOnlyWorkspaceCommandExecutor(workspace, workspace.directory);
-    const listing = await discoverRepositorySources(
-      executor,
+    const listing = await withReadOnlyWorkspaceCommandExecutor(
+      workspace,
       workspace.directory,
-      selected.repository ? new Set([selected.repository]) : undefined,
+      (executor) => discoverRepositorySources(executor, workspace.directory),
     );
     const repo = listing.repositories.find(item => item.name === selected.repository);
     if (!repo) throw unavailable("The selected repository is unavailable.");
@@ -386,8 +395,7 @@ export async function readAutomationSources(
       dependency: async (name) => {
         if (!siblings.has(name)) {
           siblings.set(name, (async () => {
-            const discovered = await discoverRepositorySources(executor, workspace.directory, new Set([name]));
-            const item = discovered.repositories.find((entry) => entry.name === name);
+            const item = listing.repositories.find((entry) => entry.name === name);
             if (!item) return undefined;
             const local = workspace.repositoryBases?.find((base) => base.repository === name && base.identity === item.identity);
             return await observe(name, item.directory, local?.ref);
