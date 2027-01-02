@@ -1,3 +1,4 @@
+import { createLogger } from "@pablozaiden/webapp/server";
 import type { Automation, AutomationConfig, AutomationRun, AutomationStepRun } from "@/shared";
 import { createTranscriptChangeSet, isAutomationRunActiveStatus } from "@/shared";
 import { createTimestamp } from "@/shared/events";
@@ -18,12 +19,17 @@ import { sourceVerified } from "./automation-catalog";
 import { checkPlan, planGraph } from "./automation-graph";
 import { automationRunner, publishRun } from "./automation-runner";
 import { calculateNextRunAt } from "./automation-schedule";
+import { backendManager } from "./backend";
 import { chatManager } from "./chat-manager";
+import { resolveCommandExecutorDirectory } from "./command-executor";
 import { automationEventEmitter } from "./event-emitter";
 import { managedContextIdentityResolver } from "./managed-context-identity";
 import { managedCredentialService } from "./managed-credential-service";
+import { ManagedPathService } from "./managed-path-service";
 import { withWorkspaceExecutionLock } from "./workspace-execution-lock";
 import { loadChatMetadata } from "../persistence/chats";
+
+const log = createLogger("automation-manager");
 
 type Target = string | { config: AutomationConfig; files: Record<string, string> };
 
@@ -153,6 +159,23 @@ export async function deleteRun(id: string) {
   ids.delete(run.chatId);
   await Promise.all([...ids].map(chatId => chatId && chatManager.deleteChat(chatId)));
   if (run.chatId) await chatManager.deleteChat(run.chatId);
+  const workspace = await getWorkspace(run.configSnapshot.workspaceId);
+  if (workspace) {
+    try {
+      const executor = await backendManager.getCommandExecutorAsync(workspace.id, workspace.directory);
+      const root = await resolveCommandExecutorDirectory(executor, workspace.directory);
+      const runDirectory = new ManagedPathService().getAutomationRunDirectory(root, run.id);
+      if (await executor.directoryExists(runDirectory)) {
+        await executor.deletePath(runDirectory, { kind: "directory", recursive: true });
+      }
+    } catch (error) {
+      log.warn("Failed to remove automation run directory during deletion", {
+        runId: run.id,
+        workspaceId: workspace.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
   if (!await deleteAutomationRun(id, run.automationId)) throw new DomainError("automation_run_not_found", "Run not found");
   automationEventEmitter.emit({ type: "automation.run.deleted", automationId: run.automationId, automationRunId: id, timestamp: createTimestamp() });
 }

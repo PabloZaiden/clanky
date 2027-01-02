@@ -14,6 +14,7 @@ import {
 export const MANAGED_WORKTREE_DIRECTORY_NAME = ".clanky-worktrees";
 export const CHAT_HISTORY_EXPORT_DIRECTORY_NAME = ".clanky-chat-history";
 export const CONVERSATION_ATTACHMENT_DIRECTORY_NAME = ".clanky-attachments";
+export const AUTOMATION_RUN_DIRECTORY_NAME = ".clanky-automation-runs";
 export const PLANNING_DIRECTORY_NAME = ".clanky-planning";
 export const PLAN_FILE_NAME = "plan.md";
 export const STATUS_FILE_NAME = "status.md";
@@ -87,6 +88,14 @@ export class ManagedPathService {
       normalizeExecutionRoot(directory),
       CONVERSATION_ATTACHMENT_DIRECTORY_NAME,
       this.normalizeManagedIdentifier(context, "Attachment context"),
+    );
+  }
+
+  getAutomationRunDirectory(directory: string, runId: string): string {
+    return joinExecutionPath(
+      normalizeExecutionRoot(directory),
+      AUTOMATION_RUN_DIRECTORY_NAME,
+      this.normalizeManagedIdentifier(runId, "Automation run"),
     );
   }
 

@@ -81,7 +81,15 @@ function isRecord(value) {
 }
 
 function errorMessage(error) {
-  return error && typeof error.message === "string" ? error.message : String(error);
+  if (error && typeof error.message === "string") {
+    const name = typeof error.name === "string" ? error.name.trim() : "";
+    const message = error.message.trim();
+    if (name && name !== "Error" && !message.startsWith(name + ":")) {
+      return message ? name + ": " + message : name;
+    }
+    return message || name || String(error);
+  }
+  return String(error);
 }
 
 function userEnvironment() {
@@ -220,7 +228,13 @@ async function loadStep(signal) {
   if (typeof entry.default !== "function") {
     throw new Error("The step module must export a default function");
   }
-  return { execute: entry.default, run: step.run, stepKey: step.stepKey, input: step.input };
+  return {
+    execute: entry.default,
+    run: step.run,
+    stepKey: step.stepKey,
+    stepInput: step.stepInput,
+    input: step.input,
+  };
 }
 
 // Do not let JSON.stringify silently drop values, run conversions or replace
@@ -350,9 +364,12 @@ async function runWorker() {
   };
 
   try {
-    const { execute, run, stepKey, input } = await loadStep(context.signal);
+    const { execute, run, stepKey, stepInput, input } = await loadStep(context.signal);
     context.signal.throwIfAborted();
-    const result = await execute({ ...context, run, stepKey }, input);
+    const runContext = stepInput === undefined
+      ? { ...context, run, stepKey }
+      : { ...context, run, stepKey, stepInput };
+    const result = await execute(runContext, input);
     context.signal.throwIfAborted();
     await writeFile(join(directory, "result.json"), serializeJson(result, "The step result"), { flag: "wx", signal: context.signal });
     await writes;
@@ -518,7 +535,7 @@ export interface LaunchRunnerOptions extends DeterministicAutomationRuntimeOptio
   executor: CommandExecutor;
 }
 
-function stepPayload({ files, module, run, stepKey, input }: LaunchRunnerOptions): string {
+function stepPayload({ files, module, run, runDirectory, stepKey, input, stepInput }: LaunchRunnerOptions): string {
   const entry = module.replace(/^\.\//, "");
   if (!Object.hasOwn(files, entry)) throw new Error(`Missing automation module: ${entry}`);
   for (const [path, source] of Object.entries(files)) {
@@ -528,8 +545,12 @@ function stepPayload({ files, module, run, stepKey, input }: LaunchRunnerOptions
     }
   }
   return JSON.stringify({
-    files, module: entry, stepKey, input,
-    run: { id: run.id, trigger: run.trigger, scheduledFor: run.scheduledFor },
+    files,
+    module: entry,
+    stepKey,
+    input,
+    ...(stepInput !== undefined ? { stepInput } : {}),
+    run: { id: run.id, directory: runDirectory, trigger: run.trigger, scheduledFor: run.scheduledFor },
   });
 }
 

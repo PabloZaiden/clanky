@@ -18,10 +18,14 @@ import { workspaceMcpService } from "./workspace-mcp-service";
 import { AutomationRunStreamPersistence } from "./automation-run-stream-persistence";
 import { backendManager } from "./backend";
 import { chatManager } from "./chat-manager";
+import { resolveCommandExecutorDirectory } from "./command-executor";
 import { DeterministicAutomationOutput } from "./deterministic-automation-output";
 import { executeDeterministicAutomation } from "./deterministic-automation-runtime";
 import { automationEventEmitter, chatEventEmitter } from "./event-emitter";
 import { joinExecutionPath } from "./execution-path";
+import { isGitRepo } from "./git/git-repo-query";
+import { ensureWorktreeExcluded } from "./git/git-worktree";
+import { ManagedPathService } from "./managed-path-service";
 import { remoteChatRecovery } from "./remote-chat-recovery";
 import { getModelsForWorkspace } from "./model-discovery";
 
@@ -56,10 +60,12 @@ class Execution {
   readonly chats = new Set<string>();
   private readonly output: DeterministicAutomationOutput;
   private directory: string;
+  private runDirectory: string;
   private files: Record<string, string> = {};
 
   constructor(readonly run: AutomationRun) {
     this.directory = run.configSnapshot.directory;
+    this.runDirectory = run.configSnapshot.directory;
     this.stream = new AutomationRunStreamPersistence(run);
     this.output = new DeterministicAutomationOutput(run, {
       onAppend: entry => {
@@ -97,6 +103,23 @@ class Execution {
       await this.save();
     }
     this.files = await loadAutomationRunFiles(run.id);
+    const workspaceExecutor = await backendManager.getCommandExecutorAsync(workspaceId, workspace.directory);
+    const workspaceRoot = await resolveCommandExecutorDirectory(workspaceExecutor, workspace.directory);
+    this.runDirectory = new ManagedPathService().getAutomationRunDirectory(workspaceRoot, run.id);
+    if (await isGitRepo(workspaceExecutor, workspaceRoot)) {
+      await ensureWorktreeExcluded(workspaceExecutor, workspaceRoot);
+    }
+    if (workspaceExecutor.createDirectory) {
+      await workspaceExecutor.createDirectory(this.runDirectory);
+    } else {
+      const created = await workspaceExecutor.exec("mkdir", ["-p", this.runDirectory], {
+        logFailures: false,
+        signal: this.controller.signal,
+      });
+      if (!created.success) {
+        throw new Error(`Failed to prepare the automation run directory: ${created.stderr.trim() || "mkdir failed"}`);
+      }
+    }
     if (source.kind !== "git" && source.kind !== "branch") return;
     if (!config.useWorktree) {
       if (source.dependencies?.length) throw new Error("Enable worktrees to run with pinned repository dependencies.");
@@ -155,6 +178,7 @@ class Execution {
       stepAgent = await resolveAutomationStepAgent({
         executor,
         directory: this.directory,
+        runDirectory: this.runDirectory,
         run,
         step,
         stepKey: row.key,
@@ -195,7 +219,7 @@ class Execution {
       skills: skillsInventory,
       customTools,
       execute: (tool, args, request) => runWithWorkspaceExecutionContext(context, () => executeDeterministicAutomation({
-        run, stepKey: row.key, files: stepFiles, module: tool.module, input: args,
+        run, runDirectory: this.runDirectory, stepKey: row.key, files: stepFiles, module: tool.module, input: args, stepInput: input,
         directory: this.directory, workspaceId, chatId, signal: AbortSignal.any([signal, lifetime.signal, request]), output: this.output,
       })),
       submit: async value => {
@@ -310,7 +334,7 @@ class Execution {
         if (running.has(row.key) && !row.chatId) throw new UnconfirmedExecution("Execution unconfirmed after restart; not repeated.");
         if (step.kind === "agent") return this.agent(step, row, input);
         return executeDeterministicAutomation({
-          run, stepKey: row.key, files: this.files, module: step.module!, input,
+          run, runDirectory: this.runDirectory, stepKey: row.key, files: this.files, module: step.module!, input,
           directory: this.directory, workspaceId: run.configSnapshot.workspaceId,
           chatId: run.chatId ?? run.id, signal, output: this.output,
         });

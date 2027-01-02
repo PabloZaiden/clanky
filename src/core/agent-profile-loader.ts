@@ -582,6 +582,8 @@ function normalizeContextModuleOutput(value: AutomationValue): AgentContextSecti
 export async function executeAgentModuleOnHost(options: {
   executor: CommandExecutor;
   directory: string;
+  runDirectory?: string;
+  run?: AutomationRun;
   chatId: string;
   workspaceId?: string;
   automationRunId?: string;
@@ -591,12 +593,15 @@ export async function executeAgentModuleOnHost(options: {
   module: string;
   stepKey: string;
   input: AutomationObject;
+  stepInput?: AutomationObject;
   signal: AbortSignal;
   allowPendingChat?: boolean;
 }): Promise<AutomationValue> {
   const {
     executor,
     directory,
+    runDirectory,
+    run: providedRun,
     chatId,
     workspaceId,
     automationRunId,
@@ -606,6 +611,7 @@ export async function executeAgentModuleOnHost(options: {
     module,
     stepKey,
     input,
+    stepInput,
     signal,
     allowPendingChat,
   } = options;
@@ -622,13 +628,15 @@ export async function executeAgentModuleOnHost(options: {
       !automationRunId && allowPendingChat ? { allowPendingChat: true } : undefined,
     )
     : createDirectHostControlConnection(chatId);
-  const run = createSyntheticRun(chatId, workspaceId ?? "direct-host", agentName || agentId);
+  const run = providedRun ?? createSyntheticRun(chatId, workspaceId ?? "direct-host", agentName || agentId);
   const output = new DeterministicAutomationOutput(run, { emit: false });
   return await launchDeterministicAutomationOnHost({
     run,
+    runDirectory: runDirectory ?? directory,
     files,
     module,
     input,
+    stepInput,
     stepKey,
     chatId,
     workspaceId: workspaceId ?? "direct-host",
@@ -995,6 +1003,7 @@ export interface ResolvedAutomationStepAgent {
 export async function resolveAutomationStepAgent(options: {
   executor: CommandExecutor;
   directory: string;
+  runDirectory: string;
   run: AutomationRun;
   step: AutomationStep;
   stepKey: string;
@@ -1003,7 +1012,7 @@ export async function resolveAutomationStepAgent(options: {
   stepInput: AutomationObject;
   signal: AbortSignal;
 }): Promise<ResolvedAutomationStepAgent | undefined> {
-  const { executor, directory, run, step, stepKey, chatId, automationFiles, stepInput, signal } = options;
+  const { executor, directory, runDirectory, run, step, stepKey, chatId, automationFiles, stepInput, signal } = options;
   const definition = run.configSnapshot.definition;
   const hasAgentFeatures = Boolean(
     step.agent
@@ -1138,6 +1147,8 @@ export async function resolveAutomationStepAgent(options: {
       const moduleResult = await executeAgentModuleOnHost({
         executor,
         directory,
+        runDirectory,
+        run,
         chatId,
         workspaceId: run.configSnapshot.workspaceId,
         automationRunId: run.id,
@@ -1150,12 +1161,14 @@ export async function resolveAutomationStepAgent(options: {
           chatId,
           workspaceId: run.configSnapshot.workspaceId,
           directory,
+          runDirectory,
           automationId: run.automationId,
           automationRunId: run.id,
           stepId: step.id,
           stepKey,
           stepInput,
         },
+        stepInput,
         signal: effectiveSignal,
       });
       contextSections.push(...normalizeContextModuleOutput(moduleResult));

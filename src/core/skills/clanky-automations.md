@@ -27,7 +27,15 @@ the code examples as described below.
   Step IDs `input` and `item` are reserved.
 - Use Node 24 TypeScript with explicit import extensions and a default
   export `run(ctx, input)` returning JSON. Use `ctx.signal`, `ctx.stepKey`,
-  `ctx.run.scheduledFor` and `ctx.clanky.call(name, input)` as needed.
+  `ctx.run.directory`, `ctx.run.scheduledFor`, `ctx.stepInput` (in custom
+  tools) and `ctx.clanky.call(name, input)` as needed.
+- Make every step and custom tool self-contained: consume exclusively the
+  explicit inputs it receives (`input`, and `ctx.stepInput` for custom tools).
+  Never assume files from previous steps exist in the current working
+  directory, environment, or the new run's `ctx.run.directory` / `ctx.run.id`.
+  Write new step artifacts under `ctx.run.directory` and pass their absolute
+  paths through step outputs and `in` bindings so partial restarts reuse
+  prior steps transparently.
 - `input` and `output` accept inline JSON Schemas or relative schema files.
   Inputs and agent results must be objects. Declare producer outputs before
   consuming them. A typed agent must call `return_result` with the object
@@ -74,13 +82,17 @@ tool inputs and results in run history.
 
 Keep custom tool and agent-facing step outputs compact: never return more
 than ~64 KB inline. When a tool or code step can produce larger data,
-write the full payload to a file in the workspace or run directory and
-return a compact reference (path, size and summary or index) so the agent
-can inspect slices with file tools. If the agent uses a closed
+write the full payload to a file inside `ctx.run.directory` and return a
+compact reference with its absolute path (plus size and summary or index)
+so downstream steps, custom tools (via `ctx.stepInput`), or agents with
+file tools read that exact path regardless of whether the producer ran in
+this run or was reused from a prior run. If the agent uses a closed
 `tools.allow` list without filesystem tools, provide paginated or
-filtered custom tool queries instead of returning the whole file, and
-include `clanky:clanky_read_tool_result` when the agent may need to read
-spilled Clanky tool artifacts by byte or line range.
+filtered custom tool queries reading the trusted absolute path from
+`ctx.stepInput` instead of returning the whole file or accepting arbitrary
+paths from the agent, and include `clanky:clanky_read_tool_result` when
+the agent may need to read spilled Clanky tool artifacts by byte or line
+range.
 
 ## Type a code step
 
@@ -161,8 +173,11 @@ Inspect `reuse`, `execute`, `changed` and `unavailable`. Start earlier for
 missing results. Review changed results with the user before adding approved
 keys to `restart.reuseChanged`.
 
-Reuse restores JSON without running that step again. It does not restore
-files or undo external actions. Any step in `execute` can repeat its effects.
+Reuse restores JSON without running that step again. It does not copy files
+into the new run's `ctx.run.directory` or undo external actions: each step
+must read prior artifacts from the explicit absolute paths passed in its
+inputs (`input` or `ctx.stepInput`), and write its own new outputs into
+its own `ctx.run.directory`. Any step in `execute` can repeat its effects.
 The automation owns idempotency and deduplication: a `requestKey` identifies
 a run request, not a notification or other action across runs. Check the
 receiving service before repeating an action whose outcome is uncertain.
