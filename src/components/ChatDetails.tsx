@@ -3,6 +3,7 @@ import { type TranscriptFileLinkContext, type TranscriptFileLinkTarget } from ".
 import {
   getChatWorkspaceId,
   getExecutionHostSourceId,
+  isDraftQueuedMessage,
   isSideChat,
   isWorkspaceChat,
   resolveChatProvider,
@@ -685,7 +686,7 @@ export function ChatDetails({
     && chat?.config.scope === "side_chat"
     && chat.config.parentChatId
     && (chat.state.status === "failed" || chat.state.status === "stopped")
-    && (chat.state.queuedMessages?.length ?? 0) > 0,
+    && (chat.state.queuedMessages ?? []).some((entry) => !isDraftQueuedMessage(entry)),
   );
 
   const handleRetrySideChatBootstrap = useCallback(async (): Promise<void> => {
@@ -884,6 +885,7 @@ export function ChatDetails({
               </fieldset>
               <ChatQueuedMessagesPanel
                 chatId={chatId}
+                chatStatus={chat.state.status}
                 messages={chat.state.queuedMessages ?? []}
                 harness={chat.state.harness}
                 canSteer={!readOnly && chat.state.status === "streaming"}

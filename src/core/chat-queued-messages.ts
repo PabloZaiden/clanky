@@ -1,4 +1,4 @@
-import type { Chat, QueuedChatMessage } from "@/shared/chat";
+import { isDraftQueuedMessage, type Chat, type QueuedChatMessage } from "@/shared/chat";
 import type { MessageAttachment } from "@/shared/message-attachments";
 
 export interface SelectedQueuedMessageBatch {
@@ -14,7 +14,9 @@ export function selectQueuedMessageBatch(chat: Chat): SelectedQueuedMessageBatch
       .filter((receipt) => receipt.admission.status !== "rejected")
       .map((receipt) => receipt.admission.inputId),
   );
-  const available = (chat.state.queuedMessages ?? []).filter((entry) => !blockedIds.has(entry.id));
+  const available = (chat.state.queuedMessages ?? []).filter(
+    (entry) => !isDraftQueuedMessage(entry) && !blockedIds.has(entry.id),
+  );
   const first = available[0];
   if (!first) {
     return {

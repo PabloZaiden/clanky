@@ -42,6 +42,7 @@ export interface HomeDispatchRecord {
   status: HomeDispatchStatus;
   prompt: string;
   attachments: MessageAttachment[];
+  draft?: boolean;
   originClientId: string | null;
   delegatedChats: HomeDispatchDelegatedChat[];
   actions: HomeDispatchActionSummary[];

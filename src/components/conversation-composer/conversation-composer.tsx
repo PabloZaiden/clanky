@@ -98,6 +98,7 @@ function ConversationComposerInner(
     handleRestoreFailedSideChatSubmission,
     handleDismissFailedSideChatSubmission,
     handleSubmit,
+    handleCreateDraft,
     handleSubmitAsSideChat,
     handleInterrupt,
     handlePaste,
@@ -247,6 +248,7 @@ function ConversationComposerInner(
           voice={voice}
           sendLabel={sendLabel}
           sendDisabled={sendDisabled}
+          onCreateDraft={props.onCreateDraft ? voice.stopAndCreateDraft : undefined}
           onSendAsSideChat={props.onSubmitAsSideChat ? voice.stopAndSendAsSideChat : undefined}
         />
       ) : (
@@ -450,6 +452,7 @@ function ConversationComposerInner(
                     label={sendLabel}
                     empty={!hasContent && !hasModelChange}
                     onStartVoice={canDictate && !active ? voice.start : undefined}
+                    onCreateDraft={props.onCreateDraft && hasContent ? handleCreateDraft : undefined}
                     onSendAsSideChat={props.onSubmitAsSideChat && hasContent ? handleSubmitAsSideChat : undefined}
                   >
                     {isComposerBusy ? (

@@ -127,6 +127,7 @@ export interface VoiceListeningPanelProps {
   voice: UseVoiceRecorderResult;
   sendLabel?: string;
   sendDisabled?: boolean;
+  onCreateDraft?: () => void;
   onSendAsSideChat?: () => void;
 }
 
@@ -134,6 +135,7 @@ export function VoiceListeningPanel({
   voice,
   sendLabel = "Send",
   sendDisabled = false,
+  onCreateDraft,
   onSendAsSideChat,
 }: VoiceListeningPanelProps) {
   const { status, elapsedMs, stream, error, canRetryTranscription } = voice;
@@ -214,6 +216,7 @@ export function VoiceListeningPanel({
               empty={false}
               label={sendLabel}
               onPress={voice.stopAndSend}
+              onCreateDraft={onCreateDraft}
               onSendAsSideChat={onSendAsSideChat}
             >
               <ArrowUpIcon size="h-5 w-5" />

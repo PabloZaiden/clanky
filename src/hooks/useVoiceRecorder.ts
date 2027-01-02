@@ -14,7 +14,7 @@ export type VoiceRecorderStatus =
   | "transcribing"
   | "error";
 
-export type VoiceTranscriptAction = "draft" | "send" | "send_as_side_chat";
+export type VoiceTranscriptAction = "draft" | "send" | "create_draft" | "send_as_side_chat";
 
 interface UseVoiceRecorderOptions {
   enabled: boolean;
@@ -32,6 +32,7 @@ export interface UseVoiceRecorderResult {
   retry: () => Promise<void>;
   stop: () => void;
   stopAndSend: () => void;
+  stopAndCreateDraft: () => void;
   stopAndSendAsSideChat: () => void;
   cancel: () => void;
   dismissError: () => void;
@@ -257,6 +258,10 @@ export function useVoiceRecorder({
     stopWithAction("send");
   }, [stopWithAction]);
 
+  const stopAndCreateDraft = useCallback((): void => {
+    stopWithAction("create_draft");
+  }, [stopWithAction]);
+
   const stopAndSendAsSideChat = useCallback((): void => {
     stopWithAction("send_as_side_chat");
   }, [stopWithAction]);
@@ -445,6 +450,7 @@ export function useVoiceRecorder({
     retry,
     stop,
     stopAndSend,
+    stopAndCreateDraft,
     stopAndSendAsSideChat,
     cancel,
     dismissError,

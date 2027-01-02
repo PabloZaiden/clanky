@@ -1,6 +1,7 @@
 import type {
   Chat,
   ChatPermissionRequest,
+  ChatStatus,
   ChatTranscript,
   QueuedChatMessage,
   ToolCallData,
@@ -94,6 +95,7 @@ export interface ChatPermissionPanelProps {
 
 export interface ChatQueuedMessagesPanelProps {
   chatId: string;
+  chatStatus?: ChatStatus;
   messages: QueuedChatMessage[];
   onChatSnapshot: (nextChat: Chat) => void;
   onEdit?: (queuedMessageId: string) => void;
@@ -119,6 +121,7 @@ export type ChatSendMessageHandler = (options: {
   message?: string;
   attachments: MessageAttachment[];
   submissionId?: string;
+  draft?: boolean;
 }) => Promise<Chat>;
 
 export interface ChatComposerAdapterOptions {

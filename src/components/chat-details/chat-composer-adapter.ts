@@ -153,6 +153,35 @@ export function useChatComposerAdapter({
     onUnmountedChatSnapshot,
   ]);
 
+  const createDraft = useCallback(async ({
+    message,
+    model,
+    attachments,
+    submissionId,
+  }: ConversationComposerSubmission): Promise<boolean | void> => (
+    startChatMessageSubmission({
+      chatId,
+      message,
+      model,
+      attachments,
+      submissionId,
+      draft: true,
+      isActive,
+      sendMessage: onSendMessage,
+      onUnmountedChatSnapshot,
+      onBackgroundFailure: (errorMessage) => {
+        notifyError(chatName ? `${chatName}: ${errorMessage}` : errorMessage);
+      },
+    })
+  ), [
+    chatId,
+    chatName,
+    isActive,
+    notifyError,
+    onSendMessage,
+    onUnmountedChatSnapshot,
+  ]);
+
   const interrupt = useCallback(async (): Promise<void> => {
     try {
       const nextChat = await apiRequest<Chat>(`/api/chats/${chatId}/interrupt`, {
@@ -234,6 +263,7 @@ export function useChatComposerAdapter({
     onDraftChange: handleDraftChange,
     voice,
     onSubmit: submit,
+    onCreateDraft: createDraft,
     onInterrupt: interrupt,
   };
 }

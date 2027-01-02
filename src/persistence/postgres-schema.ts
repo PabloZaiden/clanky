@@ -8,12 +8,13 @@ import { automationWorkflowSchema } from "./automations/schema";
 import { chatAgentProfileSchema } from "./chat-agent-bundles";
 import {
   homeDispatchesSchema,
+  migrateHomeDispatchDraftPostgres,
   migrateHomeDispatchPendingRemoteReleasePostgres,
   migrateHomeDispatchesPostgres,
 } from "./home-dispatches";
 import { liveVoiceContextsSchema, migrateLiveVoiceContextsPostgres } from "./live-voice-contexts";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 133;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 134;
 
 const attachmentSchemaV115 = (guard: "" | " IF NOT EXISTS") => ({
   blobs: `CREATE TABLE${guard} attachment_blobs (
@@ -1601,5 +1602,11 @@ export async function upgradeControllerPostgresFrom132(transaction: SqlExecutor)
   await transaction.run(
     "ALTER TABLE mesh_worker_revocations ADD COLUMN IF NOT EXISTS next_attempt_at TEXT COLLATE \"C\"",
   );
+  await recordPostgresUpgrade(transaction, 133);
+}
+
+export async function upgradeControllerPostgresFrom133(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  await migrateHomeDispatchDraftPostgres(transaction);
   await recordPostgresUpgrade(transaction, CONTROLLER_POSTGRES_SCHEMA_VERSION);
 }

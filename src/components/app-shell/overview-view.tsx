@@ -480,16 +480,19 @@ export function OverviewView({
   const handleSubmitAuto = useCallback(async ({
     prompt,
     attachments,
+    draft = false,
     onUploadProgress,
   }: {
     prompt: string;
     attachments: ComposerAttachment[];
+    draft?: boolean;
     onUploadProgress: (progress: import("../../lib/image-attachments").AttachmentUploadProgress) => void;
   }) => {
     const submissionRevision = draftPersistence.captureRevision();
     const created = await homeDispatches.createDispatch({
       prompt,
       attachments,
+      draft,
       onUploadProgress,
     });
     seenRoutingIdsRef.current.add(created.id);
@@ -502,12 +505,14 @@ export function OverviewView({
     model,
     prompt,
     attachments,
+    draft = false,
   }: {
     workspace: Workspace;
     adapter: HarnessAdapter;
     model: ModelConfig;
     prompt: string;
     attachments: ComposerAttachment[];
+    draft?: boolean;
   }) => {
     const submissionRevision = draftPersistence.captureRevision();
     const isQuickChatWorkspace = workspace.id === quickChatSettings.workspaceId && Boolean(quickChatSettings.model);
@@ -536,6 +541,7 @@ export function OverviewView({
       message: prompt || null,
       model: null,
       attachments,
+      draft,
       isActive: false,
       onBackgroundFailure: (error) => toast.error(error),
     });

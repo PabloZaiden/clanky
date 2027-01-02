@@ -449,6 +449,7 @@ export class HomeDispatchService {
     prompt: string;
     attachments?: MessageAttachment[];
     originClientId?: string;
+    draft?: boolean;
   }): Promise<HomeDispatchRecord> {
     const userId = requireCurrentUserId();
     const { workspace: quickChatWorkspace } = await this.requireQuickChatWorkspace();
@@ -472,6 +473,7 @@ export class HomeDispatchService {
           userId,
           prompt: input.prompt.trim(),
           attachments: claimedAttachments,
+          draft: input.draft === true,
           originClientId: input.originClientId ?? null,
           status: "routing",
         },
@@ -1585,6 +1587,7 @@ export class HomeDispatchService {
         await chatManager.startMessage(chatId, {
           message,
           attachments: dispatch.attachments,
+          ...(dispatch.draft ? { draft: true } : {}),
         });
         const delegated: HomeDispatchDelegatedChat = {
           chatId: chat.config.id,
@@ -1714,6 +1717,7 @@ export class HomeDispatchService {
     await chatManager.startMessage(chat.config.id, {
       message,
       attachments: attachmentsToSend,
+      ...(dispatch.draft ? { draft: true } : {}),
     });
 
     return {

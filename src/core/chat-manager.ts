@@ -137,6 +137,7 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
     state,
     conversation: conversationService,
     session,
+    worktree,
     questions,
     attachments,
     assertSideChatRetryable: async (chatId: string) => {
@@ -521,6 +522,10 @@ export class ChatManager {
 
   steerQueuedMessage(chatId: string, queuedMessageId: string) {
     return this.services.interaction.steerQueuedMessage(chatId, queuedMessageId);
+  }
+
+  sendQueuedMessage(chatId: string, queuedMessageId: string): Promise<Chat> {
+    return this.services.interaction.sendQueuedMessage(chatId, queuedMessageId);
   }
 
   reconcileQueuedMessage(chatId: string, queuedMessageId: string) {

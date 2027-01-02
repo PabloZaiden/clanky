@@ -131,11 +131,35 @@ export const chatsMessagingRoutes = defineRoutes({
       }
     },
   },
+  "/api/chats/:id/queued-messages/:messageId/send": {
+    delegation: workspaceOperation("chat"),
+    auth: "user",
+    sameOrigin: "mutations",
+    description: "Send a saved draft or queued message now, or promote a draft to the active queue while the chat is busy.",
+    operations: {
+      POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "write", completion: "admission" } },
+    },
+    async POST(_req: Request, ctx): Promise<Response> {
+      try {
+        const chat = await chatManager.sendQueuedMessage(ctx.params["id"]!, ctx.params["messageId"]!);
+        return successResponse({ chat: await toLightweightChat(chat) });
+      } catch (error) {
+        const known = chatActionErrorResponse(error);
+        if (known) return known;
+        log.error("Failed to send queued or draft message", { chatId: ctx.params["id"], error: String(error) });
+        return internalErrorResponse(error, {
+          error: "send_failed",
+          message: "Failed to send message",
+          status: 500,
+        }, undefined, "chats");
+      }
+    },
+  },
   "/api/chats/:id/messages": {
     delegation: workspaceOperation("chat"),
     auth: "user",
     sameOrigin: "mutations",
-    description: "Send a message to a chat session.",
+    description: "Send a message to a chat session, or save it as a draft.",
     requestSchema: SendChatMessageRequestSchema,
     operations: {
       POST: {
@@ -164,6 +188,7 @@ export const chatsMessagingRoutes = defineRoutes({
           attachments: validation.data.attachments,
           clientId: validation.data.clientId,
           submissionId: validation.data.submissionId,
+          draft: validation.data.draft,
         });
         return successResponse({
           chatId: ctx.params["id"]!,
