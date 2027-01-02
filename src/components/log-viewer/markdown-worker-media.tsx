@@ -27,7 +27,7 @@ export interface ResolvedMarkdownMediaTarget {
   mimeType: string;
   target: TranscriptFileLinkTarget;
   displayName: string;
-  absolutePath: string;
+  displayPath: string;
 }
 
 function normalizePosixPath(value: string): string {
@@ -147,50 +147,96 @@ export function resolveMarkdownMediaTarget(
     return null;
   }
 
-  const normalizedRoot = normalizePosixPath(context.rootDirectory);
-  const absolutePath = decoded.startsWith("/")
-    ? normalizePosixPath(decoded)
-    : normalizePosixPath(`${normalizedRoot === "/" ? "" : normalizedRoot}/${decoded}`);
+  const normalizedRoot = normalizePosixPath(context.rootDirectory.trim());
+  const isRootAbsolute = normalizedRoot.startsWith("/");
+  const isCandidateAbsolute = decoded.startsWith("/");
 
-  if (!absolutePath || absolutePath === "/" || !absolutePath.startsWith("/")) {
+  if (isCandidateAbsolute || isRootAbsolute) {
+    const absolutePath = isCandidateAbsolute
+      ? normalizePosixPath(decoded)
+      : normalizePosixPath(`${normalizedRoot === "/" ? "" : normalizedRoot}/${decoded}`);
+
+    if (!absolutePath || absolutePath === "/" || !absolutePath.startsWith("/")) {
+      return null;
+    }
+
+    const imageMimeType = getBrowserImageMimeType(absolutePath);
+    const videoMimeType = imageMimeType ? null : getBrowserVideoMimeType(absolutePath);
+    const mimeType = imageMimeType ?? videoMimeType;
+    if (!mimeType) {
+      return null;
+    }
+
+    const fileName = basename(absolutePath);
+    if (!fileName || fileName === "." || fileName === "..") {
+      return null;
+    }
+
+    let target: TranscriptFileLinkTarget;
+    if (isRootAbsolute) {
+      const relative = relativePosixPath(normalizedRoot, absolutePath);
+      const isOutsideRoot = relative === "."
+        || relative === ".."
+        || relative.startsWith("../");
+      target = isOutsideRoot
+        ? {
+            kind: "file",
+            path: fileName,
+            startDirectory: parentDirectory(absolutePath),
+          }
+        : {
+            kind: "file",
+            path: relative,
+            startDirectory: normalizedRoot,
+          };
+    } else {
+      target = {
+        kind: "file",
+        path: fileName,
+        startDirectory: parentDirectory(absolutePath),
+      };
+    }
+
+    return {
+      kind: imageMimeType ? "image" : "video",
+      mimeType,
+      target,
+      displayName: fileName,
+      displayPath: absolutePath,
+    };
+  }
+
+  const normalizedRelative = normalizePosixPath(decoded);
+  if (!normalizedRelative || normalizedRelative === "." || normalizedRelative === "..") {
     return null;
   }
 
-  const imageMimeType = getBrowserImageMimeType(absolutePath);
-  const videoMimeType = imageMimeType ? null : getBrowserVideoMimeType(absolutePath);
+  const imageMimeType = getBrowserImageMimeType(normalizedRelative);
+  const videoMimeType = imageMimeType ? null : getBrowserVideoMimeType(normalizedRelative);
   const mimeType = imageMimeType ?? videoMimeType;
   if (!mimeType) {
     return null;
   }
 
-  const fileName = basename(absolutePath);
+  const fileName = basename(normalizedRelative);
   if (!fileName || fileName === "." || fileName === "..") {
     return null;
   }
 
-  const relative = relativePosixPath(normalizedRoot, absolutePath);
-  const isOutsideRoot = relative === "."
-    || relative === ".."
-    || relative.startsWith("../");
-
-  const target: TranscriptFileLinkTarget = isOutsideRoot
-    ? {
-        kind: "file",
-        path: fileName,
-        startDirectory: parentDirectory(absolutePath),
-      }
-    : {
-        kind: "file",
-        path: relative,
-        startDirectory: normalizedRoot,
-      };
+  const displayPath = normalizedRoot === "."
+    ? normalizedRelative
+    : normalizePosixPath(`${normalizedRoot}/${normalizedRelative}`);
 
   return {
     kind: imageMimeType ? "image" : "video",
     mimeType,
-    target,
+    target: {
+      kind: "file",
+      path: normalizedRelative,
+      startDirectory: normalizedRoot,
+    },
     displayName: fileName,
-    absolutePath,
+    displayPath,
   };
 }
 
@@ -218,7 +264,11 @@ function MediaUnavailable({
       ) : null}
       <button
         type="button"
-        onClick={onRetry}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          onRetry();
+        }}
         className="cursor-pointer text-xs font-medium text-[var(--wapp-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wapp-primary)]"
       >
         Retry
@@ -404,7 +454,7 @@ function MarkdownWorkerImage({
             alt: alt ?? resolved.displayName,
             title: title || resolved.displayName,
             mimeType: current.mimeType,
-            description: resolved.absolutePath,
+            description: resolved.displayPath,
           }}
           onClose={() => setSelected(false)}
         />
@@ -442,10 +492,21 @@ function MarkdownWorkerVideo({
   const activeUrlRef = useRef<string | null>(null);
   const playbackIntentRef = useRef(false);
   const renewalInFlightRef = useRef<Promise<boolean> | null>(null);
+  const renewalControllerRef = useRef<AbortController | null>(null);
+  const activeAttemptRef = useRef({ key: identityKey, retry });
+  activeAttemptRef.current = { key: identityKey, retry };
 
   const current = stream?.key === identityKey && stream.retry === retry ? stream : null;
   const isUnavailable = failed?.key === identityKey && failed.retry === retry;
   const label = alt?.trim() || resolved.displayName;
+
+  useEffect(() => {
+    return () => {
+      renewalControllerRef.current?.abort();
+      renewalControllerRef.current = null;
+      renewalInFlightRef.current = null;
+    };
+  }, [identityKey, retry, isUnavailable]);
 
   useEffect(() => {
     if (visible) {
@@ -498,21 +559,38 @@ function MarkdownWorkerVideo({
     if (renewalInFlightRef.current) {
       return await renewalInFlightRef.current;
     }
+    const controller = new AbortController();
+    const expectedKey = identityKey;
+    const expectedRetry = retry;
+    const isCurrentAttempt = () => (
+      !controller.signal.aborted
+      && activeAttemptRef.current.key === expectedKey
+      && activeAttemptRef.current.retry === expectedRetry
+    );
+    renewalControllerRef.current = controller;
     const promise = (async () => {
       try {
-        const next = await fetchVideoUrl();
+        const next = await fetchVideoUrl(controller.signal);
+        if (!isCurrentAttempt()) {
+          return false;
+        }
         setStream({
-          key: identityKey,
-          retry,
+          key: expectedKey,
+          retry: expectedRetry,
           url: next.url,
           expiresAt: next.expiresAt,
         });
         return true;
       } catch {
-        setFailed({ key: identityKey, retry });
+        if (isCurrentAttempt()) {
+          setFailed({ key: expectedKey, retry: expectedRetry });
+        }
         return false;
       } finally {
-        renewalInFlightRef.current = null;
+        if (renewalControllerRef.current === controller) {
+          renewalControllerRef.current = null;
+          renewalInFlightRef.current = null;
+        }
       }
     })();
     renewalInFlightRef.current = promise;
@@ -521,7 +599,7 @@ function MarkdownWorkerVideo({
 
   useEffect(() => {
     const video = videoRef.current;
-    const url = current?.url ?? null;
+    const url = isUnavailable ? null : (current?.url ?? null);
     if (!url || !video) {
       activeUrlRef.current = null;
       return;
@@ -554,11 +632,11 @@ function MarkdownWorkerVideo({
     return () => {
       video.removeEventListener("loadedmetadata", restorePlayback);
     };
-  }, [current?.url]);
+  }, [current?.url, isUnavailable]);
 
   useEffect(() => {
     const expiresAt = current?.expiresAt ?? null;
-    if (!current?.url || expiresAt === null) {
+    if (isUnavailable || !current?.url || expiresAt === null) {
       return;
     }
     const renewInMs = Math.max(0, expiresAt - Date.now() - CREDENTIAL_RENEWAL_LEAD_MS);
@@ -568,11 +646,11 @@ function MarkdownWorkerVideo({
     return () => {
       window.clearTimeout(timer);
     };
-  }, [current?.expiresAt, current?.url, renewVideoUrl]);
+  }, [current?.expiresAt, current?.url, isUnavailable, renewVideoUrl]);
 
   useEffect(() => {
     const expiresAt = current?.expiresAt ?? null;
-    if (!current?.url || expiresAt === null) {
+    if (isUnavailable || !current?.url || expiresAt === null) {
       return;
     }
     const refreshIfExpiring = () => {
@@ -587,7 +665,7 @@ function MarkdownWorkerVideo({
     return () => {
       document.removeEventListener("visibilitychange", refreshIfExpiring);
     };
-  }, [current?.expiresAt, current?.url, renewVideoUrl]);
+  }, [current?.expiresAt, current?.url, isUnavailable, renewVideoUrl]);
 
   const handlePlaybackError = useCallback(() => {
     const expiresAt = current?.expiresAt ?? null;
@@ -599,6 +677,9 @@ function MarkdownWorkerVideo({
   }, [current?.expiresAt, identityKey, renewVideoUrl, retry]);
 
   const handleRetry = useCallback(() => {
+    renewalControllerRef.current?.abort();
+    renewalControllerRef.current = null;
+    renewalInFlightRef.current = null;
     setRequestedKey(identityKey);
     setRetry((value) => value + 1);
   }, [identityKey]);
