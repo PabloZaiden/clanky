@@ -19,6 +19,7 @@ export interface DeterministicAutomationOutputOptions {
 }
 
 export class DeterministicAutomationOutput {
+  private readonly logs: ConversationLogEntry[];
   private currentRun: AutomationRun;
   private readonly emit: boolean;
   private readonly userId?: string;
@@ -26,7 +27,8 @@ export class DeterministicAutomationOutput {
   private readonly onAppend?: (entry: ConversationLogEntry) => StreamDeltaPosition | void;
 
   constructor(run: AutomationRun, options: DeterministicAutomationOutputOptions = {}) {
-    this.currentRun = run;
+    this.logs = [...run.logs];
+    this.currentRun = { ...run, logs: this.logs };
     this.emit = options.emit ?? true;
     this.userId = options.userId;
     this.eventAutomationRunId = options.eventAutomationRunId;
@@ -53,10 +55,9 @@ export class DeterministicAutomationOutput {
       } satisfies DeterministicAutomationOutputDetails,
       timestamp,
     };
-    const logs = [...this.currentRun.logs, entry];
+    this.logs.push(entry);
     this.currentRun = {
       ...this.currentRun,
-      logs,
       updatedAt: timestamp,
     };
     const streamPosition = this.onAppend?.(entry);

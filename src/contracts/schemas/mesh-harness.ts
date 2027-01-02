@@ -181,7 +181,7 @@ export const MeshHarnessEventSchema = z.intersection(z.discriminatedUnion("type"
   z.object({ type: z.literal("error"), code: Id.optional(), message: z.string(), details: z.record(z.string(), z.unknown()).optional() }),
   z.object({ type: z.literal("permission.asked"), requestId: Id, sessionId: Id, permission: Id, patterns: z.array(z.string()).max(1000) }),
   z.object({ type: z.literal("question.asked"), requestId: Id, sessionId: Id,
-    questions: z.array(HarnessQuestionInfoSchema).min(1).max(100), blocking: z.boolean().optional(),
+    questions: z.array(HarnessQuestionInfoSchema).min(1), blocking: z.boolean().optional(),
     responseMode: z.enum(["callback", "message"]).optional(),
     secretIdentifier: z.string().min(1).max(128).optional(),
   }),

@@ -24,12 +24,22 @@ import type { ManagedContextIdentity } from "@/shared/context-api-key";
 
 const log = createLogger("core:agent-notifications");
 
+// External Listen webhook payload field limits.
+const LISTEN_MAX_TITLE_LENGTH = 100;
+const LISTEN_MAX_SHORT_DESCRIPTION_LENGTH = 500;
+
 type AutomaticNotificationSource =
   | { kind: "Chat" | "Automation run"; id: string; context?: string }
   | { kind: "Agent operation"; operation: PreparedOperation; context: string; origin?: ManagedContextIdentity };
 
 function normalizeSingleLine(value: string): string {
   return value.replace(/\s+/g, " ").trim();
+}
+
+function clipListenText(value: string, maxLength: number): string {
+  if (value.length <= maxLength) return value;
+  const trimmed = value.slice(0, maxLength - 3).trimEnd();
+  return trimmed.length > 0 ? `${trimmed}...` : value.slice(0, maxLength);
 }
 
 function markdownText(value: string): string {
@@ -195,7 +205,14 @@ class AgentNotificationService {
   private async deliver(url: string, payload: AgentNotification, signal: AbortSignal, configuration: NotificationPayload): Promise<AgentNotificationResult> {
     signal.throwIfAborted();
     const rendered = configuration.mode === "listen"
-      ? { success: true as const, body: JSON.stringify(payload) }
+      ? {
+          success: true as const,
+          body: JSON.stringify({
+            ...payload,
+            title: clipListenText(payload.title, LISTEN_MAX_TITLE_LENGTH),
+            shortDescription: clipListenText(payload.shortDescription, LISTEN_MAX_SHORT_DESCRIPTION_LENGTH),
+          }),
+        }
       : renderNotificationTemplate(configuration.template, payload);
     if (!rendered.success) {
       log.warn("Notification payload exceeds the delivery limit");
