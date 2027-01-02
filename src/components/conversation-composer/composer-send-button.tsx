@@ -12,12 +12,19 @@ interface Press {
   holding: boolean;
 }
 
+interface SendHoldMenuAction {
+  id: "draft" | "side_chat";
+  label: string;
+  onSelect: () => void | Promise<void>;
+}
+
 export function ComposerSendButton({
   disabled,
   empty,
   label,
   onPress,
   onStartVoice,
+  onCreateDraft,
   onSendAsSideChat,
   children,
 }: {
@@ -26,20 +33,32 @@ export function ComposerSendButton({
   label: string;
   onPress?: () => void;
   onStartVoice?: () => Promise<void>;
+  onCreateDraft?: () => void | Promise<void>;
   onSendAsSideChat?: () => void | Promise<void>;
   children: ReactNode;
 }) {
+  const canCreateDraft = Boolean(onCreateDraft && !empty && !disabled);
   const canSideChat = Boolean(onSendAsSideChat && !empty && !disabled);
-  const canTalk = Boolean(onStartVoice && !disabled && !canSideChat);
-  const hasHoldAction = canSideChat || canTalk;
+  const menuActions: SendHoldMenuAction[] = [];
+  if (canCreateDraft && onCreateDraft) {
+    menuActions.push({ id: "draft", label: "Create draft", onSelect: onCreateDraft });
+  }
+  if (canSideChat && onSendAsSideChat) {
+    menuActions.push({ id: "side_chat", label: "Send as side chat", onSelect: onSendAsSideChat });
+  }
+  const hasMenuActions = menuActions.length > 0;
+  const canTalk = Boolean(onStartVoice && !disabled && !hasMenuActions);
+  const hasHoldAction = hasMenuActions || canTalk;
   const anchorRef = useRef<HTMLButtonElement>(null);
-  const targetRef = useRef<HTMLButtonElement>(null);
+  const talkTargetRef = useRef<HTMLButtonElement>(null);
+  const menuItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const pressRef = useRef<Press | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suppressClickRef = useRef(false);
   const openedByKeyboardRef = useRef(false);
   const [open, setOpen] = useState(false);
-  const [selected, setSelected] = useState(false);
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const [talkSelected, setTalkSelected] = useState(false);
 
   const cancel = useCallback((): void => {
     if (timerRef.current !== null) clearTimeout(timerRef.current);
@@ -51,14 +70,15 @@ export function ComposerSendButton({
     }
     openedByKeyboardRef.current = false;
     setOpen(false);
-    setSelected(false);
+    setSelectedIndex(null);
+    setTalkSelected(false);
   }, []);
 
   useEffect(() => {
-    if (open && canSideChat && openedByKeyboardRef.current) {
-      requestAnimationFrame(() => targetRef.current?.focus());
+    if (open && hasMenuActions && openedByKeyboardRef.current) {
+      requestAnimationFrame(() => menuItemRefs.current[0]?.focus());
     }
-  }, [canSideChat, open]);
+  }, [hasMenuActions, open]);
 
   useEffect(() => {
     if (!hasHoldAction) cancel();
@@ -73,9 +93,18 @@ export function ComposerSendButton({
     };
   }, [hasHoldAction, cancel]);
 
-  function isOverTarget(x: number, y: number): boolean {
-    const bounds = targetRef.current?.getBoundingClientRect();
+  function isOverElement(element: HTMLElement | null | undefined, x: number, y: number): boolean {
+    const bounds = element?.getBoundingClientRect();
     return Boolean(bounds && x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom);
+  }
+
+  function findHoveredMenuIndex(x: number, y: number): number | null {
+    for (let index = 0; index < menuActions.length; index += 1) {
+      if (isOverElement(menuItemRefs.current[index], x, y)) {
+        return index;
+      }
+    }
+    return null;
   }
 
   function handlePointerDown(event: PointerEvent<HTMLButtonElement>): void {
@@ -98,7 +127,11 @@ export function ComposerSendButton({
     const press = pressRef.current;
     if (!press || press.pointerId !== event.pointerId) return;
     if (press.holding) {
-      setSelected(isOverTarget(event.clientX, event.clientY));
+      if (hasMenuActions) {
+        setSelectedIndex(findHoveredMenuIndex(event.clientX, event.clientY));
+      } else {
+        setTalkSelected(isOverElement(talkTargetRef.current, event.clientX, event.clientY));
+      }
     } else if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > TALK_MOVE_THRESHOLD_PX) {
       suppressClickRef.current = true;
       cancel();
@@ -108,33 +141,40 @@ export function ComposerSendButton({
   function handlePointerUp(event: PointerEvent<HTMLButtonElement>): void {
     const press = pressRef.current;
     if (!press || press.pointerId !== event.pointerId) return;
-    const overTarget = press.holding && isOverTarget(event.clientX, event.clientY);
     if (press.holding) {
       event.preventDefault();
       suppressClickRef.current = true;
-      // For Side chat, keep the bubble open when released in place so iPhone and
-      // desktop users can either hold-and-drag up OR hold, release, then tap it.
-      if (canSideChat && !overTarget) {
-        pressRef.current = null;
-        if (anchorRef.current?.hasPointerCapture(press.pointerId)) {
-          anchorRef.current.releasePointerCapture(press.pointerId);
+      if (hasMenuActions) {
+        const hoveredIndex = findHoveredMenuIndex(event.clientX, event.clientY);
+        if (hoveredIndex === null) {
+          // Keep the menu open when released in place so touch and desktop users
+          // can either hold-and-drag up OR hold, release, then tap an option.
+          pressRef.current = null;
+          if (anchorRef.current?.hasPointerCapture(press.pointerId)) {
+            anchorRef.current.releasePointerCapture(press.pointerId);
+          }
+          setSelectedIndex(null);
+          return;
         }
-        setSelected(false);
+        const action = menuActions[hoveredIndex];
+        cancel();
+        if (action) {
+          void action.onSelect();
+        }
         return;
       }
-    }
-    cancel();
-    if (overTarget) {
-      if (canSideChat) {
-        void onSendAsSideChat?.();
-      } else if (canTalk) {
+      const overTalk = isOverElement(talkTargetRef.current, event.clientX, event.clientY);
+      cancel();
+      if (overTalk && canTalk) {
         void onStartVoice?.();
       }
+      return;
     }
+    cancel();
   }
 
   function handleAnchorKeyDown(event: KeyboardEvent<HTMLButtonElement>): void {
-    if (!canSideChat) return;
+    if (!hasMenuActions) return;
     if (event.key === "ArrowUp" || event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
       event.preventDefault();
       openedByKeyboardRef.current = true;
@@ -145,11 +185,19 @@ export function ComposerSendButton({
     }
   }
 
-  const buttonTitle = canSideChat
-    ? `${label}; hold or press Alt+Enter to send as side chat`
-    : canTalk
-      ? `${label}; hold and drag up to dictate`
-      : label;
+  const buttonTitle = canCreateDraft && canSideChat
+    ? `${label}; hold for draft or side chat`
+    : canCreateDraft
+      ? `${label}; hold to create draft`
+      : canSideChat
+        ? `${label}; hold or press Alt+Enter to send as side chat`
+        : canTalk
+          ? `${label}; hold and drag up to dictate`
+          : label;
+
+  const panelShapeClass = hasMenuActions && menuActions.length > 1
+    ? "clanky-composer-panel flex flex-col gap-1 rounded-2xl border p-1"
+    : "clanky-composer-panel rounded-full border p-1";
 
   return (
     <>
@@ -161,9 +209,9 @@ export function ComposerSendButton({
         data-empty={empty || undefined}
         style={hasHoldAction ? { touchAction: "none", WebkitTouchCallout: "none" } : undefined}
         aria-label={label}
-        aria-haspopup={canSideChat ? "menu" : undefined}
-        aria-expanded={canSideChat ? open : undefined}
-        aria-keyshortcuts={canSideChat ? "ArrowUp Shift+F10 ContextMenu" : undefined}
+        aria-haspopup={hasMenuActions ? "menu" : undefined}
+        aria-expanded={hasMenuActions ? open : undefined}
+        aria-keyshortcuts={hasMenuActions ? "ArrowUp Shift+F10 ContextMenu" : undefined}
         title={buttonTitle}
         onKeyDown={handleAnchorKeyDown}
         onPointerDown={handlePointerDown}
@@ -195,39 +243,63 @@ export function ComposerSendButton({
           cancel();
           if (restoreFocus) anchorRef.current?.focus();
         }}
-        ariaLabel={canSideChat ? "Side chat action" : "Talk voice input"}
-        role={canSideChat ? "menu" : "group"}
+        ariaLabel={hasMenuActions ? "Send options" : "Talk voice input"}
+        role={hasMenuActions ? "menu" : "group"}
         placement="top-end"
-        className="clanky-composer-panel rounded-full border p-1"
+        className={panelShapeClass}
       >
-        {canSideChat ? (
-          <button
-            ref={targetRef}
-            type="button"
-            role="menuitem"
-            data-clanky-send-side-chat
-            aria-label="Send as side chat"
-            title="Send as side chat"
-            className={`flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-sm font-medium ${selected
-              ? "bg-blue-600 text-white" : "clanky-composer-button"}`}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault();
+        {hasMenuActions ? (
+          menuActions.map((action, index) => (
+            <button
+              key={action.id}
+              ref={(element) => {
+                menuItemRefs.current[index] = element;
+              }}
+              type="button"
+              role="menuitem"
+              data-clanky-create-draft={action.id === "draft" ? "" : undefined}
+              data-clanky-send-side-chat={action.id === "side_chat" ? "" : undefined}
+              aria-label={action.label}
+              title={action.label}
+              className={`flex h-10 w-full items-center gap-1.5 whitespace-nowrap px-3.5 text-left text-sm font-medium ${
+                menuActions.length > 1 ? "rounded-xl" : "rounded-full"
+              } ${
+                selectedIndex === index ? "bg-blue-600 text-white" : "clanky-composer-button"
+              }`}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  cancel();
+                  anchorRef.current?.focus();
+                } else if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  menuItemRefs.current[(index + 1) % menuActions.length]?.focus();
+                } else if (event.key === "ArrowUp") {
+                  event.preventDefault();
+                  menuItemRefs.current[(index - 1 + menuActions.length) % menuActions.length]?.focus();
+                } else if (event.key === "Home") {
+                  event.preventDefault();
+                  menuItemRefs.current[0]?.focus();
+                } else if (event.key === "End") {
+                  event.preventDefault();
+                  menuItemRefs.current[menuActions.length - 1]?.focus();
+                }
+              }}
+              onClick={() => {
                 cancel();
-                anchorRef.current?.focus();
-              }
-            }}
-            onClick={() => { cancel(); void onSendAsSideChat?.(); }}
-          >
-            <span>Send as side chat</span>
-          </button>
+                void action.onSelect();
+              }}
+            >
+              <span>{action.label}</span>
+            </button>
+          ))
         ) : (
           <button
-            ref={targetRef}
+            ref={talkTargetRef}
             type="button"
             aria-label="Start Talk"
             title="Release here to start Talk"
-            className={`flex h-12 w-12 items-center justify-center rounded-full ${selected
+            className={`flex h-12 w-12 items-center justify-center rounded-full ${talkSelected
               ? "bg-blue-600 text-white" : "clanky-composer-button"}`}
             onClick={() => { cancel(); if (canTalk) void onStartVoice?.(); }}
           >

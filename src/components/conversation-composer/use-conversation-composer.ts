@@ -180,6 +180,7 @@ export function useConversationComposer({
   onDraftChange,
   voice,
   onSubmit,
+  onCreateDraft,
   onSubmitAsSideChat,
   onInterrupt,
 }: ConversationComposerProps) {
@@ -585,15 +586,19 @@ export function useConversationComposer({
     && selectedModel.length > 0
     && selectedModel !== currentModelKey;
 
-  async function submitMessage(): Promise<void> {
+  async function submitMessage(mode: "send" | "draft" = "send"): Promise<void> {
     if (isSubmitting || externallyBusy || disabled) {
+      return;
+    }
+    const handler = mode === "draft" ? onCreateDraft : onSubmit;
+    if (!handler) {
       return;
     }
 
     const trimmedMessage = messageRef.current.trim();
     const currentAttachments = attachmentsRef.current;
     const hasContent = trimmedMessage.length > 0 || currentAttachments.length > 0;
-    if (active && !hasContent) {
+    if ((active || mode === "draft") && !hasContent) {
       return;
     }
     const shouldApplyModel = !active && hasModelChange;
@@ -619,7 +624,7 @@ export function useConversationComposer({
     setSubmissionError(null);
     onDraftChange?.();
     try {
-      const succeeded = await onSubmit({
+      const succeeded = await handler({
         message: trimmedMessage.length > 0 ? trimmedMessage : null,
         model: shouldApplyModel ? parsedModel : null,
         attachments: currentAttachments,
@@ -663,7 +668,9 @@ export function useConversationComposer({
     const separator = current.endsWith("\n\n") ? "" : current.endsWith("\n") ? "\n" : "\n\n";
     setMessage(current.trim() ? `${current}${separator}${text}` : text);
     if (action === "send") {
-      void submitMessageRef.current();
+      void submitMessageRef.current("send");
+    } else if (action === "create_draft") {
+      void submitMessageRef.current("draft");
     } else if (action === "send_as_side_chat") {
       submitAsSideChatRef.current({ fromVoice: true });
     }
@@ -673,7 +680,11 @@ export function useConversationComposer({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    await submitMessage();
+    await submitMessage("send");
+  }
+
+  async function handleCreateDraft(): Promise<void> {
+    await submitMessage("draft");
   }
 
   function dispatchRetainedSideChatSubmission(
@@ -911,6 +922,7 @@ export function useConversationComposer({
     handleRestoreFailedSideChatSubmission,
     handleDismissFailedSideChatSubmission,
     handleSubmit,
+    handleCreateDraft,
     handleSubmitAsSideChat,
     handleInterrupt,
     handlePaste,

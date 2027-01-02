@@ -523,6 +523,10 @@ export class ChatManager {
     return this.services.interaction.steerQueuedMessage(chatId, queuedMessageId);
   }
 
+  sendQueuedMessage(chatId: string, queuedMessageId: string): Promise<Chat> {
+    return this.services.interaction.sendQueuedMessage(chatId, queuedMessageId);
+  }
+
   reconcileQueuedMessage(chatId: string, queuedMessageId: string) {
     return this.services.interaction.reconcileQueuedMessage(chatId, queuedMessageId);
   }

@@ -502,12 +502,14 @@ export function OverviewView({
     model,
     prompt,
     attachments,
+    draft = false,
   }: {
     workspace: Workspace;
     adapter: HarnessAdapter;
     model: ModelConfig;
     prompt: string;
     attachments: ComposerAttachment[];
+    draft?: boolean;
   }) => {
     const submissionRevision = draftPersistence.captureRevision();
     const isQuickChatWorkspace = workspace.id === quickChatSettings.workspaceId && Boolean(quickChatSettings.model);
@@ -536,6 +538,7 @@ export function OverviewView({
       message: prompt || null,
       model: null,
       attachments,
+      draft,
       isActive: false,
       onBackgroundFailure: (error) => toast.error(error),
     });

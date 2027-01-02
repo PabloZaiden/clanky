@@ -117,6 +117,7 @@ export async function executeDirectControlTool(context: ControlToolContext, name
         return {
           id: message["id"],
           content: message["content"],
+          draft: message["draft"] === true,
           ...(typeof message["createdAt"] === "string" ? { createdAt: message["createdAt"] } : {}),
         };
       });
@@ -130,20 +131,21 @@ export async function executeDirectControlTool(context: ControlToolContext, name
         throw new DomainError("voice_queued_message_not_found", "That queued message is no longer available.");
       }
       if (!input.messageId) {
-        if (!queued.length) {
+        const autoQueued = queued.filter((message: { draft: boolean }) => !message.draft);
+        if (!autoQueued.length) {
           throw new DomainError("voice_queued_message_not_found", "The chat has no queued message to steer.");
         }
-        if (queued.length > 1) {
-          const candidates = queued.slice(-8).map((message: { id: string; content: string; createdAt?: string }) => ({
+        if (autoQueued.length > 1) {
+          const candidates = autoQueued.slice(-8).map((message: { id: string; content: string; createdAt?: string }) => ({
             messageId: message.id,
             content: message.content.slice(0, 160),
             ...(message.createdAt ? { createdAt: message.createdAt } : {}),
           }));
           throw new DomainError("voice_queued_message_ambiguous", "Choose one queued message before steering.", {
-            details: { candidates, omitted: Math.max(0, queued.length - candidates.length) },
+            details: { candidates, omitted: Math.max(0, autoQueued.length - candidates.length) },
           });
         }
-        selected = queued[0];
+        selected = autoQueued[0];
       }
       const result = directRecord(await context.execute({
         operationId: "POST /api/chats/:id/queued-messages/:messageId/steer",

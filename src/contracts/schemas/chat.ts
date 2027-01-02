@@ -118,6 +118,7 @@ export const SendChatMessageRequestSchema = z.object({
   attachments: MessageAttachmentsSchema.default([]),
   clientId: z.string().uuid().optional(),
   submissionId: z.string().uuid().optional(),
+  draft: z.boolean().optional(),
 }).superRefine((value, ctx) => {
   const hasMessage = typeof value.message === "string" && value.message.trim().length > 0;
   const hasAttachments = Array.isArray(value.attachments) && value.attachments.length > 0;

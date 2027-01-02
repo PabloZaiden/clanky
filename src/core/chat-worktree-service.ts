@@ -3,7 +3,7 @@
  */
 
 import type { Chat, ChatMetadata, ChatWorktreeState } from "@/shared";
-import { ChatBranchCheckoutError, getChatWorkspaceId, InvalidChatBaseBranchError } from "@/shared/chat";
+import { ChatBranchCheckoutError, getChatWorkspaceId, InvalidChatBaseBranchError, isWorkspaceChat } from "@/shared/chat";
 import { backendManager } from "./backend";
 import { raceWithAbort, throwIfAborted } from "./chat-startup-abort";
 import { closeCommandExecutor, type CommandExecutor } from "./command-executor";
@@ -11,7 +11,11 @@ import { executionHostService } from "./execution-host-service";
 import { getChatExecutionHostBinding } from "./chat-history-export-service";
 import { requireExecutionOwnerUserId } from "../context/user-context";
 import { GitService, InvalidBranchNameError } from "./git";
-import { syncMainCheckoutBeforeWorktree } from "./git/worktree-sync";
+import {
+  pullStandaloneBranchSafely,
+  refreshBaseBranchAndFastForwardWorktree,
+  syncMainCheckoutBeforeWorktree,
+} from "./git/worktree-sync";
 import { assertWorktreesAllowed } from "./workspace-capabilities";
 import { joinExecutionPath, normalizeExecutionPath } from "./execution-path";
 import { sanitizeBranchName, trySanitizeBranchName } from "../utils";
@@ -333,6 +337,168 @@ export class ChatWorktreeService implements ChatWorktreePort {
     }
 
     return await raceWithAbort(this.prepareAndPersistWorktree(chat, options.signal), options.signal);
+  }
+
+  async syncBaseBranchBeforeFirstDraftMessage(
+    chat: Chat,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<Chat> {
+    throwIfAborted(options.signal);
+    if (!isWorkspaceChat(chat) || chat.config.skipBaseBranchSync) {
+      return chat;
+    }
+
+    const syncOperation = (async (): Promise<Chat> => {
+      let current = chat;
+      try {
+        const binding = await getChatExecutionHostBinding(this.state, current);
+        if (current.config.useWorktree) {
+          if (!current.state.worktree?.worktreePath || this.pendingWorktreePreparations.has(current.config.id)) {
+            current = await this.ensureWorktree(current, { signal: options.signal });
+            throwIfAborted(options.signal);
+          }
+
+          const worktreePath = current.state.worktree?.worktreePath;
+          if (!worktreePath) {
+            return current;
+          }
+
+          const group = current.state.worktree?.group;
+          if (group) {
+            if (group.ownerChatId !== current.config.id) {
+              return current;
+            }
+            const directories = [
+              group.sourceDirectory,
+              ...group.repositories.map((repo) => joinExecutionPath(group.sourceDirectory, repo.name)),
+              ...group.repositories.map((repo) => joinExecutionPath(worktreePath, repo.name)),
+            ];
+            return await this.withRepositoryWorktreeLocks(binding.targetKey, directories, async () => {
+              const updatedCommits = new Map<string, string>();
+              await this.withGroupExecutor(current, group.sourceDirectory, async (executor) => {
+                const git = GitService.withExecutor(executor);
+                for (const repo of group.repositories) {
+                  throwIfAborted(options.signal);
+                  const repoSourceDir = joinExecutionPath(group.sourceDirectory, repo.name);
+                  const repoWorktreeDir = joinExecutionPath(worktreePath, repo.name);
+                  const isDirectBranch = Boolean(repo.branch && repo.branch !== group.branch);
+                  const result = await refreshBaseBranchAndFastForwardWorktree({
+                    executor,
+                    git,
+                    repoDirectory: repoSourceDir,
+                    worktreeDirectory: repoWorktreeDir,
+                    baseBranch: isDirectBranch ? repo.branch! : repo.baseRef,
+                    directBranch: isDirectBranch,
+                    onInfo: (message) => log.info(message, { chatId: current.config.id, repository: repo.name }),
+                    onDebug: (message) => log.debug(message, { chatId: current.config.id, repository: repo.name }),
+                  });
+                  if (result.updated && result.targetCommit && result.targetCommit !== repo.baseCommit) {
+                    updatedCommits.set(repo.name, result.targetCommit);
+                  }
+                }
+              }, binding);
+
+              throwIfAborted(options.signal);
+              if (updatedCommits.size === 0) {
+                return current;
+              }
+              const persisted = await this.state.mutateState(current.config.id, (latest) => {
+                const latestGroup = latest.state.worktree?.group;
+                if (!latestGroup || latestGroup.ownerChatId !== latest.config.id) {
+                  return undefined;
+                }
+                return {
+                  ...latest.state,
+                  worktree: {
+                    ...latest.state.worktree,
+                    group: {
+                      ...latestGroup,
+                      repositories: latestGroup.repositories.map((repo) => {
+                        const nextCommit = updatedCommits.get(repo.name);
+                        return nextCommit ? { ...repo, baseCommit: nextCommit } : repo;
+                      }),
+                    },
+                  },
+                };
+              });
+              this.state.emitChatUpdated(persisted);
+              return persisted;
+            });
+          }
+
+          return await this.withRepositoryWorktreeLocks(
+            binding.targetKey,
+            [current.config.directory, worktreePath],
+            async () => {
+              const executor = await this.executorProvider.getCommandExecutorAsync(
+                getChatWorkspaceId(current),
+                current.config.directory,
+              );
+              throwIfAborted(options.signal);
+              const git = GitService.withExecutor(executor);
+              if (!(await git.worktreeExists(current.config.directory, worktreePath))) {
+                return current;
+              }
+              const baseBranch = current.config.useSelectedBranchForWorktree
+                ? (current.state.worktree?.workingBranch
+                  ?? current.config.baseBranch
+                  ?? await git.getCurrentBranch(worktreePath))
+                : (current.state.worktree?.originalBranch
+                  ?? current.config.baseBranch
+                  ?? await git.getCurrentBranch(current.config.directory));
+              throwIfAborted(options.signal);
+              await refreshBaseBranchAndFastForwardWorktree({
+                executor,
+                git,
+                repoDirectory: current.config.directory,
+                worktreeDirectory: worktreePath,
+                baseBranch,
+                directBranch: current.config.useSelectedBranchForWorktree === true,
+                onInfo: (message) => log.info(message, { chatId: current.config.id }),
+                onDebug: (message) => log.debug(message, { chatId: current.config.id }),
+              });
+              throwIfAborted(options.signal);
+              return current;
+            },
+          );
+        }
+
+        const executor = await this.executorProvider.getCommandExecutorAsync(
+          getChatWorkspaceId(current),
+          current.config.directory,
+        );
+        throwIfAborted(options.signal);
+        const git = GitService.withExecutor(executor);
+        if (!(await git.isGitRepo(current.config.directory))) {
+          return current;
+        }
+        await this.ensureStandaloneChatBranch(current, options.signal);
+        throwIfAborted(options.signal);
+        await this.withRepositoryWorktreeLocks(binding.targetKey, [current.config.directory], async () => {
+          throwIfAborted(options.signal);
+          await pullStandaloneBranchSafely({
+            executor,
+            git,
+            directory: current.config.directory,
+            onInfo: (message) => log.info(message, { chatId: current.config.id }),
+            onDebug: (message) => log.debug(message, { chatId: current.config.id }),
+          });
+          throwIfAborted(options.signal);
+        });
+        return current;
+      } catch (error) {
+        if (options.signal?.aborted) {
+          throw error;
+        }
+        log.warn("Failed to pull base branch before sending first draft message", {
+          chatId: current.config.id,
+          error: String(error),
+        });
+        return current;
+      }
+    })();
+
+    return await raceWithAbort(syncOperation, options.signal);
   }
 
   prepareWorktreeInBackground(chat: Chat): void {

@@ -173,6 +173,11 @@ export interface QueuedChatMessage {
   transcriptMessage?: PersistedMessage;
   clientId?: string;
   submissionId?: string;
+  draft?: boolean;
+}
+
+export function isDraftQueuedMessage(entry: Pick<QueuedChatMessage, "draft">): boolean {
+  return entry.draft === true;
 }
 
 export function hasAcceptedChatSubmission(

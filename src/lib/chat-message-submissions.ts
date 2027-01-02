@@ -53,6 +53,7 @@ export interface StartChatMessageSubmissionOptions {
   model: ModelConfig | null;
   attachments: readonly ComposerAttachment[];
   submissionId?: string;
+  draft?: boolean;
   isActive: boolean;
   sendMessage?: ChatSendMessageHandler;
   onUnmountedChatSnapshot?: (chat: Chat) => void;
@@ -611,6 +612,7 @@ export async function startChatMessageSubmission({
   model,
   attachments,
   submissionId: providedSubmissionId,
+  draft = false,
   isActive,
   sendMessage,
   onUnmountedChatSnapshot,
@@ -749,6 +751,7 @@ export async function startChatMessageSubmission({
           message: message ?? undefined,
           attachments: uploadedAttachments,
           ...(submissionId ? { submissionId } : {}),
+          ...(draft ? { draft: true } : {}),
         }),
         reconciledPromise,
       );
@@ -773,10 +776,11 @@ export async function startChatMessageSubmission({
             attachments: uploadedAttachments,
             clientId: getClankyClientId(),
             ...(submissionId ? { submissionId } : {}),
+            ...(draft ? { draft: true } : {}),
           }),
           signal: controller.signal,
-          action: "Send chat message",
-          fallbackMessage: "Failed to send chat message",
+          action: draft ? "Save draft message" : "Send chat message",
+          fallbackMessage: draft ? "Failed to save draft message" : "Failed to send chat message",
         }),
         reconciledPromise,
       );
@@ -794,7 +798,7 @@ export async function startChatMessageSubmission({
         deliverChatSnapshot(record, data.chat, onUnmountedChatSnapshot);
       } else if (record.mountedAdapters.size > 0) {
         for (const adapter of record.mountedAdapters) {
-          if (adapter.isActive()) {
+          if (draft || adapter.isActive()) {
             void adapter.refreshChat();
           } else {
             adapter.markChatStarting();
