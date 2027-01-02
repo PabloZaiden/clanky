@@ -13,7 +13,6 @@ import { SUBAGENT_CHECKPOINT_BATCH_SIZE } from "@/shared/subagent";
 import {
   MESSAGE_IMAGE_ALLOWED_MIME_TYPES,
 } from "@/shared/message-attachments";
-import { COMBINED_CUSTOM_AGENT_INSTRUCTIONS_MAX_LENGTH } from "@/shared/agent-instructions";
 
 const Id = z.string().min(1).max(500);
 const Path = z.string().min(1).max(16_384);
@@ -88,19 +87,19 @@ export const MeshHarnessOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("create"), options: z.object({
     directory: Path, title: z.string().max(1000).optional(), model: Id.optional(), providerID: Id.optional(),
     ownership: HarnessConversationBindingSchema.omit({ adapter: true, nativeId: true, directory: true }),
-    customInstructions: z.string().max(COMBINED_CUSTOM_AGENT_INSTRUCTIONS_MAX_LENGTH).optional(),
+    customInstructions: z.string().optional(),
     isolateInstructions: z.boolean().optional(),
   }) }),
   z.object({ operation: z.literal("fork"), sourceSessionId: Id, options: z.object({
     directory: Path, title: z.string().max(1000).optional(), model: Id.optional(), providerID: Id.optional(),
     ownership: HarnessConversationBindingSchema.omit({ adapter: true, nativeId: true, directory: true }),
-    customInstructions: z.string().max(COMBINED_CUSTOM_AGENT_INSTRUCTIONS_MAX_LENGTH).optional(),
+    customInstructions: z.string().optional(),
     isolateInstructions: z.boolean().optional(),
   }) }),
   z.object({
     operation: z.literal("resume"),
     binding: HarnessConversationBindingSchema,
-    customInstructions: z.string().max(COMBINED_CUSTOM_AGENT_INSTRUCTIONS_MAX_LENGTH).optional(),
+    customInstructions: z.string().optional(),
     isolateInstructions: z.boolean().optional(),
   }),
   Session.extend({ operation: z.literal("get") }),

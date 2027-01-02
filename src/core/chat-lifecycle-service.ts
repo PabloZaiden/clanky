@@ -59,9 +59,7 @@ import type { KeyedOperationQueue } from "../utils/keyed-operation-queue";
 import type { ChatHistoryExportService } from "./chat-history-export-service";
 import { conversationAttachmentService } from "./conversation-attachment-service";
 import { resourcePrivacyEventEmitter } from "./event-emitter";
-import { preferencesManager } from "./preferences-manager";
 import {
-  assertBundleInstructionsWithinLimit,
   resolveChatAgentProfile,
   type ResolvedChatAgentProfile,
 } from "./agent-profile-loader";
@@ -446,18 +444,6 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         ? `${finalProfile.name} (${nextGeneratedSuffix})`
         : buildGeneratedChatName(workspace.name, nextGeneratedSuffix));
 
-      if (agentBundleToPersist) {
-        const userInstructions = workspace.includeUserInstructions
-          ? await preferencesManager.getAgentInstructions(requireExecutionOwnerUser().id)
-          : undefined;
-        assertBundleInstructionsWithinLimit(agentBundleToPersist, {
-          userInstructions,
-          workspaceInstructions: workspace.agentInstructions,
-          automationContext: options.automationContext,
-          agentProfile: finalProfile,
-        });
-      }
-
       preparedChat = {
         ...preparedChat,
         config: {
@@ -628,11 +614,6 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       }
     }
     const finalModel = resolveChatModelConfig(options, resolvedAgent?.defaultModel);
-    if (resolvedAgent) {
-      assertBundleInstructionsWithinLimit(resolvedAgent.bundle, {
-        agentProfile: resolvedAgent.profile,
-      });
-    }
     const state = {
       ...createChatState(id, options),
       connectionStatus: "disconnected" as const,

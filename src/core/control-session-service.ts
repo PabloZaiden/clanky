@@ -33,6 +33,12 @@ import {
   SIDE_CHAT_PARENT_TOOL_DEFINITION,
   SIDE_CHAT_PARENT_TOOL_NAME,
 } from "./side-chat-parent-tool";
+import {
+  AUTOMATION_RUN_INSPECT_TOOL_DEFINITION,
+  AUTOMATION_RUN_INSPECT_TOOL_NAME,
+  executeAutomationRunInspect,
+  isAutomationRunFollowUpChatId,
+} from "./automation-run-inspect-tool";
 
 const log = createLogger("core:control-sessions");
 const SESSION_TTL_MS = 10 * 60_000;
@@ -153,13 +159,17 @@ export class ControlSessionService {
     const effectiveChatId = chatId ?? (
       access.grant.managedContext?.contextType === "chat" ? access.grant.managedContext.contextId : undefined
     );
-    const includeSendToParent = await isSideChatId(effectiveChatId);
+    const [includeSendToParent, includeRunInspect] = await Promise.all([
+      isSideChatId(effectiveChatId),
+      isAutomationRunFollowUpChatId(effectiveChatId),
+    ]);
     const agent = access.grant.automationAgent;
     const tools = [
       ...controlToolDefinitions.filter(({ name }) => (session.authority.general || !GENERAL_TOOLS.has(name))
         && (!isHtmlToolName(name) || !!chatId && access.grant.htmlArtifacts === 1)),
       ...(chatId ? controlUiToolDefinitions : []),
       ...(includeSendToParent ? [SIDE_CHAT_PARENT_TOOL_DEFINITION] : []),
+      ...(includeRunInspect ? [AUTOMATION_RUN_INSPECT_TOOL_DEFINITION] : []),
     ];
     if (!agent) return tools;
     const { policy, custom, result } = agent;
@@ -174,7 +184,11 @@ export class ControlSessionService {
       }
     }
     return [
-      ...tools.filter(({ name }) => name === SIDE_CHAT_PARENT_TOOL_NAME || !policy || permitsTool(policy, `clanky:${name}`)),
+      ...tools.filter(({ name }) =>
+        name === SIDE_CHAT_PARENT_TOOL_NAME
+        || name === AUTOMATION_RUN_INSPECT_TOOL_NAME
+        || !policy
+        || permitsTool(policy, `clanky:${name}`)),
       ...Array.from(custom, ([name, tool]) => ({ name, description: tool.description, inputSchema: tool.input })),
       ...(result ? [result] : []),
     ];
@@ -186,17 +200,24 @@ export class ControlSessionService {
     const session = await this.session(access);
     const agent = access.grant.automationAgent;
     const isSendToParent = input.name === SIDE_CHAT_PARENT_TOOL_NAME;
+    const isRunInspect = input.name === AUTOMATION_RUN_INSPECT_TOOL_NAME;
     const agentTool = agent?.result?.name === input.name || agent?.custom.has(input.name);
     const controlTool = (isControlToolName(input.name) || isControlUiToolName(input.name))
       && (!agent?.policy || permitsTool(agent.policy, `clanky:${input.name}`))
       && (!GENERAL_TOOLS.has(input.name) || session.authority.general);
-    if (!agentTool && !controlTool && !isSendToParent) {
+    if (!agentTool && !controlTool && !isSendToParent && !isRunInspect) {
       throw new DomainError("control_tool_unavailable", "This tool is outside the authorized catalog.");
     }
     if (isSendToParent) {
       const origin = await resolveControlOrigin(access.grant, input.browser);
       return await this.start(session, input.name, input.signal, input.browser, async () =>
         await executeSideChatSendToParent(origin.current.chat, input.input),
+      );
+    }
+    if (isRunInspect) {
+      const origin = await resolveControlOrigin(access.grant, input.browser);
+      return await this.start(session, input.name, input.signal, input.browser, async () =>
+        await executeAutomationRunInspect(origin.current.chat, input.input),
       );
     }
     if (isControlUiToolName(input.name) && input.name !== "clanky_get_ui_state" && !input.browser?.clientId) {

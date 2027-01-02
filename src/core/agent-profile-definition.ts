@@ -196,12 +196,90 @@ export function mergeToolPolicies(
 }
 
 /**
+ * Union tool policies across sibling agent steps for a run-level interactive chat.
+ * Computes the union of effective permissions so any tool permitted by at least one
+ * agent step remains permitted, while tools forbidden by every step stay forbidden.
+ */
+function unionStepToolPolicies(
+  policies: Array<AutomationToolPolicy | undefined>,
+): AutomationToolPolicy | undefined {
+  if (policies.length === 0 || policies.every((policy) => !policy)) return undefined;
+
+  const openPolicies: AutomationToolPolicy[] = [];
+  const restrictedAllowed = new Set<string>();
+
+  for (const raw of policies) {
+    const policy = raw ?? {};
+    if (policy.allow) {
+      const denied = new Set(policy.deny ?? []);
+      for (const tool of policy.allow) {
+        if (!denied.has(tool)) {
+          restrictedAllowed.add(tool);
+        }
+      }
+    } else {
+      openPolicies.push(policy);
+    }
+  }
+
+  if (openPolicies.length === 0) {
+    return { allow: [...restrictedAllowed] };
+  }
+
+  // Non-custom tools are denied only when every open policy denies them and no restricted policy permits them.
+  const openDenySets = openPolicies.map((policy) => new Set(policy.deny ?? []));
+  const firstOpenDeny = openDenySets[0]!;
+  const effectiveNonCustomDeny = [...firstOpenDeny].filter(
+    (tool) => !tool.startsWith("custom:")
+      && openDenySets.every((set) => set.has(tool))
+      && !restrictedAllowed.has(tool),
+  );
+
+  // Custom tools are permitted when any restricted policy allows them or any open policy adds them (without denying).
+  const allowedCustomTools = new Set<string>();
+  for (const tool of restrictedAllowed) {
+    if (tool.startsWith("custom:")) {
+      allowedCustomTools.add(tool);
+    }
+  }
+  for (const policy of openPolicies) {
+    const denied = new Set(policy.deny ?? []);
+    for (const tool of policy.add ?? []) {
+      if (tool.startsWith("custom:") && !denied.has(tool)) {
+        allowedCustomTools.add(tool);
+      }
+    }
+  }
+
+  const add = [...allowedCustomTools];
+  if (add.length === 0 && effectiveNonCustomDeny.length === 0) return undefined;
+  return {
+    ...(add.length > 0 ? { add } : {}),
+    ...(effectiveNonCustomDeny.length > 0 ? { deny: effectiveNonCustomDeny } : {}),
+  };
+}
+
+export function buildAutomationRunFollowUpPrompt(options: {
+  automationName: string;
+  focusedStep?: { id: string; name: string };
+}): string {
+  const scope = options.focusedStep
+    ? `focused on step "${options.focusedStep.name}" (${options.focusedStep.id}) from an existing run of the "${options.automationName}" automation`
+    : `continuing from an existing run of the "${options.automationName}" automation`;
+  return [
+    `You are in an interactive follow-up conversation ${scope}.`,
+    "Treat this chat as a new interactive step in that automation's execution context: you share its workspace, tools, custom tools, and skills, and you can build on the run's results or execute follow-up actions with the user.",
+    "Use `clanky_inspect_automation_run` whenever you need full run inputs, any step's inputs/outputs/prompt/definition/logs, an agent step's conversation transcript, or files from the run's frozen automation snapshot.",
+  ].join(" ");
+}
+
+/**
  * Derive an interactive `CompiledAgentConfig` from an `automation.json` package,
  * optionally scoped to a specific step and applying any `chat` overlay.
  */
 export function compileAutomationAsAgent(
   files: Record<string, string>,
-  options?: { stepId?: string },
+  options?: { stepId?: string; forRunFollowUp?: boolean },
 ): CompiledAgentConfig {
   const automation: AutomationDefinition = compileAutomation(files);
   const selectedStep = options?.stepId
@@ -211,15 +289,19 @@ export function compileAutomationAsAgent(
     throw new Error(`Unknown automation step "${options.stepId}" in "${automation.id}"`);
   }
   const agentSteps = automation.steps.filter((step) => step.kind === "agent");
-  const primaryStep = selectedStep?.kind === "agent"
-    ? selectedStep
+  const primaryStep = selectedStep
+    ? (selectedStep.kind === "agent" ? selectedStep : undefined)
     : agentSteps.length === 1
       ? agentSteps[0]
       : undefined;
 
-  // Combine prompts from selected step or all agent steps, plus optional chat overlay.
   const promptParts: string[] = [];
-  if (primaryStep?.prompt) {
+  if (options?.forRunFollowUp) {
+    promptParts.push(buildAutomationRunFollowUpPrompt({
+      automationName: automation.name,
+      focusedStep: selectedStep ? { id: selectedStep.id, name: selectedStep.name } : undefined,
+    }));
+  } else if (primaryStep?.prompt) {
     promptParts.push(primaryStep.prompt);
   } else if (!selectedStep && agentSteps.length > 1) {
     promptParts.push(
@@ -238,24 +320,29 @@ export function compileAutomationAsAgent(
   if (primaryStep?.tools) {
     policy = primaryStep.tools;
   } else if (!selectedStep && agentSteps.length > 1) {
-    for (const step of agentSteps) {
-      if (step.tools) policy = mergeToolPolicies(policy, step.tools);
-    }
+    policy = unionStepToolPolicies(agentSteps.map((step) => step.tools));
   }
   if (automation.chat?.tools) {
     policy = mergeToolPolicies(policy, automation.chat.tools);
   }
 
-  const contextFiles = [
+  const stepContextFiles = primaryStep
+    ? (primaryStep.contextFiles ?? [])
+    : (!selectedStep ? agentSteps.flatMap((step) => step.contextFiles ?? []) : []);
+  const stepSkills = primaryStep
+    ? (primaryStep.skills ?? [])
+    : (!selectedStep ? agentSteps.flatMap((step) => step.skills ?? []) : []);
+
+  const contextFiles = [...new Set([
     ...(automation.contextFiles ?? []),
-    ...(primaryStep?.contextFiles ?? []),
+    ...stepContextFiles,
     ...(automation.chat?.contextFiles ?? []),
-  ];
-  const skills = [
+  ])];
+  const skills = [...new Set([
     ...(automation.skills ?? []),
-    ...(primaryStep?.skills ?? []),
+    ...stepSkills,
     ...(automation.chat?.skills ?? []),
-  ];
+  ])];
 
   const contextModule = (automation.chat?.contextModule ?? primaryStep?.contextModule ?? automation.contextModule)
     ?.replace(/^\.\//, "");
