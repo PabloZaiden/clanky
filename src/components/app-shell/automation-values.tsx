@@ -256,14 +256,18 @@ function SchemaPropertyList({
   required,
   bindings,
   depth = 0,
+  seen = new Set<object>(),
 }: {
   properties: Record<string, unknown>;
   required: ReadonlySet<string>;
   bindings?: Readonly<Record<string, string>>;
   depth?: number;
+  seen?: ReadonlySet<object>;
 }) {
   const entries = Object.entries(properties);
   if (entries.length === 0) return <p className="text-sm text-(--wapp-muted)">No fields</p>;
+  const nextSeen = new Set(seen);
+  nextSeen.add(properties);
   return (
     <div className={depth === 0 ? "space-y-2" : "mt-2 space-y-1.5 border-l border-(--wapp-border) pl-3"}>
       {entries.map(([name, rawProp]) => {
@@ -323,11 +327,12 @@ function SchemaPropertyList({
                 ))}
               </div>
             )}
-            {nestedObject && depth < 3 && (
+            {nestedObject && !nextSeen.has(nestedObject.properties) && (
               <SchemaPropertyList
                 properties={nestedObject.properties}
                 required={nestedObject.required}
                 depth={depth + 1}
+                seen={nextSeen}
               />
             )}
           </div>

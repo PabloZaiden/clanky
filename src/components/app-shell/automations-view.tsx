@@ -165,29 +165,42 @@ function StepKindDot({ kind }: { kind: "code" | "agent" }) {
   );
 }
 
-function TagRow({ label, items, mono = false }: { label: string; items: readonly string[]; mono?: boolean }) {
-  if (items.length === 0) return null;
+function TagRow({ label, items, mono = false, emptyText }: {
+  label: string;
+  items: readonly string[];
+  mono?: boolean;
+  emptyText?: string;
+}) {
+  if (items.length === 0 && !emptyText) return null;
   return (
     <div className="rounded-lg bg-(--wapp-surface) px-3 py-2">
       <div className="mb-1 text-xs font-medium text-(--wapp-muted)">{label}</div>
-      <div className="flex flex-wrap gap-1.5">
-        {items.map((item) => (
-          <span
-            key={item}
-            className={`rounded-md border border-(--wapp-border) bg-(--wapp-surface-pill) px-2 py-0.5 text-xs [overflow-wrap:anywhere] ${mono ? "font-mono" : ""}`}
-          >
-            {item}
-          </span>
-        ))}
-      </div>
+      {items.length > 0 ? (
+        <div className="flex flex-wrap gap-1.5">
+          {items.map((item) => (
+            <span
+              key={item}
+              className={`rounded-md border border-(--wapp-border) bg-(--wapp-surface-pill) px-2 py-0.5 text-xs [overflow-wrap:anywhere] ${mono ? "font-mono" : ""}`}
+            >
+              {item}
+            </span>
+          ))}
+        </div>
+      ) : (
+        <span className="text-xs text-(--wapp-muted)">{emptyText}</span>
+      )}
     </div>
   );
+}
+
+function hasVisibleToolPolicy(tools?: { allow?: string[]; add?: string[]; deny?: string[] }): boolean {
+  return Boolean(tools && (tools.allow !== undefined || tools.add?.length || tools.deny?.length));
 }
 
 function ToolPolicyRows({ tools }: { tools: { allow?: string[]; add?: string[]; deny?: string[] } }) {
   return (
     <>
-      {tools.allow && <TagRow label="Allowed tools" items={tools.allow} mono />}
+      {tools.allow !== undefined && <TagRow label="Allowed tools" items={tools.allow} mono emptyText="No optional tools" />}
       {tools.add && <TagRow label="Added tools" items={tools.add} mono />}
       {tools.deny && <TagRow label="Denied tools" items={tools.deny} mono />}
     </>
@@ -255,7 +268,7 @@ function AutomationDetail({ automation, history, onNavigate, showRun }: {
       || selectedStep.contextFiles?.length
       || selectedStep.contextModule
       || selectedStep.skills?.length
-      || selectedStep.tools
+      || hasVisibleToolPolicy(selectedStep.tools)
       || selectedStep.inheritInstructions === false
       || selectedStep.inheritSkills === false
     ),
