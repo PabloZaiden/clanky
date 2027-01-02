@@ -2,7 +2,6 @@
  * Minimal standards-compliant WebAuthn registration client for black-box E2E.
  */
 
-import { isoCBOR } from "@simplewebauthn/server/helpers";
 import type { E2EApplication } from "./application";
 import { findFreeLoopbackPort } from "./process";
 
@@ -50,6 +49,62 @@ function uint16(value: number): Uint8Array {
   return bytes;
 }
 
+function cborHead(majorType: number, argument: number): Uint8Array {
+  const prefix = majorType << 5;
+  if (argument < 24) {
+    return new Uint8Array([prefix | argument]);
+  }
+  if (argument <= 0xff) {
+    return new Uint8Array([prefix | 24, argument]);
+  }
+  if (argument <= 0xffff) {
+    const bytes = new Uint8Array(3);
+    bytes[0] = prefix | 25;
+    new DataView(bytes.buffer).setUint16(1, argument, false);
+    return bytes;
+  }
+  if (argument <= 0xffffffff) {
+    const bytes = new Uint8Array(5);
+    bytes[0] = prefix | 26;
+    new DataView(bytes.buffer).setUint32(1, argument, false);
+    return bytes;
+  }
+  throw new RangeError(`Unsupported CBOR argument: ${argument}`);
+}
+
+function encodeCbor(value: CborValue): Uint8Array {
+  if (value === null) {
+    return new Uint8Array([0xf6]);
+  }
+  if (typeof value === "boolean") {
+    return new Uint8Array([value ? 0xf5 : 0xf4]);
+  }
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) {
+      throw new RangeError(`Unsupported CBOR number: ${value}`);
+    }
+    return value >= 0 ? cborHead(0, value) : cborHead(1, -1 - value);
+  }
+  if (typeof value === "string") {
+    const utf8 = new TextEncoder().encode(value);
+    return Uint8Array.from(Buffer.concat([cborHead(3, utf8.byteLength), utf8]));
+  }
+  if (value instanceof Uint8Array) {
+    return Uint8Array.from(Buffer.concat([cborHead(2, value.byteLength), value]));
+  }
+  if (Array.isArray(value)) {
+    return Uint8Array.from(Buffer.concat([
+      cborHead(4, value.length),
+      ...value.map((item) => encodeCbor(item)),
+    ]));
+  }
+  const parts: Uint8Array[] = [cborHead(5, value.size)];
+  for (const [key, entry] of value) {
+    parts.push(encodeCbor(key), encodeCbor(entry));
+  }
+  return Uint8Array.from(Buffer.concat(parts));
+}
+
 async function createPasskeyRegistration(
   options: RegistrationOptions,
   origin: string,
@@ -73,15 +128,15 @@ async function createPasskeyRegistration(
   if (publicKey.byteLength !== 65 || publicKey[0] !== 0x04) {
     throw new Error("WebAuthn fixture generated an invalid P-256 public key");
   }
-  const credentialPublicKey = Uint8Array.from(isoCBOR.encode(
+  const credentialPublicKey = encodeCbor(
     new Map<string | number, CborValue>([
-    [1, 2],
-    [3, -7],
-    [-1, 1],
-    [-2, publicKey.slice(1, 33)],
-    [-3, publicKey.slice(33, 65)],
+      [1, 2],
+      [3, -7],
+      [-1, 1],
+      [-2, publicKey.slice(1, 33)],
+      [-3, publicKey.slice(33, 65)],
     ]),
-  ));
+  );
   const rpIdHash = new Uint8Array(
     await crypto.subtle.digest("SHA-256", new TextEncoder().encode(rpId)),
   );
@@ -100,7 +155,7 @@ async function createPasskeyRegistration(
     origin,
     crossOrigin: false,
   }));
-  const attestationObject = isoCBOR.encode(
+  const attestationObject = encodeCbor(
     new Map<string | number, CborValue>([
       ["fmt", "none"],
       ["attStmt", new Map<string | number, CborValue>()],

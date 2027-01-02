@@ -8,7 +8,6 @@ import type { LookupAddress } from "node:dns";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { request as httpRequest, type IncomingMessage, type RequestOptions } from "node:http";
 import { request as httpsRequest } from "node:https";
-import pngToIco from "png-to-ico";
 import { PNG, type PNGWithMetadata } from "pngjs";
 import {
   WORKSPACE_ICON_MAX_BYTES,
@@ -61,7 +60,7 @@ const ICON_CANDIDATE_GIT_ARGS = [
 const AUTOMATIC_ICON_TIMEOUT_MS = 5_000;
 const MAX_PNG_DIMENSION = 8192;
 const MAX_PNG_PIXELS = 4_194_304;
-const PNG_ICON_CANVAS_SIZE = 256;
+const PNG_ICON_ICO_SIZES = [16, 32, 48, 256] as const;
 const WORKSPACE_ICON_URL_TIMEOUT_MS = 5_000;
 const WORKSPACE_ICON_URL_MAX_REDIRECTS = 3;
 export const WORKSPACE_ICON_MULTIPART_BODY_LIMIT = WORKSPACE_ICON_MAX_BYTES + 32 * 1024;
@@ -187,82 +186,154 @@ function decodePng(content: Uint8Array): PNGWithMetadata {
   }
 }
 
-function fitPngToSquare(source: PNGWithMetadata): Buffer {
+interface AxisSample {
+  readonly index: number;
+  readonly weight: number;
+}
+
+function buildAxisSamples(sourceLength: number, targetLength: number): AxisSample[][] {
+  const samples: AxisSample[][] = new Array(targetLength);
+  if (targetLength < sourceLength) {
+    const scale = sourceLength / targetLength;
+    for (let target = 0; target < targetLength; target++) {
+      const start = target * scale;
+      const end = (target + 1) * scale;
+      const first = Math.max(0, Math.floor(start));
+      const last = Math.min(sourceLength - 1, Math.ceil(end) - 1);
+      const axis: AxisSample[] = [];
+      let total = 0;
+      for (let index = first; index <= last; index++) {
+        const overlap = Math.min(index + 1, end) - Math.max(index, start);
+        if (overlap > 0) {
+          axis.push({ index, weight: overlap });
+          total += overlap;
+        }
+      }
+      samples[target] = axis.map((entry) => ({
+        index: entry.index,
+        weight: entry.weight / total,
+      }));
+    }
+    return samples;
+  }
+
+  for (let target = 0; target < targetLength; target++) {
+    const sourcePosition = Math.max(
+      0,
+      Math.min(sourceLength - 1, (target + 0.5) * sourceLength / targetLength - 0.5),
+    );
+    const first = Math.floor(sourcePosition);
+    const second = Math.min(sourceLength - 1, first + 1);
+    const secondWeight = sourcePosition - first;
+    samples[target] = first === second || secondWeight === 0
+      ? [{ index: first, weight: 1 }]
+      : [
+          { index: first, weight: 1 - secondWeight },
+          { index: second, weight: secondWeight },
+        ];
+  }
+  return samples;
+}
+
+function fitPngToSquare(source: PNGWithMetadata, canvasSize: number): Buffer {
   const output = new PNG({
-    width: PNG_ICON_CANVAS_SIZE,
-    height: PNG_ICON_CANVAS_SIZE,
+    width: canvasSize,
+    height: canvasSize,
     colorType: 6,
     inputColorType: 6,
     inputHasAlpha: true,
   });
   const scale = Math.min(
-    PNG_ICON_CANVAS_SIZE / source.width,
-    PNG_ICON_CANVAS_SIZE / source.height,
+    canvasSize / source.width,
+    canvasSize / source.height,
   );
   const drawWidth = Math.max(1, Math.round(source.width * scale));
   const drawHeight = Math.max(1, Math.round(source.height * scale));
-  const offsetX = Math.floor((PNG_ICON_CANVAS_SIZE - drawWidth) / 2);
-  const offsetY = Math.floor((PNG_ICON_CANVAS_SIZE - drawHeight) / 2);
+  const offsetX = Math.floor((canvasSize - drawWidth) / 2);
+  const offsetY = Math.floor((canvasSize - drawHeight) / 2);
+  const xSamples = buildAxisSamples(source.width, drawWidth);
+  const ySamples = buildAxisSamples(source.height, drawHeight);
 
   for (let y = 0; y < drawHeight; y++) {
-    const sourceY = Math.max(
-      0,
-      Math.min(source.height - 1, (y + 0.5) * source.height / drawHeight - 0.5),
-    );
-    const y0 = Math.floor(sourceY);
-    const y1 = Math.min(source.height - 1, y0 + 1);
-    const weightY = sourceY - y0;
+    const rowSamples = ySamples[y]!;
     for (let x = 0; x < drawWidth; x++) {
-      const sourceX = Math.max(
-        0,
-        Math.min(source.width - 1, (x + 0.5) * source.width / drawWidth - 0.5),
-      );
-      const x0 = Math.floor(sourceX);
-      const x1 = Math.min(source.width - 1, x0 + 1);
-      const weightX = sourceX - x0;
-      const weights = [
-        (1 - weightX) * (1 - weightY),
-        weightX * (1 - weightY),
-        (1 - weightX) * weightY,
-        weightX * weightY,
-      ];
-      const sourceOffsets = [
-        (y0 * source.width + x0) * 4,
-        (y0 * source.width + x1) * 4,
-        (y1 * source.width + x0) * 4,
-        (y1 * source.width + x1) * 4,
-      ];
-      const destinationOffset = (
-        (offsetY + y) * PNG_ICON_CANVAS_SIZE + offsetX + x
-      ) * 4;
+      const colSamples = xSamples[x]!;
       let alpha = 0;
-      for (let index = 0; index < weights.length; index++) {
-        alpha += weights[index]! * source.data[sourceOffsets[index]! + 3]! / 255;
-      }
-      for (let channel = 0; channel < 3; channel++) {
-        let premultiplied = 0;
-        for (let index = 0; index < weights.length; index++) {
-          const pixelOffset = sourceOffsets[index]!;
-          premultiplied += weights[index]!
-            * source.data[pixelOffset + channel]!
-            * source.data[pixelOffset + 3]!
-            / 255;
+      let red = 0;
+      let green = 0;
+      let blue = 0;
+      for (const row of rowSamples) {
+        const rowOffset = row.index * source.width;
+        for (const col of colSamples) {
+          const weight = row.weight * col.weight;
+          const pixelOffset = (rowOffset + col.index) * 4;
+          const pixelAlpha = weight * source.data[pixelOffset + 3]! / 255;
+          alpha += pixelAlpha;
+          red += pixelAlpha * source.data[pixelOffset]!;
+          green += pixelAlpha * source.data[pixelOffset + 1]!;
+          blue += pixelAlpha * source.data[pixelOffset + 2]!;
         }
-        output.data[destinationOffset + channel] = alpha === 0
-          ? 0
-          : Math.round(premultiplied / alpha);
       }
-      output.data[destinationOffset + 3] = Math.round(alpha * 255);
+      const destinationOffset = (
+        (offsetY + y) * canvasSize + offsetX + x
+      ) * 4;
+      if (alpha === 0) {
+        output.data[destinationOffset] = 0;
+        output.data[destinationOffset + 1] = 0;
+        output.data[destinationOffset + 2] = 0;
+        output.data[destinationOffset + 3] = 0;
+      } else {
+        output.data[destinationOffset] = Math.min(255, Math.round(red / alpha));
+        output.data[destinationOffset + 1] = Math.min(255, Math.round(green / alpha));
+        output.data[destinationOffset + 2] = Math.min(255, Math.round(blue / alpha));
+        output.data[destinationOffset + 3] = Math.min(255, Math.round(alpha * 255));
+      }
     }
   }
   return PNG.sync.write(output);
 }
 
-async function normalizePngToIco(content: Uint8Array): Promise<Uint8Array> {
+function encodePngsToIco(
+  entries: ReadonlyArray<{ size: number; png: Uint8Array }>,
+): Uint8Array {
+  const headerAndDirLength = 6 + entries.length * 16;
+  let totalLength = headerAndDirLength;
+  for (const entry of entries) {
+    totalLength += entry.png.byteLength;
+  }
+  const ico = new Uint8Array(totalLength);
+  const view = new DataView(ico.buffer, ico.byteOffset, ico.byteLength);
+  view.setUint16(0, 0, true);
+  view.setUint16(2, 1, true);
+  view.setUint16(4, entries.length, true);
+
+  let dataOffset = headerAndDirLength;
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index]!;
+    const dirOffset = 6 + index * 16;
+    const dimension = entry.size >= 256 ? 0 : entry.size;
+    ico[dirOffset] = dimension;
+    ico[dirOffset + 1] = dimension;
+    ico[dirOffset + 2] = 0;
+    ico[dirOffset + 3] = 0;
+    view.setUint16(dirOffset + 4, 1, true);
+    view.setUint16(dirOffset + 6, 32, true);
+    view.setUint32(dirOffset + 8, entry.png.byteLength, true);
+    view.setUint32(dirOffset + 12, dataOffset, true);
+    ico.set(entry.png, dataOffset);
+    dataOffset += entry.png.byteLength;
+  }
+  return ico;
+}
+
+function normalizePngToIco(content: Uint8Array): Uint8Array {
   const png = decodePng(content);
   try {
-    const ico = await pngToIco(fitPngToSquare(png));
-    return validateIco(new Uint8Array(ico));
+    const entries = PNG_ICON_ICO_SIZES.map((size) => ({
+      size,
+      png: fitPngToSquare(png, size),
+    }));
+    return validateIco(encodePngsToIco(entries));
   } catch (error) {
     if (error instanceof DomainError) {
       throw error;
@@ -962,7 +1033,7 @@ export async function initializeWorkspaceIcon(
     try {
       if (!await isRegularRepositoryFile(executor, repository, path, signal)) continue;
       const candidate = await readCandidate(executor, repository, path, signal);
-      icon = await normalizeCandidateIcon(candidate);
+      icon = normalizeCandidateIcon(candidate);
     } catch (error) {
       signal.throwIfAborted();
       const code = error instanceof DomainError ? error.code : "";
@@ -990,11 +1061,11 @@ export async function previewWorkspaceIconCandidate(
   return await readCandidate(executor, workspace.directory, relativePath, signal);
 }
 
-async function normalizeCandidateIcon(
+function normalizeCandidateIcon(
   candidate: WorkspaceIconCandidateContent,
-): Promise<WorkspaceIconContent> {
+): WorkspaceIconContent {
   if (candidate.mimeType === "image/png") {
-    return { mimeType: "image/x-icon", content: await normalizePngToIco(candidate.content) };
+    return { mimeType: "image/x-icon", content: normalizePngToIco(candidate.content) };
   }
   return { mimeType: candidate.mimeType, content: candidate.content };
 }
@@ -1004,7 +1075,7 @@ export async function selectWorkspaceIconCandidate(
   path: string,
   signal?: AbortSignal,
 ): Promise<WorkspaceIconMetadata> {
-  const icon = await normalizeCandidateIcon(await previewWorkspaceIconCandidate(workspace, path, signal));
+  const icon = normalizeCandidateIcon(await previewWorkspaceIconCandidate(workspace, path, signal));
   return await saveWorkspaceIcon(workspace.id, icon.mimeType, icon.content);
 }
 
@@ -1013,7 +1084,7 @@ export async function selectWorkspaceIconUrl(
   url: string,
   signal?: AbortSignal,
 ): Promise<WorkspaceIconMetadata> {
-  const icon = await normalizeCandidateIcon(await fetchWorkspaceIconFromUrl(url, signal));
+  const icon = normalizeCandidateIcon(await fetchWorkspaceIconFromUrl(url, signal));
   return await saveWorkspaceIcon(workspace.id, icon.mimeType, icon.content);
 }
 
@@ -1035,7 +1106,7 @@ export async function uploadWorkspaceIcon(
     throw invalidIcon();
   }
   const iconContent = mimeType === "image/png"
-    ? await normalizePngToIco(content)
+    ? normalizePngToIco(content)
     : validateIconContent(content, mimeType);
   const savedMimeType = mimeType === "image/png" ? "image/x-icon" : mimeType;
   return await saveWorkspaceIcon(workspace.id, savedMimeType, iconContent);

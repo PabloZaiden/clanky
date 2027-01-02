@@ -131,10 +131,8 @@ repository safeguard unchanged.
 
 Clanky uses Bun's isolated linker to share one instance of each dependency
 version, including stateful ASN.1 schema registries. Keep directly imported
-packages and required peers explicit rather than relying on hoisting.
-Keep Clanky's X509 major aligned with SimpleWebAuthn's supported major:
-different X509 majors register algorithms in the same process-global container
-and cannot safely coexist. Do not force an unsupported transitive major.
+packages and required peers explicit rather than relying on hoisting. Do not
+force an unsupported transitive major.
 
 Check GitHub-hosted packages against their latest stable release tags
 separately. Keep CI actions pinned to the corresponding release commit SHAs
