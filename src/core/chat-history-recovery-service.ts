@@ -282,7 +282,7 @@ export class ChatHistoryRecoveryService {
   }
 
   private getUnresolvedWorkError(chat: Chat): DomainError | undefined {
-    if ((chat.state.queuedMessages ?? []).length > 0) {
+    if ((chat.state.queuedMessages ?? []).some((entry) => entry.draft !== true)) {
       return new DomainError(
         "chat_history_recovery_queued_input",
         "Remove or send the queued messages before continuing from history.",

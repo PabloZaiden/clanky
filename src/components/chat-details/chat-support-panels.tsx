@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { getMessageAttachmentKind, type Chat, type QueuedChatMessage } from "@/shared";
+import { getMessageAttachmentKind, isChatBusyStatus, isDraftQueuedMessage, type Chat, type QueuedChatMessage } from "@/shared";
 import type { HarnessInputAdmission, HarnessInputReceipt } from "@/shared/harness-control";
 import {
   isQueuedMessageEligibleForQuestionAnswer,
@@ -130,11 +130,15 @@ function isElementOverflowingLines(element: HTMLElement, maxLines: number, expan
 function QueuedMessageCard({
   chatId,
   queuedMessage,
-  index,
+  label,
+  isDraft,
+  isChatBusyForDraftSend,
   receipt,
   admission,
   canSteer,
   readOnly,
+  isSending,
+  hasSendingInFlight,
   isRemoving,
   isEditing,
   hasEditingInFlight,
@@ -147,6 +151,7 @@ function QueuedMessageCard({
   linkedQuestionTarget,
   isSubmittingAnswer,
   hasAnswerSubmitting,
+  onSendDraft,
   onUseAsQuestionAnswer,
   onEdit,
   onMoveToSideChat,
@@ -156,11 +161,15 @@ function QueuedMessageCard({
 }: {
   chatId: string;
   queuedMessage: QueuedChatMessage;
-  index: number;
+  label: string;
+  isDraft: boolean;
+  isChatBusyForDraftSend: boolean;
   receipt?: HarnessInputReceipt;
   admission?: HarnessInputAdmission;
   canSteer: boolean;
   readOnly: boolean;
+  isSending: boolean;
+  hasSendingInFlight: boolean;
   isRemoving: boolean;
   isEditing: boolean;
   hasEditingInFlight: boolean;
@@ -173,6 +182,7 @@ function QueuedMessageCard({
   linkedQuestionTarget?: LinkedQueuedQuestionTarget;
   isSubmittingAnswer: boolean;
   hasAnswerSubmitting: boolean;
+  onSendDraft?: (queuedMessageId: string) => void;
   onUseAsQuestionAnswer?: (queuedMessage: QueuedChatMessage, target: QueuedQuestionAnswerTarget) => void;
   onEdit?: (queuedMessageId: string) => void;
   onMoveToSideChat?: (queuedMessageId: string) => void;
@@ -194,6 +204,13 @@ function QueuedMessageCard({
     : `${attachmentCount} attachment${attachmentCount === 1 ? "" : "s"}`;
   const effectiveAdmission = admission ?? receipt?.admission;
   const claimed = effectiveAdmission !== undefined && effectiveAdmission.status !== "rejected";
+  const canSendDraft = isDraft
+    && !readOnly
+    && !claimed
+    && !queuedMessage.transcriptMessage?.question
+    && !isInTranscript
+    && !isPlanningKickoff
+    && onSendDraft !== undefined;
   const canEdit = !readOnly
     && !claimed
     && !queuedMessage.transcriptMessage?.question
@@ -214,7 +231,8 @@ function QueuedMessageCard({
       isInTranscript,
       isPlanningKickoff,
     });
-  const answerActionDisabled = isRemoving || isEditing || hasEditingInFlight || hasAnswerSubmitting || hasMoveToSideChatInFlight;
+  const cardLocked = isRemoving || isSending || hasSendingInFlight || isEditing || hasEditingInFlight || hasAnswerSubmitting || hasMoveToSideChatInFlight;
+  const entryDescriptor = isDraft ? label.toLowerCase() : label.toLowerCase();
 
   useEffect(() => {
     if (!canUseAsAnswer || questionTargets.length <= 1) {
@@ -259,10 +277,11 @@ function QueuedMessageCard({
   return (
     <div
       className="clanky-queued-message"
+      data-clanky-queued-kind={isDraft ? "draft" : "queued"}
       style={linkedQuestionTarget ? { boxShadow: "inset 0 0 0 1px var(--wapp-primary)" } : undefined}
     >
       <div className="clanky-queued-label">
-        <span>Queue #{index + 1}</span>
+        <span>{label}</span>
         {attachmentCount > 0 && (
           <span> · {attachmentLabel}</span>
         )}
@@ -285,6 +304,22 @@ function QueuedMessageCard({
         </p>
       )}
       <div className="clanky-queued-actions">
+        {canSendDraft && (
+          <button
+            type="button"
+            data-clanky-send-draft={queuedMessage.id}
+            onClick={() => onSendDraft(queuedMessage.id)}
+            disabled={cardLocked}
+            className="font-medium"
+            aria-label={isSending
+              ? (isChatBusyForDraftSend ? `Queueing ${entryDescriptor}` : `Sending ${entryDescriptor}`)
+              : (isChatBusyForDraftSend ? `Queue ${entryDescriptor}` : `Send ${entryDescriptor}`)}
+          >
+            {isSending
+              ? (isChatBusyForDraftSend ? "Queueing" : "Sending")
+              : (isChatBusyForDraftSend ? "Queue" : "Send")}
+          </button>
+        )}
         <HarnessInputActions
           entityId={chatId}
           inputId={queuedMessage.id}
@@ -298,10 +333,10 @@ function QueuedMessageCard({
             <button
               type="button"
               onClick={() => onUseAsQuestionAnswer(queuedMessage, questionTargets[0]!)}
-              disabled={answerActionDisabled}
+              disabled={cardLocked}
               aria-label={isSubmittingAnswer
-                ? `Sending queued message #${index + 1} as answer`
-                : `Use queued message #${index + 1} as answer`}
+                ? `Sending ${entryDescriptor} as answer`
+                : `Use ${entryDescriptor} as answer`}
             >
               {isSubmittingAnswer ? "Sending" : "Use as answer"}
             </button>
@@ -311,7 +346,7 @@ function QueuedMessageCard({
                 <button
                   key={`${target.requestId}:${target.questionIndex}`}
                   type="button"
-                  disabled={answerActionDisabled}
+                  disabled={cardLocked}
                   onClick={() => {
                     setChoosingTarget(false);
                     onUseAsQuestionAnswer(queuedMessage, target);
@@ -332,7 +367,7 @@ function QueuedMessageCard({
             <button
               type="button"
               aria-expanded={false}
-              disabled={answerActionDisabled}
+              disabled={cardLocked}
               onClick={() => setChoosingTarget(true)}
             >
               {linkedQuestionTarget ? `Using for ${linkedQuestionTarget.shortLabel}` : "Use as answer"}
@@ -344,8 +379,8 @@ function QueuedMessageCard({
             type="button"
             data-clanky-move-to-side-chat={queuedMessage.id}
             onClick={() => onMoveToSideChat(queuedMessage.id)}
-            disabled={isRemoving || isEditing || hasEditingInFlight || hasMoveToSideChatInFlight || hasAnswerSubmitting}
-            aria-label={isMovingToSideChat ? `Sending queued message #${index + 1} as side chat` : `Send queued message #${index + 1} as side chat`}
+            disabled={cardLocked}
+            aria-label={isMovingToSideChat ? `Sending ${entryDescriptor} as side chat` : `Send ${entryDescriptor} as side chat`}
           >
             {isMovingToSideChat ? "Sending" : "Send as side chat"}
           </button>
@@ -354,8 +389,8 @@ function QueuedMessageCard({
           <button
             type="button"
             onClick={() => onEdit(queuedMessage.id)}
-            disabled={isRemoving || isEditing || hasEditingInFlight || editDisabled || hasAnswerSubmitting || hasMoveToSideChatInFlight}
-            aria-label={isEditing ? `Editing queued message #${index + 1}` : `Edit queued message #${index + 1}`}
+            disabled={cardLocked || editDisabled}
+            aria-label={isEditing ? `Editing ${entryDescriptor}` : `Edit ${entryDescriptor}`}
           >
             {isEditing ? "Editing" : "Edit"}
           </button>
@@ -375,11 +410,11 @@ function QueuedMessageCard({
         <button
           type="button"
           onClick={() => onRemove(queuedMessage.id)}
-          disabled={readOnly || isRemoving || isEditing || isSubmittingAnswer}
+          disabled={readOnly || isRemoving || isSending || isEditing || isSubmittingAnswer}
           className="clanky-queued-remove"
           aria-busy={isRemoving || undefined}
-          aria-label={isRemoving ? "Removing queued message" : "Remove queued message"}
-          title="Remove queued message"
+          aria-label={isRemoving ? `Removing ${entryDescriptor}` : `Remove ${entryDescriptor}`}
+          title={isDraft ? "Remove draft" : "Remove queued message"}
         >
           {isRemoving ? <ActivitySpinner className="h-4 w-4" /> : <CloseIcon />}
         </button>
@@ -390,6 +425,7 @@ function QueuedMessageCard({
 
 export function ChatQueuedMessagesPanel({
   chatId,
+  chatStatus,
   messages,
   onChatSnapshot,
   onEdit,
@@ -412,6 +448,7 @@ export function ChatQueuedMessagesPanel({
 }: ChatQueuedMessagesPanelProps) {
   const toast = useToast();
   const [removingIds, setRemovingIds] = useState<string[]>([]);
+  const [sendingIds, setSendingIds] = useState<string[]>([]);
   const reconciliationStatuses = useHarnessInputReconciliationStatuses();
   const visibleMessages = useMemo(
     () => getVisibleQueuedMessages(messages, harness, reconciliationStatuses),
@@ -422,6 +459,7 @@ export function ChatQueuedMessagesPanel({
     if (
       readOnly
       || removingIds.includes(queuedMessageId)
+      || sendingIds.includes(queuedMessageId)
       || editingId === queuedMessageId
       || submittingAnswerMessageId === queuedMessageId
     ) {
@@ -443,11 +481,48 @@ export function ChatQueuedMessagesPanel({
     }
   }
 
+  async function handleSendDraft(queuedMessageId: string): Promise<void> {
+    if (
+      readOnly
+      || sendingIds.length > 0
+      || removingIds.includes(queuedMessageId)
+      || editingId !== null
+      || movingToSideChatId !== null
+      || submittingAnswerMessageId !== null
+    ) {
+      return;
+    }
+
+    setSendingIds((current) => [...current, queuedMessageId]);
+    try {
+      const result = await apiRequest<{ chat: Chat }>(
+        `/api/chats/${chatId}/queued-messages/${encodeURIComponent(queuedMessageId)}/send`,
+        {
+          method: "POST",
+          action: "Send draft message",
+          fallbackMessage: "Failed to send draft message",
+        },
+      );
+      onChatSnapshot(result.chat);
+    } catch (sendError) {
+      toast.error(getChatErrorMessage(sendError));
+      void onRefresh();
+    } finally {
+      setSendingIds((current) => current.filter((id) => id !== queuedMessageId));
+    }
+  }
+
   if (visibleMessages.length === 0) {
     return null;
   }
 
   const steeringAvailable = !readOnly && canSteer && harness?.capabilities !== undefined && harness.capabilities.steering !== "unsupported";
+  const isChatBusyForDraftSend = Boolean(
+    chatStatus && (isChatBusyStatus(chatStatus) || chatStatus === "reconnecting" || chatStatus === "blocked"),
+  );
+  const draftCount = visibleMessages.filter((message) => isDraftQueuedMessage(message)).length;
+  let draftIndex = 0;
+  let queueIndex = 0;
 
   return (
     <section aria-label="Queued messages" className="clanky-queued-messages">
@@ -467,44 +542,60 @@ export function ChatQueuedMessagesPanel({
         </div>
       )}
       <div className="clanky-queued-list">
-        {visibleMessages.map((queuedMessage, index) => (
-          <QueuedMessageCard
-            key={queuedMessage.id}
-            chatId={chatId}
-            queuedMessage={queuedMessage}
-            index={index}
-            receipt={harness?.inputs?.find((input) => input.admission.inputId === queuedMessage.id)}
-            admission={reconciliationStatuses.get(queuedMessage.id)?.admission}
-            canSteer={steeringAvailable}
-            readOnly={readOnly}
-            isRemoving={removingIds.includes(queuedMessage.id)}
-            isEditing={editingId === queuedMessage.id}
-            hasEditingInFlight={editingId !== null}
-            editDisabled={editDisabled}
-            isMovingToSideChat={movingToSideChatId === queuedMessage.id}
-            hasMoveToSideChatInFlight={movingToSideChatId !== null}
-            isInTranscript={Boolean(
-              queuedMessage.transcriptMessage && transcriptMessageIds?.has(queuedMessage.transcriptMessage.id),
-            )}
-            isPlanningKickoff={Boolean(
-              planningKickoffMessageId
-              && (
-                planningKickoffMessageId === queuedMessage.id
-                || planningKickoffMessageId === queuedMessage.transcriptMessage?.id
-              ),
-            )}
-            questionTargets={questionTargets}
-            linkedQuestionTarget={linkedQuestionTargets?.get(queuedMessage.id)}
-            isSubmittingAnswer={submittingAnswerMessageId === queuedMessage.id}
-            hasAnswerSubmitting={submittingAnswerMessageId !== null}
-            onUseAsQuestionAnswer={onUseAsQuestionAnswer}
-            onEdit={onEdit}
-            onMoveToSideChat={onMoveToSideChat}
-            onRemove={(id) => void handleRemove(id)}
-            onRefresh={onRefresh}
-            onChatSnapshot={onChatSnapshot}
-          />
-        ))}
+        {visibleMessages.map((queuedMessage) => {
+          const isDraft = isDraftQueuedMessage(queuedMessage);
+          let label: string;
+          if (isDraft) {
+            draftIndex += 1;
+            label = draftCount > 1 ? `Draft #${draftIndex}` : "Draft";
+          } else {
+            queueIndex += 1;
+            label = `Queue #${queueIndex}`;
+          }
+          return (
+            <QueuedMessageCard
+              key={queuedMessage.id}
+              chatId={chatId}
+              queuedMessage={queuedMessage}
+              label={label}
+              isDraft={isDraft}
+              isChatBusyForDraftSend={isChatBusyForDraftSend}
+              receipt={harness?.inputs?.find((input) => input.admission.inputId === queuedMessage.id)}
+              admission={reconciliationStatuses.get(queuedMessage.id)?.admission}
+              canSteer={steeringAvailable}
+              readOnly={readOnly}
+              isSending={sendingIds.includes(queuedMessage.id)}
+              hasSendingInFlight={sendingIds.length > 0}
+              isRemoving={removingIds.includes(queuedMessage.id)}
+              isEditing={editingId === queuedMessage.id}
+              hasEditingInFlight={editingId !== null}
+              editDisabled={editDisabled}
+              isMovingToSideChat={movingToSideChatId === queuedMessage.id}
+              hasMoveToSideChatInFlight={movingToSideChatId !== null}
+              isInTranscript={Boolean(
+                queuedMessage.transcriptMessage && transcriptMessageIds?.has(queuedMessage.transcriptMessage.id),
+              )}
+              isPlanningKickoff={Boolean(
+                planningKickoffMessageId
+                && (
+                  planningKickoffMessageId === queuedMessage.id
+                  || planningKickoffMessageId === queuedMessage.transcriptMessage?.id
+                ),
+              )}
+              questionTargets={questionTargets}
+              linkedQuestionTarget={linkedQuestionTargets?.get(queuedMessage.id)}
+              isSubmittingAnswer={submittingAnswerMessageId === queuedMessage.id}
+              hasAnswerSubmitting={submittingAnswerMessageId !== null}
+              onSendDraft={isDraft ? (id) => void handleSendDraft(id) : undefined}
+              onUseAsQuestionAnswer={onUseAsQuestionAnswer}
+              onEdit={onEdit}
+              onMoveToSideChat={onMoveToSideChat}
+              onRemove={(id) => void handleRemove(id)}
+              onRefresh={onRefresh}
+              onChatSnapshot={onChatSnapshot}
+            />
+          );
+        })}
       </div>
     </section>
   );

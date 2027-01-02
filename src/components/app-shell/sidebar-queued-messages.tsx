@@ -1,11 +1,13 @@
-import type { Chat } from "@/shared/chat";
+import { isDraftQueuedMessage, type Chat } from "@/shared/chat";
 import { getVisibleQueuedMessages } from "../chat-details/queued-question-answers";
 import { StateText } from "../common";
 import { QueuedMessagesIcon } from "../common/Icons";
 
 export function getSidebarQueuedMessageCount(chat: Chat): number {
   if (chat.state.status !== "streaming") return 0;
-  return getVisibleQueuedMessages(chat.state.queuedMessages ?? [], chat.state.harness).length;
+  return getVisibleQueuedMessages(chat.state.queuedMessages ?? [], chat.state.harness)
+    .filter((message) => !isDraftQueuedMessage(message))
+    .length;
 }
 
 export function SidebarQueuedMessagesBadge({ chat }: { chat: Chat }) {

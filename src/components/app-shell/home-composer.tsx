@@ -47,6 +47,7 @@ import {
   type ProviderModelSelection,
 } from "../ModelSelector";
 import { ComposerModelSelector } from "../conversation-composer/composer-model-selector";
+import { ComposerSendButton } from "../conversation-composer/composer-send-button";
 import { useComposerLayout } from "../conversation-composer/use-composer-layout";
 import { useConversationVoice } from "../conversation-composer/use-conversation-voice";
 import { VoiceListeningPanel } from "../conversation-composer/voice-listening-panel";
@@ -80,6 +81,7 @@ interface HomeComposerProps {
     model: ModelConfig;
     prompt: string;
     attachments: ComposerAttachment[];
+    draft?: boolean;
   }) => Promise<void>;
 }
 
@@ -305,10 +307,10 @@ export function HomeComposer({
   const noConnectedModelsError = Boolean(
     selectedWorkspace && modelsSettled && !modelsError && !activeModelInfo?.connected,
   );
-  const canSend = hasContent
-    && !submitting
-    && target !== null
-    && (target.kind === "auto" || workspaceModelReady);
+  const sendDisabled = submitting
+    || target === null
+    || (target.kind === "workspace" && !workspaceModelReady);
+  const canCreateDraft = target?.kind === "workspace" && !sendDisabled;
 
   useEffect(() => {
     if (!canEditEffort || showVoicePanel || effortLocked) {
@@ -328,13 +330,18 @@ export function HomeComposer({
     attachmentControlRef.current?.handlePaste(event);
   }, []);
 
-  const submitCurrent = useCallback(async (promptOverride?: string) => {
+  const submitCurrent = useCallback(async (promptOverride?: string, options?: { draft?: boolean }) => {
     const promptToSend = (promptOverride ?? messageRef.current).trim();
     const attachmentsToSend = attachmentsRef.current;
+    const draft = options?.draft === true;
     if (submitting || (promptToSend.length === 0 && attachmentsToSend.length === 0)) return;
     if (!target) {
       setSubmissionError("Choose a workspace to send this message.");
       onOpenWorkspacePicker();
+      return;
+    }
+
+    if (draft && target.kind !== "workspace") {
       return;
     }
 
@@ -370,6 +377,7 @@ export function HomeComposer({
           },
           prompt: promptToSend,
           attachments: attachmentsToSend,
+          ...(draft ? { draft: true } : {}),
         });
       }
       attachmentsRef.current = [];
@@ -377,7 +385,11 @@ export function HomeComposer({
       setAttachmentError(null);
     } catch (error) {
       setSubmissionError(
-        error instanceof Error && error.message ? error.message : "Failed to send message.",
+        error instanceof Error && error.message
+          ? error.message
+          : draft
+            ? "Failed to create draft."
+            : "Failed to send message.",
       );
     } finally {
       setSubmitting(false);
@@ -407,6 +419,10 @@ export function HomeComposer({
     setSubmissionError(null);
     if (action === "send") {
       void submitCurrentRef.current(nextMessage);
+      return;
+    }
+    if (action === "create_draft") {
+      void submitCurrentRef.current(nextMessage, { draft: true });
       return;
     }
     requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
@@ -456,7 +472,8 @@ export function HomeComposer({
       {showVoicePanel ? (
         <VoiceListeningPanel
           voice={voice}
-          sendDisabled={controlsDisabled || target === null || (target.kind === "workspace" && !workspaceModelReady)}
+          sendDisabled={controlsDisabled || sendDisabled}
+          onCreateDraft={canCreateDraft && !controlsDisabled ? voice.stopAndCreateDraft : undefined}
         />
       ) : (
         <form onSubmit={handleSubmit}>
@@ -597,15 +614,15 @@ export function HomeComposer({
                     <MicrophoneIcon size="h-5 w-5" />
                   </FocusPreservingButton>
                 ) : null}
-                <button
-                  type="submit"
-                  className="clanky-composer-send"
-                  aria-label="Send"
-                  title="Send"
-                  disabled={!canSend}
+                <ComposerSendButton
+                  disabled={sendDisabled}
+                  empty={!hasContent}
+                  label="Send"
+                  onStartVoice={canDictate ? voice.start : undefined}
+                  onCreateDraft={hasContent && canCreateDraft ? () => void submitCurrent(undefined, { draft: true }) : undefined}
                 >
                   <ArrowUpIcon size="h-5 w-5" />
-                </button>
+                </ComposerSendButton>
               </div>
             </div>
           </div>

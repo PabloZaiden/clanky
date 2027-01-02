@@ -1681,7 +1681,7 @@ export class ChatSessionService implements ChatSessionPort {
     if (chat.config.scope === "automation" || chat.config.scope === "home_dispatch" || chat.config.scope === "live_voice") return false;
     if (!RELEASABLE_IDLE_STATUSES.has(chat.state.status)) return false;
     if (chat.state.interruptRequested) return false;
-    if (chat.state.queuedMessages?.length) return false;
+    if (chat.state.queuedMessages?.some((entry) => entry.draft !== true)) return false;
     if (chat.state.pendingPermissionRequests?.some((request) => request.status === "pending")) return false;
     if (chat.state.harness?.questions?.some(isQuestionOpen)) return false;
     if (chat.state.harness?.providerLimit?.continuation?.status === "attempting") return false;
