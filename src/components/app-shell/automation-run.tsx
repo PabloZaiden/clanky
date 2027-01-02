@@ -16,6 +16,7 @@ import { automationChatRoute } from "./shell-sidebar-automation";
 import { AutomationGraph } from "./automation-graph";
 import {
   DataValue,
+  FormatToggle,
   StepContract,
   StructuredFields,
   elapsed,
@@ -160,33 +161,6 @@ function StepTiming({ step, run, now }: { step: AutomationStepRun; run: Automati
     <span className={`block h-full min-w-1 rounded-full ${statusColorClass(step.status)}`}
       style={{ marginLeft: `${offset}%`, width: `${Math.max(0, 100 * (end - start) / span)}%` }} />
   </span>;
-}
-
-function FormatToggle({ raw, onChange }: { raw: boolean; onChange: (raw: boolean) => void }) {
-  return (
-    <div role="group" aria-label="Data format" className="inline-flex rounded-lg border border-(--wapp-border) bg-(--wapp-surface) p-0.5 text-xs">
-      <button
-        type="button"
-        aria-pressed={!raw}
-        onClick={() => onChange(false)}
-        className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors ${
-          !raw ? "bg-(--wapp-surface-pill) text-(--wapp-text)" : "text-(--wapp-muted) hover:text-(--wapp-text)"
-        }`}
-      >
-        Formatted
-      </button>
-      <button
-        type="button"
-        aria-pressed={raw}
-        onClick={() => onChange(true)}
-        className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors ${
-          raw ? "bg-(--wapp-surface-pill) text-(--wapp-text)" : "text-(--wapp-muted) hover:text-(--wapp-text)"
-        }`}
-      >
-        JSON
-      </button>
-    </div>
-  );
 }
 
 type RunSnapshot = { run: AutomationRun; transcript: ChatTranscript };
