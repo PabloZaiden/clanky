@@ -403,7 +403,9 @@ export class ControlSessionService {
       async (result) => this.finish(session, run, await this.finalizeResult(session, toolName, result)),
     ).catch((error: unknown) => {
         log[isDomainError(error) ? "warn" : "error"]("Control execution failed", {
+          toolName,
           code: isDomainError(error) ? error.code : "unexpected_error",
+          error: error instanceof Error ? error.message : String(error),
         });
         return this.finish(session, run, {
           ok: false, code: isDomainError(error) ? error.code : "control_execution_failed",

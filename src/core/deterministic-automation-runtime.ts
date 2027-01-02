@@ -8,9 +8,11 @@ import { assertNodeVersionOnHost, launchDeterministicAutomationOnHost } from "./
 
 export interface DeterministicAutomationRuntimeOptions {
   run: AutomationRun;
+  runDirectory: string;
   files: Record<string, string>;
   module: string;
   input: AutomationObject;
+  stepInput?: AutomationObject;
   stepKey: string;
   chatId: string;
   workspaceId: string;

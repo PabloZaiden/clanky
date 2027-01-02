@@ -195,8 +195,12 @@ chat. Use a stable `id`, a display `name` and exactly one of `prompt`,
 `{"id":"classes","name":"Classes","prompt":"Summarize classes.txt"}`.
 For code, replace `prompt` with `"module":"./report.ts"`. Modules are Node
 24-compatible TypeScript with explicit import extensions and a default
-`run(ctx, input)` export returning a JSON value. Use `ctx.run.scheduledFor`
-for the trigger instant and `ctx.stepKey` for the current invocation.
+`run(ctx, input)` export returning a JSON value. Use `ctx.run.directory` for
+this run's managed artifact directory, `ctx.run.scheduledFor` for the trigger
+instant, `ctx.stepKey` for the current invocation, and `ctx.stepInput` in
+custom tools for the enclosing step's bound input. Pass file artifacts between
+steps as explicit absolute paths in step outputs and `in` bindings so reused
+steps remain transparent across partial restarts.
 
 For a workflow, wire named steps with data paths, not executable expressions:
 

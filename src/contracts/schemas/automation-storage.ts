@@ -3,6 +3,7 @@ import type { AutomationConfigSnapshot, AutomationState } from "@/shared/automat
 import type { AutomationDefinition, AutomationSource, AutomationTrace } from "@/shared/automation-workflow";
 import type { ChatPermissionRequest } from "@/shared/chat";
 import { AutomationScheduleSchema, AutomationToolPolicySchema } from "./automation";
+import { ExecutionHostBindingSchema } from "./execution-host";
 import { ModelConfigSchema } from "./model";
 import { RepositoryBasesSchema, RepositoryNameSchema } from "./repository-group";
 
@@ -105,12 +106,19 @@ export const AutomationStateSchema = z.object({
   activeRunId: text.optional(),
 }) satisfies z.ZodType<AutomationState>;
 
+export const AutomationRunArtifactLocationSchema = z.strictObject({
+  directory: text,
+  workspaceDirectory: text,
+  executionHost: ExecutionHostBindingSchema,
+});
+
 export const AutomationTraceSchema = z.strictObject({
   inputs: object,
   previousRunId: text.optional(),
   requestKey: text.optional(),
   requestDigest: text.optional(),
   stopping: z.boolean().optional(),
+  artifactLocation: AutomationRunArtifactLocationSchema.optional(),
   steps: z.array(z.strictObject({
     key: text,
     stepId: text,

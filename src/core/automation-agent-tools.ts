@@ -1,3 +1,4 @@
+import { createLogger } from "@pablozaiden/webapp/server";
 import { permitsTool, referencedTools, type AutomationObject, type AutomationTool, type AutomationToolPolicy, type AutomationValue } from "@/shared/automation-workflow";
 import type { AgentSkillInventory, ChatAgentBundle } from "@/shared/agent-profile";
 import { getCurrentChatDirectory, type Chat } from "@/shared/chat";
@@ -7,7 +8,7 @@ import { loadChatAgentBundle } from "@/persistence/chat-agent-bundles";
 import { loadChat, loadChatMetadata } from "@/persistence/chats";
 import { getWorkspace } from "@/persistence/workspaces";
 import { requireExecutionOwnerUserId } from "../context/user-context";
-import { DomainError } from "../domain/domain-error";
+import { DomainError, isDomainError } from "../domain/domain-error";
 import { automationInputs, objectValue, validateAutomationValue } from "./automation-definition";
 import { AUTOMATION_RESULT_TOOL, type ControlToolConnection, type ExecutionControlIdentity } from "./control-tool-transport";
 import type { ControlGrant } from "./control-authority";
@@ -20,6 +21,8 @@ import {
   executeAutomationRunInspect,
 } from "./automation-run-inspect-tool";
 import { workspaceMcpService } from "./workspace-mcp-service";
+
+const log = createLogger("automation-agent-tools");
 
 export interface AgentCatalog {
   id: string;
@@ -331,6 +334,53 @@ async function executeInteractiveChatCustomTool(
   }
 }
 
+async function executeValidatedCustomTool(
+  name: string,
+  tool: AutomationTool,
+  rawInput: unknown,
+  signal: AbortSignal,
+  execute: (value: AutomationObject, signal: AbortSignal) => Promise<AutomationValue>,
+) {
+  let value: AutomationObject;
+  try {
+    const validated = automationInputs(tool.input, rawInput);
+    if (!objectValue(validated)) throw new Error("Tool arguments must be an object.");
+    value = validated;
+  } catch (error) {
+    return {
+      ok: false as const,
+      code: "invalid_arguments",
+      completion: "not_executed" as const,
+      message: error instanceof Error ? error.message : "The arguments do not match the declared schema.",
+    };
+  }
+  let output: AutomationValue;
+  try {
+    output = await execute(value, signal);
+  } catch (error) {
+    if (signal.aborted || isDomainError(error)) throw error;
+    const detail = error instanceof Error ? error.message.trim() : String(error).trim();
+    const message = detail || "Unexpected tool error.";
+    log.warn("Custom tool execution failed", { toolName: name, error: message });
+    return {
+      ok: false as const,
+      code: "tool_execution_failed",
+      completion: "outcome_unknown" as const,
+      message: `Tool "${name}" failed: ${message}`,
+    };
+  }
+  try {
+    return { ok: true as const, result: validateAutomationValue(tool.output, output) };
+  } catch (error) {
+    return {
+      ok: false as const,
+      code: "invalid_tool_output",
+      completion: "outcome_unknown" as const,
+      message: `Tool ran but its result was invalid: ${String(error)}. Inspect effects before retrying.`,
+    };
+  }
+}
+
 export async function callAutomationTool(grant: ControlGrant, name: string, input: unknown, signal: AbortSignal) {
   const binding = bindingFor(grant.managedContext);
   if (binding) {
@@ -340,9 +390,18 @@ export async function callAutomationTool(grant: ControlGrant, name: string, inpu
     const tool = binding.catalog.custom.get(name);
     const result = binding.catalog.result;
     if (!tool && name !== result?.name) throw new DomainError("control_tool_unavailable", "Tool unavailable.");
+    if (tool) {
+      return await executeValidatedCustomTool(
+        name,
+        tool,
+        input,
+        signal,
+        (value, toolSignal) => binding.execute(tool, value, toolSignal),
+      );
+    }
     let value: AutomationObject;
     try {
-      const validated = tool ? automationInputs(tool.input, input) : validateAutomationValue(result!.inputSchema, input);
+      const validated = validateAutomationValue(result!.inputSchema, input);
       if (!objectValue(validated)) throw new Error("The automation result must be an object.");
       value = validated;
     } catch (error) {
@@ -350,17 +409,6 @@ export async function callAutomationTool(grant: ControlGrant, name: string, inpu
         ok: false, code: "invalid_arguments", completion: "not_executed",
         message: error instanceof Error ? error.message : "The result does not match the declared schema.",
       };
-    }
-    if (tool) {
-      const output = await binding.execute(tool, value, signal);
-      try {
-        return { ok: true, result: validateAutomationValue(tool.output, output) };
-      } catch (error) {
-        return {
-          ok: false, code: "invalid_tool_output", completion: "outcome_unknown",
-          message: `Tool ran but its result was invalid: ${String(error)}. Inspect effects before retrying.`,
-        };
-      }
     }
     if (binding.submission && !Bun.deepEquals(binding.submission.value, value)) {
       return {
@@ -388,26 +436,13 @@ export async function callAutomationTool(grant: ControlGrant, name: string, inpu
       }
       const tool = homeBinding.catalog.custom.get(name);
       if (!tool) throw new DomainError("control_tool_unavailable", "Tool unavailable.");
-      let value: AutomationObject;
-      try {
-        const validated = automationInputs(tool.input, input);
-        if (!objectValue(validated)) throw new Error("Tool arguments must be an object.");
-        value = validated;
-      } catch (error) {
-        return {
-          ok: false, code: "invalid_arguments", completion: "not_executed",
-          message: error instanceof Error ? error.message : "The tool arguments do not match the declared schema.",
-        };
-      }
-      const output = await homeBinding.execute(name, value, signal);
-      try {
-        return { ok: true, result: validateAutomationValue(tool.output, output) };
-      } catch (error) {
-        return {
-          ok: false, code: "invalid_tool_output", completion: "outcome_unknown",
-          message: `Tool ran but its result was invalid: ${String(error)}.`,
-        };
-      }
+      return await executeValidatedCustomTool(
+        name,
+        tool,
+        input,
+        signal,
+        (value, toolSignal) => homeBinding.execute(name, value, toolSignal),
+      );
     }
   }
 
@@ -415,33 +450,21 @@ export async function callAutomationTool(grant: ControlGrant, name: string, inpu
   if (grant.managedContext?.contextType === "chat" && grant.automationAgent) {
     const tool = grant.automationAgent.custom.get(name);
     if (!tool) throw new DomainError("control_tool_unavailable", "Tool unavailable.");
-    let value: AutomationObject;
-    try {
-      const validated = automationInputs(tool.input, input);
-      if (!objectValue(validated)) throw new Error("Tool arguments must be an object.");
-      value = validated;
-    } catch (error) {
-      return {
-        ok: false, code: "invalid_arguments", completion: "not_executed",
-        message: error instanceof Error ? error.message : "The arguments do not match the declared schema.",
-      };
-    }
-    const output = await executeInteractiveChatCustomTool(
-      grant.managedContext.contextId,
-      grant.workspaceId,
+    const chatId = grant.managedContext.contextId;
+    return await executeValidatedCustomTool(
       name,
       tool,
-      value,
+      input,
       signal,
+      (value, toolSignal) => executeInteractiveChatCustomTool(
+        chatId,
+        grant.workspaceId,
+        name,
+        tool,
+        value,
+        toolSignal,
+      ),
     );
-    try {
-      return { ok: true, result: validateAutomationValue(tool.output, output) };
-    } catch (error) {
-      return {
-        ok: false, code: "invalid_tool_output", completion: "outcome_unknown",
-        message: `Tool ran but its result was invalid: ${String(error)}. Inspect effects before retrying.`,
-      };
-    }
   }
 
   throw new DomainError("control_tool_unavailable", "This agent tool is no longer active.");
@@ -483,37 +506,20 @@ export function createDirectHostAgentControlConnection(
         if (!tool) {
           throw new DomainError("control_tool_unavailable", "This tool is outside the authorized catalog.");
         }
-        let value: AutomationObject;
-        try {
-          const validated = automationInputs(tool.input, request.input);
-          if (!objectValue(validated)) throw new Error("Tool arguments must be an object.");
-          value = validated;
-        } catch (error) {
-          return {
-            ok: false,
-            code: "invalid_arguments",
-            completion: "not_executed",
-            message: error instanceof Error ? error.message : "The arguments do not match the declared schema.",
-          };
-        }
-        const output = await executeInteractiveChatCustomTool(
-          chatId,
-          undefined,
+        return await executeValidatedCustomTool(
           request.name,
           tool,
-          value,
+          request.input,
           signal,
+          (value, toolSignal) => executeInteractiveChatCustomTool(
+            chatId,
+            undefined,
+            request.name,
+            tool,
+            value,
+            toolSignal,
+          ),
         );
-        try {
-          return { ok: true, result: validateAutomationValue(tool.output, output) };
-        } catch (error) {
-          return {
-            ok: false,
-            code: "invalid_tool_output",
-            completion: "outcome_unknown",
-            message: `Tool ran but its result was invalid: ${String(error)}. Inspect effects before retrying.`,
-          };
-        }
       }
       throw new DomainError("control_request_invalid", "Unsupported control tool operation.");
     },
