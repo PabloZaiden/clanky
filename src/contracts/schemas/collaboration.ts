@@ -7,7 +7,6 @@ import { COLLABORATION_RESOURCE_REFERENCE_MAX_LENGTH } from "@/shared/collaborat
 import {
   COLLABORATION_INVITATION_DEFAULT_TTL_SECONDS,
   COLLABORATION_INVITATION_MAX_TTL_SECONDS,
-  COLLABORATION_MAX_WORKSPACES,
   COLLABORATION_PROTOCOL_VERSION,
 } from "@/shared/collaboration";
 import {
@@ -24,7 +23,6 @@ export const CollaborationResourceIdSchema = z.union([
 export const CollaborationNameSchema = z.string().trim().min(1).max(120)
   .refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value), "Name must not contain control characters.");
 export const CollaborationWorkspaceIdsSchema = z.array(CollaborationIdSchema)
-  .max(COLLABORATION_MAX_WORKSPACES)
   .refine((ids) => new Set(ids).size === ids.length, "Workspace IDs must be unique.");
 const RelayRoute = {
   relayUrl: ControllerRelayUrlSchema,
@@ -63,7 +61,7 @@ const InvitationFields = {
   id: CollaborationIdSchema,
   name: CollaborationNameSchema.nullable(),
   allWorkspacesAdmin: z.boolean(),
-  workspaceIds: z.array(CollaborationIdSchema).max(COLLABORATION_MAX_WORKSPACES),
+  workspaceIds: z.array(CollaborationIdSchema),
   workspacePermissions: CollaborationWorkspacePermissionsSchema,
   createdAt: TimestampSchema,
   expiresAt: TimestampSchema,

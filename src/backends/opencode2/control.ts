@@ -107,7 +107,7 @@ export class OpenCodeControl implements HarnessControl {
       const isOwned = typeof owner === "string" && owned.has(owner);
       activities.push({
         id: `shell:${shell.id}`, parentId: isOwned && owner !== rootId ? owner : undefined,
-        kind: isOwned ? "process" : "external", description: shell.command.slice(0, 4096),
+        kind: isOwned ? "process" : "external", description: shell.command,
         status: shell.status === "running" ? "running" : shell.status === "killed" ? "stopped" : shell.status === "timeout" ? "failed" : "completed",
         ownership: isOwned ? "owned" : "unverified", workspaceWrites: "possible",
         native: { adapter: "opencode2", conversationId: typeof owner === "string" ? owner : undefined, commandId: shell.id },

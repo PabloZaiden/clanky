@@ -9,9 +9,6 @@ import { ModelConfigSchema } from "./model";
 import { RepositoryNameSchema } from "./repository-group";
 
 export const AGENT_SKILL_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
-export const MAX_AGENT_SKILLS = 32;
-export const MAX_AGENT_SKILL_FILES = 64;
-export const MAX_AGENT_CONTEXT_FILES = 32;
 
 const nonEmptyPath = z.string().trim().min(1).max(16_384)
   .refine((value) => !value.includes("\0"), "Path cannot contain null bytes.");
@@ -40,7 +37,7 @@ export const ChatAgentConfigInputSchema = z.object({
 export const ChatAgentProfileSchema = z.object({
   id: z.string().min(1).max(200).optional(),
   name: z.string().min(1).max(200),
-  description: z.string().max(2_000).optional(),
+  description: z.string().optional(),
   sourceKind: z.enum(["agent", "automation", "automation_run"]),
   sourcePath: z.string().min(1).max(16_384).optional(),
   automationId: z.string().min(1).max(200).optional(),
@@ -60,7 +57,7 @@ export const AgentSkillBundleSchema = z.object({
 
 export const AgentSkillInventorySchema = z.object({
   inheritBase: z.boolean(),
-  bundles: z.array(AgentSkillBundleSchema).max(MAX_AGENT_SKILLS),
+  bundles: z.array(AgentSkillBundleSchema),
 }).strict();
 
 export const AgentContextSectionSchema = z.object({
@@ -71,7 +68,7 @@ export const AgentContextSectionSchema = z.object({
 const AutomationObjectSchema = z.record(z.string(), z.json());
 const AutomationToolSchema = z.object({
   module: z.string().min(1),
-  description: z.string().min(1).max(30_000),
+  description: z.string().min(1),
   input: AutomationObjectSchema,
   output: AutomationObjectSchema,
 }).strict();
@@ -82,7 +79,7 @@ export const ChatAgentBundleSchema = z.object({
   tools: AutomationToolPolicySchema.optional(),
   customTools: z.record(z.string().min(1).max(128), AutomationToolSchema).optional(),
   files: z.record(z.string().min(1), z.string()).optional(),
-  skills: z.array(AgentSkillBundleSchema).max(MAX_AGENT_SKILLS).optional(),
+  skills: z.array(AgentSkillBundleSchema).optional(),
   inheritInstructions: z.boolean(),
   inheritSkills: z.boolean(),
 }).strict();
@@ -90,7 +87,7 @@ export const ChatAgentBundleSchema = z.object({
 export const DiscoveredAgentConfigSchema = z.object({
   id: z.string().min(1).max(200),
   name: z.string().min(1).max(200),
-  description: z.string().max(2_000).optional(),
+  description: z.string().optional(),
   path: z.string().min(1).max(16_384),
   kind: z.enum(["agent", "automation"]),
   repository: RepositoryNameSchema.optional(),

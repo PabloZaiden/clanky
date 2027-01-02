@@ -134,7 +134,7 @@ export class CopilotControl implements HarnessControl {
       activities: listing.tasks.map((task) => ({
         id: task.id,
         kind: task.type === "agent" ? "subagent" : task.type === "shell" ? "process" : "external",
-        description: task.description.slice(0, 4096),
+        description: task.description,
         status: task.status === "cancelled" ? "stopped" : task.status === "orphaned" ? "unknown" : task.status,
         ownership: task.type === "client" ? "unverified" : "owned",
         workspaceWrites: task.type === "client" ? "unknown" : "possible",
@@ -142,7 +142,7 @@ export class CopilotControl implements HarnessControl {
         spawningToolCallId: task.type === "agent" ? task.toolCallId : undefined,
         requestedModel: task.type === "agent" ? task.model ?? undefined : undefined,
         effectiveModel: task.type === "agent" ? task.resolvedModel ?? undefined : undefined,
-        lastActivity: task.type === "agent" ? task.latestResponse?.slice(-4096) : undefined,
+        lastActivity: task.type === "agent" ? task.latestResponse ?? undefined : undefined,
       })),
     };
   }

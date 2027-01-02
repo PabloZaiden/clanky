@@ -2,10 +2,6 @@ import { AGENT_NOTIFICATION_INSTRUCTIONS } from "./agent-notifications";
 import type { ChatAgentBundle, ChatAgentProfile } from "./agent-profile";
 import type { ChatConfig } from "./chat";
 
-export const AGENT_INSTRUCTIONS_MAX_LENGTH = 50_000;
-export const AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE =
-  "Instructions must be 50,000 characters or fewer.";
-
 export function composeCustomAgentInstructions(options: {
   userInstructions?: string | null;
   workspaceInstructions?: string | null;

@@ -9,7 +9,6 @@ export const CLI_SESSION_LIST_DEFAULT_LIMIT = 30;
 export const CLI_SESSION_LIST_MAX_LIMIT = 100;
 export const CLI_SESSION_READ_DEFAULT_LIMIT = 200;
 export const CLI_SESSION_READ_MAX_LIMIT = 500;
-export const CLI_SESSION_IMPORT_MAX_ENTRIES = 10_000;
 
 export interface CliSessionSummary {
   sessionId: string;

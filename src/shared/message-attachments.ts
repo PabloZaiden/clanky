@@ -7,7 +7,6 @@
  * and programmatic inline callers continue to work with Base64 `data`.
  */
 
-export const MESSAGE_ATTACHMENT_LIMIT = 20;
 /**
  * Maximum JSON body size for internal RPC and collaboration requests carrying
  * inline payloads or prompt metadata. User file uploads stream raw binary

@@ -49,11 +49,11 @@ export const automationManifestSchema = z.strictObject({
   ...executable,
   id: identifier,
   name,
-  description: name.max(2_000).optional(),
+  description: name.optional(),
   repositories: z.array(RepositoryNameSchema).optional(),
   chat: chatOverlaySchema.optional(),
   customTools: z.record(identifier.max(57), z.strictObject({
-    module: name, description: name.max(30_000), input: schemaRef, output: schemaRef,
+    module: name, description: name, input: schemaRef, output: schemaRef,
   })).optional(),
   steps: z.array(stepSchema).nonempty().optional(),
   schedule: AutomationScheduleSchema.omit({ nextRunAt: true }).extend({

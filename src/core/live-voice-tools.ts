@@ -11,7 +11,7 @@ const log = createLogger("core:voice-tools");
 
 const chatRedactorSchemas = {
   send_to_chat: z.object({
-    message: z.string().min(1).max(30_000).describe(
+    message: z.string().min(1).describe(
       "Direct request in the user's language (never third-person 'the user wants'). Remove filler, self-corrections, and trigger mechanics; keep exact scope and constraints.",
     ),
     intention: LiveVoiceIntentionSchema.describe(
@@ -22,7 +22,7 @@ const chatRedactorSchemas = {
     ),
   }).strict(),
   send_as_side_chat: z.object({
-    message: z.string().min(1).max(30_000).describe(
+    message: z.string().min(1).describe(
       "Direct side question or request in the user's language (never third-person 'the user wants'). Remove filler, self-corrections, trigger mechanics, and the instruction to use a side chat; keep exact scope and constraints.",
     ),
     intention: LiveVoiceIntentionSchema.describe(

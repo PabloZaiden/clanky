@@ -3,19 +3,11 @@ import type { ExecutionHostBinding } from "./execution-host";
 import type { WorkspaceAccessCapability } from "./collaboration";
 import type { RepositoryBaseSelection } from "./repository-group";
 
-export const WORKSPACE_DESCRIPTION_MAX_LENGTH = 1_000;
-export const WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE =
-  "Description must be 1,000 characters or fewer.";
-
 export function normalizeWorkspaceDescription(value: string | null | undefined): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
 }
-
-export const WORKSPACE_SCRATCHPAD_MAX_LENGTH = 100_000;
-export const WORKSPACE_SCRATCHPAD_TOO_LONG_MESSAGE =
-  "Scratchpad must be 100,000 characters or fewer.";
 
 export const WORKSPACE_ICON_MAX_BYTES = 4 * 1024 * 1024;
 

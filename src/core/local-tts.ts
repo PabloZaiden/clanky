@@ -6,7 +6,6 @@
 import { createLogger } from "@pablozaiden/webapp/server";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { VOICE_MAX_TEXT_CHARS } from "@/shared";
 import { getDataDir } from "../persistence/database";
 import { DomainError } from "../domain/domain-error";
 import { VOICE_MAX_AUDIO_BYTES } from "./voice-provider";
@@ -217,10 +216,10 @@ class LocalTtsProvider implements LocalSpeechService {
     text: string,
     signal?: AbortSignal,
   ): Promise<LocalSpeechResult> {
-    if (!text.trim() || text.length > VOICE_MAX_TEXT_CHARS) {
+    if (!text.trim()) {
       throw new DomainError(
-        "voice_text_too_large",
-        "The text for speech is empty or too long.",
+        "voice_text_empty",
+        "The text for speech is empty.",
       );
     }
     if (signal?.aborted) {

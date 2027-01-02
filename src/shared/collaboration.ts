@@ -4,10 +4,6 @@
 
 import type { MeshRelayPeerIdentity, MeshRelayConnectorStatus } from "./mesh-relay";
 
-export const COLLABORATION_MAX_WORKSPACES = 100;
-export const COLLABORATION_MAX_INVITATIONS = 100;
-export const COLLABORATION_MAX_GUESTS = 1_000;
-export const COLLABORATION_MAX_CONNECTIONS = 100;
 export const COLLABORATION_INVITATION_DEFAULT_TTL_SECONDS = 900;
 export const COLLABORATION_INVITATION_MAX_TTL_SECONDS = 86_400;
 export const COLLABORATION_PROTOCOL_VERSION = 1 as const;

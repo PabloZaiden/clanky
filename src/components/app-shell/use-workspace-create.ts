@@ -9,10 +9,6 @@ import {
   type WorkspaceType,
 } from "@/shared";
 import {
-  WORKSPACE_DESCRIPTION_MAX_LENGTH,
-  WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE,
-} from "@/shared/workspace";
-import {
   createAgentSettings,
   getCreateWorkspaceDefaultServerSettings,
   getHarnessAdapterForProvider,
@@ -509,10 +505,6 @@ export function useWorkspaceCreate({
         return;
       }
       const description = workspaceDescription.trim();
-      if (description.length > WORKSPACE_DESCRIPTION_MAX_LENGTH) {
-        toast.error(WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE);
-        return;
-      }
 
       if (workspaceCreateMode === "automatic") {
         if (

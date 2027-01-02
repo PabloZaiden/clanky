@@ -9,7 +9,7 @@ import {
   SigningKeyMigrationProofSchema, type SigningKeyMigrationProof,
 } from "@/contracts/schemas/crypto-migration";
 import type { CollaborationConnection, CollaborationGuestGrant } from "@/shared/collaboration";
-import { COLLABORATION_MAX_CONNECTIONS, sameCollaborationRoute } from "@/shared/collaboration";
+import { sameCollaborationRoute } from "@/shared/collaboration";
 import { DomainError } from "../../domain/domain-error";
 import {
   createClientSigningKeyMigrationProof,
@@ -241,9 +241,6 @@ export class BrowserCollaborationPairingStore implements CollaborationPairingSto
         if (previous) {
           task.result(snapshot(previous.connection));
           return;
-        }
-        if (records.length >= COLLABORATION_MAX_CONNECTIONS) {
-          throw new DomainError("collaboration_connection_limit", "Remove an unused connection before creating another.");
         }
         pairings.add({ connection, privateKey: key.privateKey } satisfies BrowserPairingRecord);
         task.result(snapshot(connection));

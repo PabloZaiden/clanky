@@ -9,16 +9,10 @@
 
 import { z } from "zod";
 import {
-  AGENT_INSTRUCTIONS_MAX_LENGTH,
-  AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE,
   AGENT_PROVIDER_IDS,
   HARNESS_ADAPTER_IDS,
   isAgentSettings,
   normalizeServerSettings,
-  WORKSPACE_DESCRIPTION_MAX_LENGTH,
-  WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE,
-  WORKSPACE_SCRATCHPAD_MAX_LENGTH,
-  WORKSPACE_SCRATCHPAD_TOO_LONG_MESSAGE,
 } from "@/shared";
 import { ExecutionHostRefSchema } from "./execution-host";
 import { RepositoryBasesSchema } from "./repository-group";
@@ -114,9 +108,7 @@ const workspaceTargetError = {
   path: ["executionHost"],
 };
 
-export const WorkspaceDescriptionSchema = z.string()
-  .trim()
-  .max(WORKSPACE_DESCRIPTION_MAX_LENGTH, WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE);
+export const WorkspaceDescriptionSchema = z.string().trim();
 
 /**
  * Schema for CreateWorkspaceRequest - POST /api/workspaces
@@ -132,9 +124,7 @@ export const CreateWorkspaceRequestSchema = z.object({
   allowClankyContext: z.boolean().optional(),
   autoContinueOnProviderLimit: z.boolean().optional(),
   allowWorktrees: z.boolean().optional(),
-  agentInstructions: z.string()
-    .max(AGENT_INSTRUCTIONS_MAX_LENGTH, AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE)
-    .optional(),
+  agentInstructions: z.string().optional(),
   includeUserInstructions: z.boolean().optional(),
   workspaceType: WorkspaceTypeSchema.default("git"),
 }).refine(hasOneWorkspaceTarget, workspaceTargetError);
@@ -158,12 +148,8 @@ export const UpdateWorkspaceRequestSchema = z.object({
   allowClankyContext: z.boolean().optional(),
   autoContinueOnProviderLimit: z.boolean().optional(),
   allowWorktrees: z.boolean().optional(),
-  scratchpad: z.string()
-    .max(WORKSPACE_SCRATCHPAD_MAX_LENGTH, WORKSPACE_SCRATCHPAD_TOO_LONG_MESSAGE)
-    .optional(),
-  agentInstructions: z.string()
-    .max(AGENT_INSTRUCTIONS_MAX_LENGTH, AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE)
-    .optional(),
+  scratchpad: z.string().optional(),
+  agentInstructions: z.string().optional(),
   includeUserInstructions: z.boolean().optional(),
   repositoryBases: RepositoryBasesSchema.optional(),
 });

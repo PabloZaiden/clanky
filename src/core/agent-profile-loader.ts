@@ -57,10 +57,6 @@ const AGENTS_ROOT = ".clanky/agents";
 const AUTOMATIONS_ROOT = ".clanky/automations";
 const IGNORED_ENTRIES = new Set([".git", "node_modules"]);
 const PACKAGE_SOURCE_FILE = /\.(?:[mc]?ts|json|md|txt|prompt|schema|ya?ml)$/i;
-const MAX_SINGLE_FILE_BYTES = 512 * 1024;
-const MAX_PACKAGE_FILES = 200;
-const MAX_SECTION_CHARS = 64 * 1024;
-const MAX_SKILL_FILES = 64;
 const CONTEXT_MODULE_TIMEOUT_MS = 60_000;
 
 function invalidConfig(message: string): DomainError {
@@ -79,22 +75,15 @@ function compileManifestOrThrow<T>(fn: () => T): T {
 async function readUtf8File(
   executor: CommandExecutor,
   filePath: string,
-  maxBytes = MAX_SINGLE_FILE_BYTES,
 ): Promise<string> {
   const meta = await executor.getFileMetadata(filePath, { includeContentHash: false });
   if (!meta) throw invalidConfig(`File not found: ${filePath}`);
   if (meta.kind !== "file" || meta.isSymbolicLink) {
     throw invalidConfig(`Expected a regular file: ${filePath}`);
   }
-  if (meta.size > maxBytes) {
-    throw invalidConfig(`File exceeds maximum size (${maxBytes} bytes): ${filePath}`);
-  }
   const stream = await executor.streamFile(filePath);
   if (!stream) throw invalidConfig(`Could not read file: ${filePath}`);
   const bytes = await new Response(stream).arrayBuffer();
-  if (bytes.byteLength > maxBytes) {
-    throw invalidConfig(`File exceeds maximum size (${maxBytes} bytes): ${filePath}`);
-  }
   return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 }
 
@@ -103,7 +92,6 @@ async function readPackageDirectoryFiles(
   directory: string,
 ): Promise<Record<string, string>> {
   const files: Record<string, string> = {};
-  let count = 0;
 
   async function collect(prefix: string): Promise<void> {
     const dir = prefix ? joinExecutionPath(directory, prefix) : directory;
@@ -114,9 +102,6 @@ async function readPackageDirectoryFiles(
       if (entry.kind === "directory") {
         await collect(rel);
       } else if (entry.kind === "file" && PACKAGE_SOURCE_FILE.test(entry.name)) {
-        if (++count > MAX_PACKAGE_FILES) {
-          throw invalidConfig(`Agent package exceeds maximum file count (${MAX_PACKAGE_FILES}): ${directory}`);
-        }
         files[rel] = await readUtf8File(executor, joinExecutionPath(directory, rel));
       }
     }
@@ -132,7 +117,6 @@ async function readSingleSkillDirectory(
   skillName: string,
 ): Promise<AgentSkillBundle> {
   const files: Record<string, string> = {};
-  let count = 0;
 
   async function collect(prefix: string): Promise<void> {
     const dir = prefix ? joinExecutionPath(skillDir, prefix) : skillDir;
@@ -143,9 +127,6 @@ async function readSingleSkillDirectory(
       if (entry.kind === "directory") {
         await collect(rel);
       } else if (entry.kind === "file") {
-        if (++count > MAX_SKILL_FILES) {
-          throw invalidConfig(`Skill "${skillName}" exceeds maximum file count (${MAX_SKILL_FILES}).`);
-        }
         try {
           files[rel] = await readUtf8File(executor, joinExecutionPath(skillDir, rel));
         } catch (error) {
@@ -363,11 +344,6 @@ function mergeCompiledWithBaseAgent(
   };
 }
 
-function truncateText(text: string, maxChars = MAX_SECTION_CHARS): string {
-  if (text.length <= maxChars) return text;
-  return `${text.slice(0, maxChars)}\n\n[Truncated ${text.length - maxChars} additional characters]`;
-}
-
 async function loadScopedContextFiles(
   executor: CommandExecutor,
   entries: ReadonlyArray<{ refs: readonly string[]; roots: string[] }>,
@@ -385,7 +361,7 @@ async function loadScopedContextFiles(
       const content = await readUtf8File(executor, resolvedFile);
       target.push({
         label: fileRef,
-        content: truncateText(content),
+        content,
       });
     }
   }
@@ -455,7 +431,7 @@ async function buildAutomationRunContextSections(
     if (outputChars > 0) meta.push(`output: ${outputChars} chars`);
     if (row.chatId) meta.push("agent transcript");
     if (logCount > 0) meta.push(`logs: ${logCount}`);
-    if (row.error) meta.push(`error: ${truncateText(row.error.replace(/\s+/g, " "), 160)}`);
+    if (row.error) meta.push(`error: ${row.error.replace(/\s+/g, " ")}`);
     return `- \`${row.key}\`${focused ? " *(focused)*" : ""} — **${row.name}** (${meta.join(" · ")})`;
   });
 
@@ -557,7 +533,7 @@ function normalizeContextModuleOutput(value: AutomationValue): AgentContextSecti
   if (value === null || value === undefined) return [];
   if (typeof value === "string") {
     const trimmed = value.trim();
-    return trimmed ? [{ label: "Dynamic Context", content: truncateText(trimmed) }] : [];
+    return trimmed ? [{ label: "Dynamic Context", content: trimmed }] : [];
   }
   if (Array.isArray(value)) {
     const sections: AgentContextSection[] = [];
@@ -568,7 +544,7 @@ function normalizeContextModuleOutput(value: AutomationValue): AgentContextSecti
           : (typeof item["title"] === "string" && item["title"].trim() ? item["title"].trim() : "Dynamic Context");
         const content = typeof item["content"] === "string" ? item["content"].trim() : "";
         if (content) {
-          sections.push({ label, content: truncateText(content) });
+          sections.push({ label, content });
         }
       }
     }
@@ -582,7 +558,7 @@ function normalizeContextModuleOutput(value: AutomationValue): AgentContextSecti
         : (typeof value["title"] === "string" && value["title"].trim() ? value["title"].trim() : "Dynamic Context");
       sections.push({
         label,
-        content: truncateText(value["text"].trim()),
+        content: value["text"].trim(),
       });
     }
     if (Array.isArray(value["sections"])) {
@@ -591,7 +567,7 @@ function normalizeContextModuleOutput(value: AutomationValue): AgentContextSecti
     if (sections.length === 0) {
       const serialized = JSON.stringify(value, null, 2);
       if (serialized && serialized !== "{}") {
-        sections.push({ label: "Dynamic Context", content: truncateText(serialized) });
+        sections.push({ label: "Dynamic Context", content: serialized });
       }
     }
     return sections;

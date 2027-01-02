@@ -33,7 +33,6 @@ import {
   MAX_RESTORED_PREVIEW_CONCURRENCY,
   MAX_RESTORED_PREVIEW_IMAGE_BYTES,
   MAX_RESTORED_PREVIEW_TOTAL_BYTES,
-  MESSAGE_ATTACHMENT_LIMIT,
   stripComposerAttachmentPreviewUrls,
 } from "../../lib/image-attachments";
 import {
@@ -916,7 +915,6 @@ export function useConversationComposer({
     messageInputId: `${composerInstanceId}-message`,
     hasContent,
     controlsDisabled,
-    attachmentLimitReached: attachments.length >= MESSAGE_ATTACHMENT_LIMIT,
     failedSideChatSubmissions: sideChatSubmissions.filter((entry) => entry.status === "failed"),
     handleRetryFailedSideChatSubmission,
     handleRestoreFailedSideChatSubmission,

@@ -101,7 +101,7 @@ export class ControlToolContext {
     if (matches.length === 1) return matches[0]!;
     throw new DomainError(matches.length ? "voice_target_ambiguous" : "voice_target_not_found",
       matches.length ? "Choose the target by workspace or ID; this name is ambiguous." : "The named target is unavailable.", {
-        details: { candidates: matches.slice(0, 8).map(({ id, name, workspaceId }) => ({ id, name, workspaceId })) },
+        details: { candidates: matches.map(({ id, name, workspaceId }) => ({ id, name, workspaceId })) },
       });
   }
 

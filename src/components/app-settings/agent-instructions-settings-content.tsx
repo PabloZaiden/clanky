@@ -7,10 +7,6 @@ import {
   TextAreaField,
   useUnsavedChanges,
 } from "@pablozaiden/webapp/web";
-import {
-  AGENT_INSTRUCTIONS_MAX_LENGTH,
-  AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE,
-} from "@/shared/agent-instructions";
 import { useAgentInstructions } from "../../hooks";
 import { SettingsError } from "./settings-row-controls";
 
@@ -22,7 +18,6 @@ export function AgentInstructionsSettingsContent() {
 
   const value = draft ?? saved;
   const dirty = query.data !== undefined && value !== saved;
-  const tooLong = value.length > AGENT_INSTRUCTIONS_MAX_LENGTH;
 
   function reset(): void {
     setDraft(null);
@@ -39,7 +34,7 @@ export function AgentInstructionsSettingsContent() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (!dirty || query.saving || tooLong) return;
+    if (!dirty || query.saving) return;
     setSaveError(null);
     try {
       await query.save(value);
@@ -75,9 +70,7 @@ export function AgentInstructionsSettingsContent() {
             aria-label="User instructions"
             rows={10}
             value={value}
-            maxLength={AGENT_INSTRUCTIONS_MAX_LENGTH}
             disabled={query.saving}
-            error={tooLong ? AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE : undefined}
             onChange={(event) => {
               setDraft(event.currentTarget.value);
               setSaveError(null);
@@ -87,7 +80,7 @@ export function AgentInstructionsSettingsContent() {
       />
       {saveError ? <SettingsError>{saveError}</SettingsError> : null}
       <FormActions>
-        <Button type="submit" variant="primary" loading={query.saving} disabled={!dirty || query.saving || tooLong}>
+        <Button type="submit" variant="primary" loading={query.saving} disabled={!dirty || query.saving}>
           Save
         </Button>
         <Button type="button" disabled={!dirty || query.saving} onClick={reset}>

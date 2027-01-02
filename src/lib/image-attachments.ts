@@ -10,7 +10,6 @@ import {
   getMessageAttachmentKind,
   isInlineMessageAttachment,
   isRestoredComposerAttachment,
-  MESSAGE_ATTACHMENT_LIMIT,
 } from "@/shared/message-attachments";
 import {
   FILE_UPLOAD_CHUNK_SIZE_BYTES,
@@ -51,12 +50,7 @@ export function getClipboardAttachmentFiles(
 
 export async function createComposerAttachments(
   files: File[],
-  existingAttachments: readonly unknown[] = [],
 ): Promise<ComposerAttachment[]> {
-  if (existingAttachments.length + files.length > MESSAGE_ATTACHMENT_LIMIT) {
-    throw new Error(`You can attach up to ${MESSAGE_ATTACHMENT_LIMIT} files at a time.`);
-  }
-
   const nextAttachments: ComposerAttachment[] = [];
   try {
     for (const file of files) {
@@ -353,5 +347,3 @@ export async function uploadComposerAttachments(
     throw error;
   }
 }
-
-export { MESSAGE_ATTACHMENT_LIMIT };

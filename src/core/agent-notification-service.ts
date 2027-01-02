@@ -24,13 +24,22 @@ import type { ManagedContextIdentity } from "@/shared/context-api-key";
 
 const log = createLogger("core:agent-notifications");
 
+// External Listen webhook payload field limits.
+const LISTEN_MAX_TITLE_LENGTH = 100;
+const LISTEN_MAX_SHORT_DESCRIPTION_LENGTH = 500;
+
 type AutomaticNotificationSource =
   | { kind: "Chat" | "Automation run"; id: string; context?: string }
   | { kind: "Agent operation"; operation: PreparedOperation; context: string; origin?: ManagedContextIdentity };
 
-function boundedText(value: string, maximum: number): string {
-  const text = value.replace(/\s+/g, " ").trim();
-  return text.length <= maximum ? text : `${text.slice(0, maximum - 3).replace(/[\uD800-\uDBFF]$/u, "").trimEnd()}...`;
+function normalizeSingleLine(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+function clipListenText(value: string, maxLength: number): string {
+  if (value.length <= maxLength) return value;
+  const trimmed = value.slice(0, maxLength - 3).trimEnd();
+  return trimmed.length > 0 ? `${trimmed}...` : value.slice(0, maxLength);
 }
 
 function markdownText(value: string): string {
@@ -144,12 +153,12 @@ class AgentNotificationService {
         completed: "Work has finished.",
       };
       const description = descriptions[event];
-      const name = details.name ? boundedText(details.name, 120) : undefined;
+      const name = details.name ? normalizeSingleLine(details.name) : undefined;
       const label = name ? `${details.kind ?? source.kind}: ${name}` : source.kind;
-      const context = details.context ? boundedText(details.context, 1_000) : undefined;
+      const context = details.context ? normalizeSingleLine(details.context) : undefined;
       const result = await this.deliver(url, {
-        title: `${boundedText(label, 100 - description.length - 2)}: ${description}`,
-        shortDescription: boundedText(`${name ? `${label}: ` : ""}${description}${context ? ` ${context}` : ""}`, 500),
+        title: `${label}: ${description}`,
+        shortDescription: `${name ? `${label}: ` : ""}${description}${context ? ` ${context}` : ""}`,
         markdownContent: `${markdownText(label)}: ${description}${context ? `\n\n${markdownText(context)}` : ""}\n\nOpen Clanky to view the details.`,
       }, signal, payload);
       if (!result.ok) failure = result.message;
@@ -196,7 +205,14 @@ class AgentNotificationService {
   private async deliver(url: string, payload: AgentNotification, signal: AbortSignal, configuration: NotificationPayload): Promise<AgentNotificationResult> {
     signal.throwIfAborted();
     const rendered = configuration.mode === "listen"
-      ? { success: true as const, body: JSON.stringify(payload) }
+      ? {
+          success: true as const,
+          body: JSON.stringify({
+            ...payload,
+            title: clipListenText(payload.title, LISTEN_MAX_TITLE_LENGTH),
+            shortDescription: clipListenText(payload.shortDescription, LISTEN_MAX_SHORT_DESCRIPTION_LENGTH),
+          }),
+        }
       : renderNotificationTemplate(configuration.template, payload);
     if (!rendered.success) {
       log.warn("Notification payload exceeds the delivery limit");

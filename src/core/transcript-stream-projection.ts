@@ -54,11 +54,15 @@ export class TranscriptStreamProjection {
   private toolMemory: TranscriptMemoryIndex<PersistedToolCall>;
   private readonly limits: TranscriptStreamProjectionLimits;
 
-  constructor(state: TranscriptStreamState, limits: TranscriptStreamProjectionLimits) {
-    this.limits = limits;
-    this.messageMemory = new TranscriptMemoryIndex(state.messages, limits.maxMessages, () => this.version.advance());
-    this.logMemory = new TranscriptMemoryIndex(state.logs, limits.maxLogs, () => this.version.advance());
-    this.toolMemory = new TranscriptMemoryIndex(state.toolCalls, limits.maxToolCalls, () => this.version.advance());
+  constructor(state: TranscriptStreamState, limits: Partial<TranscriptStreamProjectionLimits> = {}) {
+    this.limits = {
+      maxMessages: limits.maxMessages ?? Number.POSITIVE_INFINITY,
+      maxLogs: limits.maxLogs ?? Number.POSITIVE_INFINITY,
+      maxToolCalls: limits.maxToolCalls ?? Number.POSITIVE_INFINITY,
+    };
+    this.messageMemory = new TranscriptMemoryIndex(state.messages, this.limits.maxMessages, () => this.version.advance());
+    this.logMemory = new TranscriptMemoryIndex(state.logs, this.limits.maxLogs, () => this.version.advance());
+    this.toolMemory = new TranscriptMemoryIndex(state.toolCalls, this.limits.maxToolCalls, () => this.version.advance());
   }
 
   get state(): TranscriptStreamState {

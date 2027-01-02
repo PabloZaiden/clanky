@@ -518,7 +518,7 @@ transcription provider.
 `{"text":"<selected message text>","targetLanguage":"fr"}` and returns
 `{"translatedText":"<translation>"}`. It requires the user's validated shared
 text-generation capability and a target language from the supported translation
-language list, accepts at most 30,000 characters, and does not
+language list, and does not
 persist or associate the submitted text with a chat or automation run.
 
 ## Upstream voice assets

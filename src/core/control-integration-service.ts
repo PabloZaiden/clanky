@@ -14,7 +14,6 @@ import { DomainError } from "../domain/domain-error";
 import { controlGrantScopes } from "./control-authority";
 
 const MANAGED_BY = "clanky.control-integration";
-const MAX_CREDENTIALS = 32;
 
 export class ControlIntegrationService {
   constructor(private readonly store: ClankyAccountStore) {}
@@ -53,8 +52,7 @@ export class ControlIntegrationService {
     const created = await createManagedApiKey(this.store, requireCurrentUser(), {
       managedBy: MANAGED_BY, prefix: "clanky_control", name: input.name,
       scopes: controlGrantScopes(grant), expiresAt: expiresAt.toISOString(),
-    }, MAX_CREDENTIALS);
-    if (!created) throw new DomainError("control_credential_limit", "Revoke an unused integration before creating another credential.");
+    });
     return { credential: this.summary(created.key), token: created.token };
   }
 

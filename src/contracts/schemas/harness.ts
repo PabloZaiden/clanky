@@ -7,8 +7,7 @@ import { HarnessDiagnosticSchema } from "./harness-diagnostics";
 import { ExecutionHostBindingSchema } from "./execution-host";
 import { HARNESS_ADAPTER_IDS } from "@/shared/harness-events";
 import { MAX_ACCEPTED_SUBMISSION_IDS, MAX_NATIVE_ACTIVITIES } from "@/shared/harness-control";
-import { MAX_QUESTION_ANSWER_LENGTH } from "@/shared/harness-questions";
-import { getMessageAttachmentKind, MESSAGE_ATTACHMENT_LIMIT } from "@/shared/message-attachments";
+import { getMessageAttachmentKind } from "@/shared/message-attachments";
 import { MessageAttachmentsSchema } from "./conversation";
 import { MAX_PROVIDER_CONTINUATION_ATTEMPTS } from "@/shared/provider-limit";
 import { CollaborationActorSchema } from "./collaboration";
@@ -39,8 +38,8 @@ export const HarnessNativeReferencesSchema = z.object({
 });
 
 export const HarnessQuestionInfoSchema = z.object({
-  question: z.string().max(100_000), header: z.string().max(1000),
-  options: z.array(z.object({ label: z.string().max(10_000), description: z.string().max(10_000) })).max(1000),
+  question: z.string(), header: z.string(),
+  options: z.array(z.object({ label: z.string(), description: z.string() })),
   multiple: z.boolean().optional(), custom: z.boolean().optional(),
   valueType: z.enum(["string", "number", "integer"]).optional(),
   minimum: z.number().optional(), maximum: z.number().optional(),
@@ -80,8 +79,8 @@ export const HarnessQuestionMessageSchema = z.object({
 });
 
 export const ReplyToChatQuestionRequestSchema = z.object({
-  answers: z.array(z.array(z.string().min(1).max(MAX_QUESTION_ANSWER_LENGTH)).max(100)).min(1).max(100),
-  attachments: z.array(MessageAttachmentsSchema).max(100).superRefine((groups, ctx) => {
+  answers: z.array(z.array(z.string().min(1))).min(1),
+  attachments: z.array(MessageAttachmentsSchema).superRefine((groups, ctx) => {
     const attachments = groups.flat();
     const validation = MessageAttachmentsSchema.safeParse(attachments);
     if (!validation.success) {
@@ -94,7 +93,7 @@ export const ReplyToChatQuestionRequestSchema = z.object({
     }
   }).optional(),
   clientId: z.string().uuid().optional(),
-  consumedQueuedMessageIds: z.array(z.string().min(1).max(200)).max(100).superRefine((ids, ctx) => {
+  consumedQueuedMessageIds: z.array(z.string().min(1).max(200)).superRefine((ids, ctx) => {
     if (new Set(ids).size !== ids.length) {
       ctx.addIssue({ code: "custom", message: "Consumed queued message IDs must be unique." });
     }
@@ -224,19 +223,19 @@ export const HarnessConversationStateSchema = z.object({
   integrity: z.literal("invalid").optional(),
   questions: z.array(z.object({
     requestId: z.string().min(1).max(500), conversation: HarnessConversationBindingSchema,
-    scope: HarnessEventScopeSchema, questions: z.array(HarnessQuestionInfoSchema).min(1).max(100),
+    scope: HarnessEventScopeSchema, questions: z.array(HarnessQuestionInfoSchema).min(1),
     blocking: z.boolean(),
     responseMode: z.enum(["callback", "message"]).optional(),
     secretIdentifier: z.string().min(1).max(128).optional(),
     status: HarnessQuestionStatusSchema,
     createdAt: z.string(), resolvedAt: z.string().optional(),
-    answers: z.array(z.array(z.string().max(MAX_QUESTION_ANSWER_LENGTH)).max(100)).max(100).optional(),
-    attachmentIds: z.array(z.array(z.string()).max(MESSAGE_ATTACHMENT_LIMIT)).max(100).optional(),
+    answers: z.array(z.array(z.string())).optional(),
+    attachmentIds: z.array(z.array(z.string())).optional(),
     error: z.string().optional(),
     transcript: z.object({
       questionMessageId: z.string(),
       answerMessageId: z.string(),
       answerTimestamp: z.string().optional(),
     }).optional(),
-  })).max(256).optional(),
+  })).optional(),
 });

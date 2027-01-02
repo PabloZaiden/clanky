@@ -3,7 +3,7 @@
  */
 
 import type { CollaborationConnection, WorkspaceConnectionStatus } from "@/shared/collaboration";
-import { COLLABORATION_MAX_CONNECTIONS, collaborationRoute, sameCollaborationRoute } from "@/shared/collaboration";
+import { collaborationRoute, sameCollaborationRoute } from "@/shared/collaboration";
 import type { CollaborationResourceReference } from "@/shared/collaboration-reference";
 import { MESH_RELAY_CLIENT_ENROLLMENT_PATH } from "@/shared/mesh-relay";
 import { DomainError, isDomainError } from "../../domain/domain-error";
@@ -52,7 +52,6 @@ export class CollaborationClientEngine {
   private readonly flights = new Map<string, Promise<CollaborationConnection>>();
   private readonly lifetime = new AbortController();
   private lifecycleTail: Promise<void> = Promise.resolve();
-  private pendingOperations = 0;
   private disposed = false;
   private stopping?: Promise<void>;
   private readonly log: CollaborationClientLogger;
@@ -515,14 +514,10 @@ export class CollaborationClientEngine {
 
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {
     this.assertActive();
-    if (this.pendingOperations >= COLLABORATION_MAX_CONNECTIONS) {
-      throw new DomainError("collaboration_connection_capacity", "Too many pairing operations are pending.");
-    }
-    this.pendingOperations += 1;
     const pending = this.lifecycleTail.then(async () => {
       this.assertActive();
       return await operation();
-    }).finally(() => { this.pendingOperations -= 1; });
+    });
     // The caller retains the rejecting operation; the tail represents completion.
     this.lifecycleTail = pending.then(() => undefined, () => undefined);
     return pending;

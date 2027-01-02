@@ -5,7 +5,7 @@ all extensions and MIME types. File paste works when the browser exposes actual
 files; ordinary clipboard text still inserts text. Browsers may not expose
 every operating-system clipboard format.
 
-Up to 20 attachments can be included per message. Clanky does not enforce a
+Clanky does not enforce a per-message attachment count limit or a
 per-file or per-turn byte cap: attachments upload in binary chunks and persist
 as chunked binary blobs in the database, streaming to the execution host and on
 download. Use the `chunkSize` returned when starting an upload. Each chunk
@@ -25,8 +25,7 @@ Text paste still works normally. You can send text with images or images alone;
 numeric answers and questions restricted to offered choices do not accept images.
 Explicit text-length and selection constraints still apply.
 
-Each image belongs to the answer where it was pasted. The 20-attachment count
-limit applies across the entire question response. Original images remain in
+Each image belongs to the answer where it was pasted. Original images remain in
 the conversation transcript, including after restart.
 
 Message-based questions send images through the ordinary inline-image pipeline.

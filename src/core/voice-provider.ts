@@ -10,7 +10,6 @@ import { textResponseUsage } from "./live-voice-latency";
 const textLog = createLogger("core:voice-text");
 
 export const VOICE_MAX_AUDIO_BYTES = 20 * 1024 * 1024;
-export const VOICE_MAX_SUMMARY_CHARS = 8_000;
 export const VOICE_PROVIDER_TIMEOUT_MS = 120_000;
 export const VOICE_AZURE_API_VERSION = "2025-03-01-preview";
 export const VOICE_TEXT_REASONING = { effort: "none" } as const;

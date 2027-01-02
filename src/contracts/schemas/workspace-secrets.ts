@@ -1,7 +1,6 @@
 import { z } from "zod";
 import {
   WORKSPACE_SECRET_NAME_MAX_LENGTH,
-  WORKSPACE_SECRET_VALUE_MAX_LENGTH,
 } from "@/shared/workspace-secrets";
 
 export const WorkspaceSecretNameSchema = z
@@ -12,8 +11,7 @@ export const WorkspaceSecretNameSchema = z
 
 export const WorkspaceSecretValueInputSchema = z
   .string()
-  .min(1, "Enter a secret value.")
-  .max(WORKSPACE_SECRET_VALUE_MAX_LENGTH, "Secret value exceeds the maximum allowed length.");
+  .min(1, "Enter a secret value.");
 
 export const CreateWorkspaceSecretRequestSchema = z
   .object({

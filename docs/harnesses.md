@@ -580,9 +580,9 @@ small **Steer** text action beneath that queued input to inject it into the
 current execution. This does not cancel/restart the turn or switch its model.
 Ordinary queueing and interrupt-and-send remain separate actions.
 
-A message can include up to 20 attachments. Each attachment is limited to
-20 MiB per file and 60 MiB total per provider turn. The total includes messages
-grouped from the queue and images steered into an active turn.
+Clanky does not cap the number of attachments per message. Each attachment is
+subject to provider turn and model limits when sent inline or inspected on the
+execution host.
 
 Only PNG, JPEG, WebP and GIF are sent inline. All other attachments, including
 TXT, Markdown, PDF, archives and unknown formats, are copied unchanged to the
