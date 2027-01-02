@@ -136,13 +136,13 @@ export async function executeDirectControlTool(context: ControlToolContext, name
           throw new DomainError("voice_queued_message_not_found", "The chat has no queued message to steer.");
         }
         if (autoQueued.length > 1) {
-          const candidates = autoQueued.slice(-8).map((message: { id: string; content: string; createdAt?: string }) => ({
+          const candidates = autoQueued.map((message: { id: string; content: string; createdAt?: string }) => ({
             messageId: message.id,
             content: message.content.slice(0, 160),
             ...(message.createdAt ? { createdAt: message.createdAt } : {}),
           }));
           throw new DomainError("voice_queued_message_ambiguous", "Choose one queued message before steering.", {
-            details: { candidates, omitted: Math.max(0, autoQueued.length - candidates.length) },
+            details: { candidates },
           });
         }
         selected = autoQueued[0];
@@ -245,7 +245,7 @@ export async function executeDirectControlTool(context: ControlToolContext, name
       const pending = pendingInteractions(await context.readExact("GET /api/chats/:id", { id }))
         .filter((item) => item["kind"] === input.kind && (!input.requestId || (item["id"] ?? item["requestId"]) === input.requestId));
       if (pending.length !== 1) throw new DomainError("voice_interaction_ambiguous", "Choose one current pending interaction.", {
-        details: { candidates: pending.slice(0, 8).map((item) => ({ kind: item["kind"], requestId: item["id"] ?? item["requestId"] })) },
+        details: { candidates: pending.map((item) => ({ kind: item["kind"], requestId: item["id"] ?? item["requestId"] })) },
       });
       const requestId = String(pending[0]!["id"] ?? pending[0]!["requestId"]);
       return await context.execute({

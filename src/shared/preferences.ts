@@ -40,8 +40,6 @@ export interface LastModelPreference {
   variant?: string;
 }
 
-export const HOME_ROUTING_GUIDANCE_MAX_LENGTH = 16_000;
-
 export interface QuickChatSettings {
   workspaceId: string;
   adapter?: HarnessAdapter | null;

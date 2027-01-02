@@ -14,7 +14,6 @@ import type { ComposerAttachment } from "@/shared/message-attachments";
 import {
   formatAttachmentSize,
   getMessageAttachmentKind,
-  MESSAGE_ATTACHMENT_LIMIT,
   MESSAGE_IMAGE_ACCEPT,
 } from "@/shared/message-attachments";
 import {
@@ -36,7 +35,6 @@ interface ImageAttachmentControlProps {
   /** Optional callback fired whenever the current error text changes. */
   onErrorChange?: (error: string | null) => void;
   imagesOnly?: boolean;
-  otherAttachments?: ComposerAttachment[];
   onProcessingChange?: (processing: boolean) => void;
 }
 
@@ -186,15 +184,12 @@ function ImageAttachmentControlInner({
   showErrorText = true,
   onErrorChange,
   imagesOnly = false,
-  otherAttachments = [],
   onProcessingChange,
 }: ImageAttachmentControlProps, ref: ForwardedRef<ImageAttachmentControlHandle>) {
   const inputRef = useRef<HTMLInputElement>(null);
   const attachmentsRef = useRef<ComposerAttachment[]>(attachments);
   const pendingFileReadsRef = useRef(0);
   const mountedRef = useRef(true);
-  const otherAttachmentsRef = useRef(otherAttachments);
-  otherAttachmentsRef.current = otherAttachments;
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -238,20 +233,12 @@ function ImageAttachmentControlInner({
       if (imagesOnly && files.some((file) => getMessageAttachmentKind({ filename: file.name, mimeType: file.type }) !== "image")) {
         throw new Error("Paste a PNG, JPEG, WebP or GIF image.");
       }
-      const nextAttachments = await createComposerAttachments(
-        files,
-        [...otherAttachmentsRef.current, ...attachmentsRef.current],
-      );
+      const nextAttachments = await createComposerAttachments(files);
       if (!mountedRef.current) {
         revokeComposerAttachments(nextAttachments);
         return;
       }
       const updated = [...attachmentsRef.current, ...nextAttachments];
-      const combined = [...otherAttachmentsRef.current, ...updated];
-      if (combined.length > MESSAGE_ATTACHMENT_LIMIT) {
-        revokeComposerAttachments(nextAttachments);
-        throw new Error(`Attachments cannot exceed ${MESSAGE_ATTACHMENT_LIMIT} files.`);
-      }
       attachmentsRef.current = updated;
       onChange(updated);
     } catch (attachmentError) {
@@ -288,7 +275,7 @@ function ImageAttachmentControlInner({
   );
 
   const openFilePicker = useCallback(() => {
-    if (disabled || attachmentsRef.current.length >= MESSAGE_ATTACHMENT_LIMIT) {
+    if (disabled) {
       return;
     }
     inputRef.current?.click();

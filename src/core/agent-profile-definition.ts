@@ -18,7 +18,7 @@ const schemaRef = z.union([nonEmpty, jsonObject]);
 
 const customToolManifestSchema = z.strictObject({
   module: nonEmpty,
-  description: nonEmpty.max(30_000),
+  description: nonEmpty,
   input: schemaRef,
   output: schemaRef,
 });
@@ -26,7 +26,7 @@ const customToolManifestSchema = z.strictObject({
 export const agentManifestSchema = z.strictObject({
   id: identifier.optional(),
   name: nonEmpty.max(200).optional(),
-  description: nonEmpty.max(2_000).optional(),
+  description: nonEmpty.optional(),
   prompt: nonEmpty.optional(),
   promptFile: nonEmpty.optional(),
   contextFiles: z.array(nonEmpty).optional(),

@@ -28,9 +28,8 @@ type AutomaticNotificationSource =
   | { kind: "Chat" | "Automation run"; id: string; context?: string }
   | { kind: "Agent operation"; operation: PreparedOperation; context: string; origin?: ManagedContextIdentity };
 
-function boundedText(value: string, maximum: number): string {
-  const text = value.replace(/\s+/g, " ").trim();
-  return text.length <= maximum ? text : `${text.slice(0, maximum - 3).replace(/[\uD800-\uDBFF]$/u, "").trimEnd()}...`;
+function normalizeSingleLine(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
 }
 
 function markdownText(value: string): string {
@@ -144,12 +143,12 @@ class AgentNotificationService {
         completed: "Work has finished.",
       };
       const description = descriptions[event];
-      const name = details.name ? boundedText(details.name, 120) : undefined;
+      const name = details.name ? normalizeSingleLine(details.name) : undefined;
       const label = name ? `${details.kind ?? source.kind}: ${name}` : source.kind;
-      const context = details.context ? boundedText(details.context, 1_000) : undefined;
+      const context = details.context ? normalizeSingleLine(details.context) : undefined;
       const result = await this.deliver(url, {
-        title: `${boundedText(label, 100 - description.length - 2)}: ${description}`,
-        shortDescription: boundedText(`${name ? `${label}: ` : ""}${description}${context ? ` ${context}` : ""}`, 500),
+        title: `${label}: ${description}`,
+        shortDescription: `${name ? `${label}: ` : ""}${description}${context ? ` ${context}` : ""}`,
         markdownContent: `${markdownText(label)}: ${description}${context ? `\n\n${markdownText(context)}` : ""}\n\nOpen Clanky to view the details.`,
       }, signal, payload);
       if (!result.ok) failure = result.message;

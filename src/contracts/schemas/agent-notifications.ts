@@ -63,10 +63,9 @@ export const AgentNotificationWebhookUrlSchema = z.object({
   webhookUrl: z.string().nullable(),
 }).strict();
 
-// Notification content keeps Listen's limits; custom templates map these same fields.
 export const AgentNotificationSchema = z.object({
-  title: z.string().trim().min(1).max(100).describe("Short notification title (1 to 100 characters)."),
-  shortDescription: z.string().trim().min(1).max(500).describe("Brief plain-text notification summary (1 to 500 characters)."),
+  title: z.string().trim().min(1).describe("Short notification title."),
+  shortDescription: z.string().trim().min(1).describe("Brief plain-text notification summary."),
   markdownContent: z.string().min(1).refine(
     (value) => new TextEncoder().encode(value).byteLength <= 800 * 1024,
     "Markdown content must not exceed 800 KiB.",

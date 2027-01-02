@@ -3,7 +3,6 @@
  */
 
 export const WORKSPACE_SECRET_NAME_MAX_LENGTH = 128;
-export const WORKSPACE_SECRET_VALUE_MAX_LENGTH = 100_000;
 
 export interface WorkspaceSecretMetadata {
   id: string;

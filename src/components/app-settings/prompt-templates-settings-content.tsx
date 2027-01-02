@@ -144,7 +144,7 @@ export function PromptTemplatesSettingsContent() {
         <Button
           type="button"
           variant="primary"
-          disabled={!templatesReady || saving || templates.length >= PROMPT_TEMPLATE_LIMITS.count}
+          disabled={!templatesReady || saving}
           onClick={() => setDraft(createTemplateDraft())}
         >
           New
@@ -152,11 +152,6 @@ export function PromptTemplatesSettingsContent() {
       </FormActions>
 
       {!draft ? errorContent : null}
-      {templates.length >= PROMPT_TEMPLATE_LIMITS.count ? (
-        <SettingsError>
-          Maximum of {PROMPT_TEMPLATE_LIMITS.count} templates.
-        </SettingsError>
-      ) : null}
       {loading && templates.length === 0 ? <LoadingState title="Loading templates" /> : null}
       {loaded && !loading && !loadError && templates.length === 0 ? (
         <EmptyState title="No custom templates" />
@@ -251,7 +246,6 @@ export function PromptTemplatesSettingsContent() {
               label="Message"
               required
               rows={10}
-              maxLength={PROMPT_TEMPLATE_LIMITS.promptLength}
               value={draft.prompt}
               disabled={saving}
               onChange={(event) => setDraft({ ...draft, prompt: event.currentTarget.value })}

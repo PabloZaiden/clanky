@@ -22,7 +22,7 @@ const Prompt = z.object({
     z.object({ type: z.literal("image"), mimeType: Id, data: z.string(), filename: z.string().optional() }),
     z.object({ type: z.literal("resource"), resource: z.object({ uri: Path, mimeType: z.string().optional(), text: z.string() }) }),
     z.object({ type: z.literal("resource"), resource: z.object({ uri: Path, mimeType: z.string().optional(), blob: z.string() }) }),
-  ])).min(1).max(100),
+  ])).min(1),
   model: z.object({ providerID: Id, modelID: Id, variant: z.string().optional() }).optional(),
   controlContext: ClankyControlContextSchema.optional(),
 });
@@ -124,7 +124,7 @@ export const MeshHarnessOperationSchema = z.discriminatedUnion("operation", [
   Session.extend({ operation: z.literal("config"), configId: Id, value: z.string().max(1000) }),
   Session.extend({ operation: z.literal("model"), modelId: Id }),
   Session.extend({ operation: z.literal("permission"), requestId: Id, response: Id }),
-  Session.extend({ operation: z.literal("question"), requestId: Id, answers: z.array(z.array(z.string().max(10000)).max(100)).max(100) }),
+  Session.extend({ operation: z.literal("question"), requestId: Id, answers: z.array(z.array(z.string())) }),
   Session.extend({ operation: z.literal("secret.reply"), requestId: Id, value: ReplyToSecretSchema.shape.value }).strict(),
   z.object({ operation: z.literal("models"), directory: Path }),
   z.object({ operation: z.literal("variants"), directory: Path, modelId: Id }),

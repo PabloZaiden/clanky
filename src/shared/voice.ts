@@ -5,7 +5,6 @@
 export const VOICE_CAPABILITIES = ["transcription", "text", "live"] as const;
 export type VoiceCapability = (typeof VOICE_CAPABILITIES)[number];
 
-export const VOICE_MAX_TEXT_CHARS = 30_000;
 export const LIVE_VOICE_MAX_PERSONAL_INSTRUCTIONS_CHARS = 4_000;
 
 export interface LiveVoiceOption {

@@ -17,7 +17,6 @@ import type {
 } from "@/contracts/schemas/workspace-secrets";
 import {
   WORKSPACE_SECRET_NAME_MAX_LENGTH,
-  WORKSPACE_SECRET_VALUE_MAX_LENGTH,
   type WorkspaceSecretMetadata,
 } from "@/shared/workspace-secrets";
 import {
@@ -238,7 +237,6 @@ export function WorkspaceSecretEditorModal({
               className="w-full font-mono"
               rows={6}
               required={!isEditing}
-              maxLength={WORKSPACE_SECRET_VALUE_MAX_LENGTH}
               placeholder={isEditing ? "Unchanged" : undefined}
               value={value}
               disabled={busy}
@@ -253,7 +251,6 @@ export function WorkspaceSecretEditorModal({
               type={showValue ? "text" : "password"}
               className="w-full font-mono"
               required={!isEditing}
-              maxLength={WORKSPACE_SECRET_VALUE_MAX_LENGTH}
               placeholder={isEditing ? "Unchanged" : undefined}
               value={value}
               disabled={busy}

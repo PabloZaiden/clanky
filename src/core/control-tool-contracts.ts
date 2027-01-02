@@ -162,7 +162,7 @@ const model = ToolModelConfigSchema.nullable().describe("Explicit model override
 const confirmation = ControlConfirmationDescriptionSchema.nullable().describe(
   "One or two short plain-text sentences in the user's language describing the action for human confirmation when approval is enabled (no API paths, technical IDs, JSON, or credentials). Pass null when approval is disabled or not required.",
 );
-const message = z.string().trim().min(1).max(30_000).describe("Non-empty instruction text to send to the chat (1 to 30000 characters).");
+const message = z.string().trim().min(1).describe("Non-empty instruction text to send to the chat.");
 const page = {
   cursor: z.string().min(1).max(4096).nullable().describe("Pagination cursor returned as nextCursor from a previous call. Pass null for the first page. Keep following non-null nextCursor values before treating a listing as complete."),
   limit: z.number().int().min(1).max(20).nullable().describe("Maximum number of items to return (integer from 1 to 20). Pass null for the default page size."),
@@ -294,7 +294,7 @@ export const controlDirectSchemas = {
     repositoryBases: ToolRepositoryBasesSchema,
     agentConfig: ToolAgentConfigSchema,
     startWithPlan: z.boolean().describe("Pass true to start the chat in plan mode, or false for normal execution."),
-    initialMessage: z.string().trim().min(1).max(30_000).nullable().describe("First message to send immediately after chat creation. Pass null to create the chat without sending an initial message."),
+    initialMessage: z.string().trim().min(1).nullable().describe("First message to send immediately after chat creation. Pass null to create the chat without sending an initial message."),
     open: z.boolean().describe("Pass true to open the new standalone chat in the originating browser tab after creation, or false to leave navigation unchanged. Must be false when parentChat is set."),
     confirmationDescription: confirmation,
     afterCreationDescription: ControlConfirmationDescriptionSchema.nullable().describe(
@@ -315,7 +315,7 @@ export const controlDirectSchemas = {
     ...selection,
     kind: z.enum(["question", "permission"]).describe("Interaction type to respond to: 'question' (supply answers, set decision: null) or 'permission' (supply decision, set answers: null)."),
     requestId: nullableText.describe("Exact pending interaction requestId. Pass null only when there is a single unambiguous pending interaction of that kind."),
-    answers: z.array(z.array(z.string().min(1).max(10_000)).max(100)).min(1).max(100).nullable().describe("Answers to each prompt when kind is 'question' (array of string arrays, one inner array per question). Pass null when kind is 'permission'."),
+    answers: z.array(z.array(z.string().min(1))).min(1).nullable().describe("Answers to each prompt when kind is 'question' (array of string arrays, one inner array per question). Pass null when kind is 'permission'."),
     decision: z.enum(["allow", "deny"]).nullable().describe("Permission decision ('allow' or 'deny') when kind is 'permission'. Pass null when kind is 'question'."),
     confirmationDescription: confirmation,
   }).strict()),
@@ -323,7 +323,7 @@ export const controlDirectSchemas = {
   clanky_list_servers: withResult(z.object({ ...page }).strict(), ControlCompactPageSchema),
   clanky_create_workspace: operation(z.object({
     name: z.string().trim().min(1).max(100).describe("Display name for the new workspace (1 to 100 characters)."),
-    description: WorkspaceDescriptionSchema.nullable().describe("Short description of the workspace's purpose and scope (up to 1000 characters). Pass null if none."),
+    description: WorkspaceDescriptionSchema.nullable().describe("Description of the workspace's purpose and scope. Pass null if none."),
     host: target.describe("Execution host ID, exact name, 'local', or 'current' where the workspace directory lives."),
     directory: z.string().trim().min(1).max(16_384).describe("Absolute directory path on the selected execution host."),
     agent: ToolAgentSettingsSchema,

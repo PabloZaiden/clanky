@@ -507,3 +507,33 @@ retried by the user. Reuse existing lifecycle coordination rather than adding
 another queue. Preserve safeguards where provider events, background tasks,
 transports, navigation, or shutdown really overlap, especially for data
 integrity, authorization, irreversible operations, host identity, and cleanup.
+
+## Avoiding arbitrary numeric limits
+
+Do not invent arbitrary numeric caps or silent truncation on user content,
+collection sizes, logs, deterministic output, attachments, terminals,
+credentials, invitations, or active resources just to "be safe" or "bound
+memory".
+
+A numeric limit is justified only when backed by a concrete constraint:
+
+- **External protocol, provider, or storage limits:** e.g. provider tool-name
+  length rules, cryptographic/protocol frame sizes, webhook payload caps, or
+  explicitly constrained third-party schemas (such as a question's declared
+  `maxLength`).
+- **Tight model context budgets:** e.g. Live Voice personal instructions or
+  Live Voice operation response budgets where the real-time model has a small
+  context window.
+- **Security bounds:** e.g. invitation/nonce TTLs, replay-tracking windows,
+  upload/transport chunk sizes, or unauthenticated/public request guards.
+- **Compact display identifiers or explicit inline budgets with an unbounded
+  alternative:** e.g. entity display names, prompt template name/description
+  labels, or inline HTML payloads where a file-path alternative exists for
+  larger artifacts.
+- **Transport chunking and pagination page sizes:** bound each page or chunk
+  while allowing callers to paginate or stream arbitrary total volume.
+
+When a feature genuinely needs a new limit, state the specific technical,
+external, or security reason in the code or contract rather than choosing an
+arbitrary round number.
+

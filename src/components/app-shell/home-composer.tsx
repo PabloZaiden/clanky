@@ -12,7 +12,6 @@ import {
 import { FocusPreservingButton } from "@pablozaiden/webapp/web";
 import {
   formatAttachmentSize,
-  MESSAGE_ATTACHMENT_LIMIT,
   type Chat,
   type ComposerAttachment,
   type HarnessAdapter,
@@ -296,7 +295,6 @@ export function HomeComposer({
   }, []);
 
   const hasContent = message.trim().length > 0 || attachments.length > 0;
-  const attachmentLimitReached = attachments.length >= MESSAGE_ATTACHMENT_LIMIT;
   const controlsDisabled = submitting || (!quickChatConfigured && !hasWritableWorkspaces);
   const canDictate = voice.available && !audioOwner && !controlsDisabled;
   const effortLocked = controlsDisabled || !activeModelInfo?.connected;
@@ -554,8 +552,8 @@ export function HomeComposer({
                 <button
                   type="button"
                   aria-label="Attach"
-                  title={attachmentLimitReached ? "Attachment limit reached" : "Attach"}
-                  disabled={controlsDisabled || attachmentLimitReached}
+                  title="Attach"
+                  disabled={controlsDisabled}
                   onClick={() => attachmentControlRef.current?.openFilePicker()}
                 >
                   <PaperclipIcon size="h-5 w-5" />

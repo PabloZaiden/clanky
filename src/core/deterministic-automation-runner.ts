@@ -401,9 +401,7 @@ async function runController() {
     // part of the deterministic output contract.
   });
   worker.stderr?.on("data", (chunk) => {
-    if (workerStderr.length < 16 * 1024) {
-      workerStderr += String(chunk).slice(0, 16 * 1024 - workerStderr.length);
-    }
+    workerStderr += String(chunk);
   });
   worker.on("message", (message) => {
     if (!isRecord(message)) return;

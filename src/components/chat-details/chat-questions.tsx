@@ -124,7 +124,7 @@ function formatQueuedPreview(message: QueuedChatMessage): string {
 }
 
 function QuestionField({
-  question, index, requestId, values, custom, attachments, otherAttachments, disabled, numbered,
+  question, index, requestId, values, custom, attachments, disabled, numbered,
   directSubmit, availableQueuedMessages, linkedQueuedMessage, focusNonce,
   canSubmit, submitting, onSubmit,
   onValues, onCustom, onAttachments, onProcessingChange, onSelectQueuedMessage, onUnlinkQueuedMessage,
@@ -140,7 +140,7 @@ function QuestionField({
   submitting: boolean;
   onSubmit: () => void;
   onValues: (values: string[]) => void; onCustom: (value: string) => void;
-  attachments: ComposerAttachment[]; otherAttachments: ComposerAttachment[];
+  attachments: ComposerAttachment[];
   onAttachments: (attachments: ComposerAttachment[]) => void; onProcessingChange: (processing: boolean) => void;
   onSelectQueuedMessage: (message: QueuedChatMessage) => void;
   onUnlinkQueuedMessage: () => void;
@@ -153,7 +153,7 @@ function QuestionField({
   const attachmentControl = useRef<ImageAttachmentControlHandle>(null);
   const textAnswer = allowsTextQuestionAnswer(question);
   const limit = getQuestionAnswerLimit(question);
-  const overLimit = textAnswer && custom.length > limit;
+  const overLimit = textAnswer && limit !== undefined && custom.length > limit;
   const textarea = useRef<HTMLTextAreaElement>(null);
   const measureRef = useRef<HTMLTextAreaElement>(null);
   const voiceFocused = useRef(false);
@@ -408,7 +408,6 @@ function QuestionField({
         <ImageAttachmentControl
           ref={attachmentControl}
           attachments={attachments}
-          otherAttachments={otherAttachments}
           imagesOnly
           onChange={(next) => {
             onAttachments(next);
@@ -496,7 +495,8 @@ function QuestionForm({
     customText: string,
   ): boolean => {
     const question = request.questions[questionIndex]!;
-    if (allowsTextQuestionAnswer(question) && customText.length > getQuestionAnswerLimit(question)) return false;
+    const answerLimit = getQuestionAnswerLimit(question);
+    if (allowsTextQuestionAnswer(question) && answerLimit !== undefined && customText.length > answerLimit) return false;
     return answer.length > 0 || attachmentsRef.current[questionIndex]!.length > 0 || question.required === false;
   };
   const answers = buildAnswers(values, custom);
@@ -786,7 +786,7 @@ function QuestionForm({
             submitting={submissionInFlight}
             onSubmit={() => void submit()}
             values={values[index]!} custom={custom[index]!} disabled={disabled || processing[index]!}
-            attachments={attachments[index]!} otherAttachments={attachments.flatMap((group, position) => position === index ? [] : group)}
+            attachments={attachments[index]!}
             voice={dictating && voiceIndex === index ? voice : undefined}
             canSendVoice={canSendVoice}
             onDictate={canDictate && !dictating ? () => {

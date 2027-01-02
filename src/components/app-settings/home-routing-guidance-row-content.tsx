@@ -1,9 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button, FormActions, TextAreaField } from "@pablozaiden/webapp/web";
-import {
-  HOME_ROUTING_GUIDANCE_MAX_LENGTH,
-  type QuickChatSettings,
-} from "@/shared/preferences";
+import type { QuickChatSettings } from "@/shared/preferences";
 
 interface HomeRoutingGuidanceRowContentProps {
   settings: QuickChatSettings;
@@ -23,7 +20,6 @@ export function HomeRoutingGuidanceRowContent({
 
   const value = draft ?? saved;
   const dirty = value !== saved;
-  const tooLong = value.length > HOME_ROUTING_GUIDANCE_MAX_LENGTH;
 
   useEffect(() => {
     if (draft !== null && draft === saved) {
@@ -32,7 +28,7 @@ export function HomeRoutingGuidanceRowContent({
   }, [draft, saved]);
 
   async function handleSave(): Promise<void> {
-    if (!dirty || saving || tooLong) return;
+    if (!dirty || saving) return;
     const savedResult = await onUpdate({
       ...settings,
       homeRoutingGuidance: value,
@@ -50,9 +46,7 @@ export function HomeRoutingGuidanceRowContent({
         aria-label="Home routing guidance"
         rows={5}
         value={value}
-        maxLength={HOME_ROUTING_GUIDANCE_MAX_LENGTH}
         disabled={disabled || saving}
-        error={tooLong ? `Guidance cannot exceed ${HOME_ROUTING_GUIDANCE_MAX_LENGTH} characters.` : undefined}
         onChange={(event) => setDraft(event.currentTarget.value)}
       />
       {dirty ? (
@@ -62,7 +56,7 @@ export function HomeRoutingGuidanceRowContent({
             variant="primary"
             size="sm"
             loading={saving}
-            disabled={disabled || saving || tooLong}
+            disabled={disabled || saving}
             onClick={() => void handleSave()}
           >
             Save

@@ -6,11 +6,8 @@
 
 import { z } from "zod";
 import {
-  AGENT_INSTRUCTIONS_MAX_LENGTH,
-  AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE,
   DEFAULT_QUICK_CHAT_SETTINGS,
   HARNESS_ADAPTER_IDS,
-  HOME_ROUTING_GUIDANCE_MAX_LENGTH,
   isValidIanaTimeZone,
   PROMPT_TEMPLATE_LIMITS,
   VOICE_TRANSLATION_LANGUAGES,
@@ -84,7 +81,7 @@ export const QuickChatSettingsSchema = z.object({
   adapter: z.enum(HARNESS_ADAPTER_IDS).nullable().optional().default(null),
   model: ModelConfigSchema.nullable().default(null),
   useWorktree: z.boolean({ error: "useWorktree must be a boolean" }).default(false),
-  homeRoutingGuidance: z.string().max(HOME_ROUTING_GUIDANCE_MAX_LENGTH).default(""),
+  homeRoutingGuidance: z.string().default(""),
 });
 
 export const SetQuickChatSettingsRequestSchema = QuickChatSettingsSchema;
@@ -93,14 +90,13 @@ export const PromptTemplateSchema = z.object({
   id: z.string().min(1).max(100),
   name: z.string().trim().min(1, "name is required").max(PROMPT_TEMPLATE_LIMITS.nameLength),
   description: z.string().trim().max(PROMPT_TEMPLATE_LIMITS.descriptionLength),
-  prompt: z.string().max(PROMPT_TEMPLATE_LIMITS.promptLength).refine(
+  prompt: z.string().refine(
     (value) => value.trim().length > 0,
     { message: "prompt is required" },
   ),
 });
 
 export const PromptTemplateListSchema = z.array(PromptTemplateSchema)
-  .max(PROMPT_TEMPLATE_LIMITS.count)
   .superRefine((templates, context) => {
     const ids = new Set<string>();
     templates.forEach((template, index) => {
@@ -118,14 +114,11 @@ export const PromptTemplateListSchema = z.array(PromptTemplateSchema)
 export const SetPromptTemplatesRequestSchema = z.object({
   templates: PromptTemplateListSchema,
   planningTemplateEnabled: z.boolean().optional(),
-  planningTemplateIndex: z.number().int().min(0).max(PROMPT_TEMPLATE_LIMITS.count).optional(),
+  planningTemplateIndex: z.number().int().min(0).optional(),
 });
 
 export const AgentInstructionsSchema = z.object({
-  instructions: z.string().max(
-    AGENT_INSTRUCTIONS_MAX_LENGTH,
-    AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE,
-  ),
+  instructions: z.string(),
 });
 
 export type AgentInstructions = z.infer<typeof AgentInstructionsSchema>;

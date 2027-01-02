@@ -27,7 +27,7 @@ export const SIDE_CHAT_INSTRUCTIONS = [
 ].join("\n");
 
 export const SideChatSendToParentInputSchema = z.object({
-  message: z.string().trim().min(1).max(30_000).describe(
+  message: z.string().trim().min(1).describe(
     "Plain-text or Markdown message to queue into the parent chat. ONLY call this tool when the user explicitly instructs you to send a message to the parent chat; never call it automatically.",
   ),
 }).strict();

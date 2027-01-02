@@ -3,7 +3,6 @@ import {
   getBase64DecodedByteLength,
   getMessageAttachmentKind,
   isValidAttachmentBase64,
-  MESSAGE_ATTACHMENT_LIMIT,
 } from "@/shared";
 
 const AttachmentMetadataFields = {
@@ -53,9 +52,7 @@ export const MessageAttachmentSchema = z.union([
   InlineMessageAttachmentSchema,
 ]);
 
-export const MessageAttachmentsSchema = z
-  .array(MessageAttachmentSchema)
-  .max(MESSAGE_ATTACHMENT_LIMIT, `no more than ${MESSAGE_ATTACHMENT_LIMIT} attachments can be attached`);
+export const MessageAttachmentsSchema = z.array(MessageAttachmentSchema);
 
 export const ProviderImageAttachmentSchema = InlineMessageAttachmentSchema;
 

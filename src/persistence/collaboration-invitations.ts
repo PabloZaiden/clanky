@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { CollaborationGuestGrant, CollaborationInvitation } from "@/shared/collaboration";
 import {
-  COLLABORATION_MAX_GUESTS, COLLABORATION_MAX_INVITATIONS, collaborationRoute, sameCollaborationRoute,
+  collaborationRoute, sameCollaborationRoute,
 } from "@/shared/collaboration";
 import { CollaborationInvitationSchema, CollaborationWorkspacePermissionSchema } from "@/contracts/schemas/collaboration";
 import type { AcceptCollaborationInvitation } from "@/contracts/schemas/collaboration";
@@ -71,11 +71,6 @@ export async function saveCollaborationInvitation(
     if (!invitation.allWorkspacesAdmin) await requireCollaborationWorkspaces(ownerUserId, invitation.workspaceIds, db);
     await db.run("DELETE FROM collaboration_invitations WHERE owner_user_id = $1 AND expires_at <= $2",
       [ownerUserId, invitation.createdAt]);
-    const count = parseCollaborationRecord(z.object({ count: z.number().int() }),
-      await db.get("SELECT count(*) AS count FROM collaboration_invitations WHERE owner_user_id = $1", [ownerUserId]));
-    if (count.count >= COLLABORATION_MAX_INVITATIONS) {
-      throw new DomainError("collaboration_invitation_limit", "Too many unexpired collaboration invitations.");
-    }
     await db.run(`
       INSERT INTO collaboration_invitations
         (id, owner_user_id, token_hash, protocol_version, controller_node_id, controller_public_key,
@@ -152,11 +147,6 @@ export async function consumeCollaborationInvitation(
     if (await db.get("SELECT 1 FROM collaboration_guests WHERE node_id = $1 OR fingerprint = $2",
       [input.guest.nodeId, input.guest.fingerprint])) {
       throw new DomainError("collaboration_identity_already_paired", "Use a new identity for each collaboration pairing.");
-    }
-    const count = parseCollaborationRecord(z.object({ count: z.number().int() }),
-      await db.get("SELECT count(*) AS count FROM collaboration_guests WHERE owner_user_id = $1", [row.owner_user_id]));
-    if (count.count >= COLLABORATION_MAX_GUESTS) {
-      throw new DomainError("collaboration_guest_limit", "The collaboration guest limit has been reached.");
     }
     const guestId = randomUUID();
     const route = collaborationRoute(invitation);

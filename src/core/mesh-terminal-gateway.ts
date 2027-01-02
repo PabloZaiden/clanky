@@ -42,7 +42,6 @@ import { TerminalRuntime } from "./terminal/terminal-runtime";
 import { TerminalView } from "./terminal/terminal-view";
 import { countMeshProtocolSessions } from "./mesh-protocol-version";
 
-const MAX_TERMINAL_SESSIONS = 64;
 const MAX_USED_NONCES = 512;
 const log = createLogger("core:mesh-terminal-gateway");
 
@@ -120,9 +119,6 @@ export class MeshTerminalGateway {
       const directory = resolveMeshExecutionPath(trustedRoot, request.directory);
       request = { ...request, executionRoot: trustedRoot.executionRoot, directory };
       this.findRetainedRuntime(request);
-      if (this.leases.size >= MAX_TERMINAL_SESSIONS) {
-        throw new DomainError("mesh_terminal_capacity", "Too many terminal stream admissions on the worker.");
-      }
       const environment = parseManagedContextEnvironment(request.environment, "mesh_terminal_environment_invalid");
       const expiresAt = Math.min(expiresAtRequest, Date.now() + MESH_TERMINAL_SESSION_TTL_MS);
       const sessionId = crypto.randomUUID();
@@ -218,9 +214,6 @@ export class MeshTerminalGateway {
     }
     if (!entry && request.intent === "attach") {
       throw new DomainError("mesh_terminal_runtime_not_found", "There is no running terminal to reattach on the worker.");
-    }
-    if (!entry && this.runtimes.size >= MAX_TERMINAL_SESSIONS) {
-      throw new DomainError("mesh_terminal_capacity", "Too many terminals are running on the worker.");
     }
     return entry?.runtime;
   }

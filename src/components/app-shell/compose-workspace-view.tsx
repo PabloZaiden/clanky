@@ -12,10 +12,6 @@ import {
   serializeExecutionHostRef,
   type ExecutionHostRef,
 } from "@/shared";
-import {
-  WORKSPACE_DESCRIPTION_MAX_LENGTH,
-  WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE,
-} from "@/shared/workspace";
 import { Button } from "../common";
 import {
   ErrorState,
@@ -145,12 +141,10 @@ export function ComposeWorkspaceView(props: ComposeWorkspaceViewProps) {
       setAutomaticEnvironmentTemplate(firstTemplate);
     }
   }, [automaticCreateNewRepository, automaticEnvironmentTemplate, setAutomaticEnvironmentTemplate, templates, templatesLoading]);
-  const descriptionTooLong = workspaceDescription.trim().length > WORKSPACE_DESCRIPTION_MAX_LENGTH;
   const automaticFormValid =
     (!automaticWorker || automaticChannel !== "default"
       || (channelPreferences.data !== undefined && !channelPreferences.error)) &&
     !workspaceWorkerEnrollmentSelected &&
-    !descriptionTooLong &&
     workspaceName.trim().length > 0 &&
     automaticExecutionHost !== null &&
     (automaticCreateNewRepository || (
@@ -161,7 +155,6 @@ export function ComposeWorkspaceView(props: ComposeWorkspaceViewProps) {
     (!automaticCreateNewRepository || automaticEnvironmentTemplate.trim().length > 0);
   const manualFormValid =
     (localAdministration || Boolean(workspaceControllerId)) &&
-    !descriptionTooLong &&
     workspaceName.trim().length > 0 &&
     workspaceDirectory.trim().length > 0 &&
     workspaceExecutionHost !== null &&
@@ -244,7 +237,6 @@ export function ComposeWorkspaceView(props: ComposeWorkspaceViewProps) {
             label="Description (optional)"
             rows={2}
             value={workspaceDescription}
-            error={descriptionTooLong ? WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE : undefined}
             onChange={(event) => setWorkspaceDescription(event.target.value)}
             placeholder="Short summary of what this workspace is for"
           />

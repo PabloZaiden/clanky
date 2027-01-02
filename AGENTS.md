@@ -41,7 +41,10 @@ you found, what remains and what to do next.
   no incident is required. Skip claims that depend on unsupported inputs,
   deliberately broken setups or authority already granted by the trust model.
 - **Implementation:** Use typed signals or authoritative state, never message
-  text, to decide behavior. Implement harness and provider features consistently
+  text, to decide behavior. Do not introduce arbitrary numeric caps on user
+  content, collection counts, logs, or active resources; follow
+  [avoiding arbitrary numeric limits](docs/development/architecture.md#avoiding-arbitrary-numeric-limits).
+  Implement harness and provider features consistently
   across all supported providers (`copilot`, `claude`, `opencode2`, `codex`);
   never ship a single-provider feature unless explicitly requested. Add
   compatibility only with explicit approval or an established policy such as

@@ -5,16 +5,14 @@
 import type { QueuedChatMessage } from "./chat";
 import type { HarnessConversationBinding, HarnessConversationState } from "./harness-control";
 import type { HarnessEventScope, HarnessNativeReferences, QuestionInfo } from "./harness-events";
-import { getMessageAttachmentKind, MESSAGE_ATTACHMENT_LIMIT } from "./message-attachments";
-
-export const MAX_QUESTION_ANSWER_LENGTH = 10_000;
+import { getMessageAttachmentKind } from "./message-attachments";
 
 export function allowsTextQuestionAnswer(question: QuestionInfo): boolean {
   return question.custom !== false && question.valueType !== "number" && question.valueType !== "integer";
 }
 
-export function getQuestionAnswerLimit(question: QuestionInfo): number {
-  return Math.min(question.maxLength ?? MAX_QUESTION_ANSWER_LENGTH, MAX_QUESTION_ANSWER_LENGTH);
+export function getQuestionAnswerLimit(question: QuestionInfo): number | undefined {
+  return question.maxLength;
 }
 
 export interface QueuedQuestionAnswerTarget {
@@ -73,10 +71,7 @@ export function isQueuedMessageEligibleForQuestionAnswer(
     return false;
   }
   const attachments = message.attachments ?? [];
-  if (
-    attachments.length > MESSAGE_ATTACHMENT_LIMIT
-    || attachments.some((attachment) => getMessageAttachmentKind(attachment) !== "image")
-  ) {
+  if (attachments.some((attachment) => getMessageAttachmentKind(attachment) !== "image")) {
     return false;
   }
   return message.content.trim().length > 0 || attachments.length > 0;
@@ -88,17 +83,15 @@ export function canDirectSubmitQueuedMessageForQuestion(
 ): boolean {
   if (!allowsTextQuestionAnswer(question)) return false;
   const attachments = message.attachments ?? [];
-  if (
-    attachments.length > MESSAGE_ATTACHMENT_LIMIT
-    || attachments.some((attachment) => getMessageAttachmentKind(attachment) !== "image")
-  ) {
+  if (attachments.some((attachment) => getMessageAttachmentKind(attachment) !== "image")) {
     return false;
   }
   const hasText = message.content.trim().length > 0;
   if (!hasText) {
     return attachments.length > 0 && !question.minLength && !question.minItems;
   }
-  if (message.content.length > getQuestionAnswerLimit(question)) return false;
+  const answerLimit = getQuestionAnswerLimit(question);
+  if (answerLimit !== undefined && message.content.length > answerLimit) return false;
   if (question.minLength !== undefined && message.content.length < question.minLength) return false;
   if (question.minItems !== undefined && question.minItems > 1) return false;
   if (question.maxItems !== undefined && question.maxItems < 1) return false;

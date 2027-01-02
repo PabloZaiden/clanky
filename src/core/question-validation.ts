@@ -3,11 +3,9 @@
  */
 
 import type { QuestionInfo } from "@/shared/harness-events";
-import { MAX_QUESTION_ANSWER_LENGTH } from "@/shared/harness-questions";
 import { HarnessError } from "../backends/harness-errors";
 import {
   getMessageAttachmentKind,
-  MESSAGE_ATTACHMENT_LIMIT,
   type MessageAttachment,
 } from "@/shared/message-attachments";
 
@@ -19,10 +17,9 @@ export function validateQuestionAnswers(
   if (answers.length !== questions.length) throw new HarnessError("harness_question_invalid", "Answer every question in the request.");
   const images = attachments.flat();
   if ((attachments.length && attachments.length !== questions.length)
-    || images.length > MESSAGE_ATTACHMENT_LIMIT
     || new Set(images.map((image) => image.id)).size !== images.length
     || images.some((image) => getMessageAttachmentKind(image) !== "image")) {
-    throw new HarnessError("harness_question_invalid", "The answer images do not match the question request or attachment limits.");
+    throw new HarnessError("harness_question_invalid", "The answer images do not match the question request.");
   }
   for (const [index, question] of questions.entries()) {
     const values = answers[index]!;
@@ -33,8 +30,8 @@ export function validateQuestionAnswers(
       if (!values.length && !question.minLength && !question.minItems) continue;
     }
     if (!values.length && question.required === false) continue;
-    if (!values.length || values.length > 100 || (!question.multiple && values.length !== 1)
-      || new Set(values).size !== values.length || values.some((value) => !value.trim() || value.length > MAX_QUESTION_ANSWER_LENGTH
+    if (!values.length || (!question.multiple && values.length !== 1)
+      || new Set(values).size !== values.length || values.some((value) => !value.trim()
         || (question.minLength !== undefined && value.length < question.minLength)
         || (question.maxLength !== undefined && value.length > question.maxLength))
       || (question.minItems !== undefined && values.length < question.minItems)

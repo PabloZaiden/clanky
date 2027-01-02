@@ -30,7 +30,7 @@ const ERROR_STATUS: Readonly<Record<string, number>> = {
   control_request_unavailable: 410, control_tool_unavailable: 404,
   control_artifact_unavailable: 404,
   control_client_unavailable: 409,
-  control_busy: 429, control_credential_limit: 409, control_cancelled: 499,
+  control_busy: 429, control_cancelled: 499,
   control_unavailable: 503,
   control_request_invalid: 400, control_result_invalid: 502,
 };

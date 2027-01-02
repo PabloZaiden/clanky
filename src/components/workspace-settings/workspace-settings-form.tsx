@@ -15,14 +15,6 @@ import {
   hasManagedWorkspaceEnvironment,
   WorkspaceEnvironmentSettingsSection,
 } from "../workspace-environment";
-import {
-  AGENT_INSTRUCTIONS_MAX_LENGTH,
-  AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE,
-} from "@/shared/agent-instructions";
-import {
-  WORKSPACE_DESCRIPTION_MAX_LENGTH,
-  WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE,
-} from "@/shared/workspace";
 import { serializeExecutionHostRef } from "@/shared/execution-host";
 import { getWorkspaceAgents } from "@/shared/settings";
 import { DeleteWorkspaceSection } from "./delete-workspace-section";
@@ -102,16 +94,6 @@ export function WorkspaceSettingsForm({
     if (!model.draft.name.trim()) {
       setCategory("general");
       setValidationError("Enter a workspace name.");
-      return;
-    }
-    if (model.draft.description.trim().length > WORKSPACE_DESCRIPTION_MAX_LENGTH) {
-      setCategory("general");
-      setValidationError(WORKSPACE_DESCRIPTION_TOO_LONG_MESSAGE);
-      return;
-    }
-    if (model.draft.agentInstructions.length > AGENT_INSTRUCTIONS_MAX_LENGTH) {
-      setCategory("instructions");
-      setValidationError(AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE);
       return;
     }
     if (model.runtimeDirty && !model.runtimeValid) {

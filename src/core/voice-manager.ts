@@ -5,7 +5,6 @@
 import { createLogger } from "@pablozaiden/webapp/server";
 import {
   DEFAULT_VOICE_LANGUAGE_HINTS,
-  VOICE_MAX_TEXT_CHARS,
   VOICE_TRANSLATION_LANGUAGE_NAMES,
 } from "@/shared";
 import type {
@@ -36,7 +35,6 @@ import {
   assertVoiceAudioSize,
   normalizeVoiceBaseUrl,
   OpenAiCompatibleVoiceProvider,
-  VOICE_MAX_SUMMARY_CHARS,
 } from "./voice-provider";
 import type { LocalSpeechStatus } from "./local-tts-assets";
 import {
@@ -445,10 +443,10 @@ export class VoiceManager {
     signal?: AbortSignal,
   ): Promise<{ audio: ArrayBuffer; contentType: "audio/wav" }> {
     const normalizedText = text.trim();
-    if (!normalizedText || normalizedText.length > VOICE_MAX_TEXT_CHARS) {
+    if (!normalizedText) {
       throw new DomainError(
-        "voice_text_too_large",
-        "The text for speech is empty or too long.",
+        "voice_text_empty",
+        "The text for speech is empty.",
       );
     }
     if (!(await this.localSpeech.getStatus()).available) {
@@ -476,7 +474,7 @@ export class VoiceManager {
     );
 
     return await this.localSpeech.synthesizeSpeech(
-      summary.slice(0, VOICE_MAX_SUMMARY_CHARS).trim(),
+      summary.trim(),
       signal,
     );
   }
@@ -487,10 +485,10 @@ export class VoiceManager {
     signal?: AbortSignal,
   ): Promise<string> {
     const normalizedText = text.trim();
-    if (!normalizedText || normalizedText.length > VOICE_MAX_TEXT_CHARS) {
+    if (!normalizedText) {
       throw new DomainError(
-        "voice_text_too_large",
-        "The text to translate is empty or too long.",
+        "voice_text_empty",
+        "The text to translate is empty.",
       );
     }
 

@@ -4,7 +4,6 @@ import { requireExecutionOwnerUserId } from "../context/user-context";
 import { createLogger } from "@pablozaiden/webapp/server";
 
 const log = createLogger("core:terminal-attachment-registry");
-const MAX_ACTIVE_TERMINALS = 64;
 const runtimes = new Map<string, TerminalRuntime>();
 const meshAttachments = new Map<string, { close: () => Promise<void>; ownerId: string; nodeId: string }>();
 const blockedSessions = new Set<string>();
@@ -17,9 +16,6 @@ export function getOrCreateTerminalRuntime(
   assertTerminalAttachmentAvailable(sessionId);
   const existing = runtimes.get(sessionId);
   if (existing) return existing;
-  if (runtimes.size >= MAX_ACTIVE_TERMINALS) {
-    throw new DomainError("terminal_connection_unavailable", "Too many terminals are running. Close a terminal before opening another.");
-  }
   const runtime = new TerminalRuntime(sessionId, create, () => {
     if (runtimes.get(sessionId) === runtime) runtimes.delete(sessionId);
   });

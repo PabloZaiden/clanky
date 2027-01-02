@@ -9,7 +9,6 @@ import {
   LIVE_VOICE_IDS,
   LIVE_VOICE_MAX_PERSONAL_INSTRUCTIONS_CHARS,
   VOICE_LANGUAGE_HINTS,
-  VOICE_MAX_TEXT_CHARS,
   VOICE_TRANSLATION_LANGUAGES,
 } from "@/shared";
 
@@ -76,7 +75,7 @@ export const VoiceSettingsUpdateSchema = z.object({
 });
 
 export const VoiceTranslationRequestSchema = z.object({
-  text: z.string().trim().min(1, "Text is required").max(VOICE_MAX_TEXT_CHARS, "Text is too long"),
+  text: z.string().trim().min(1, "Text is required"),
   targetLanguage: z.enum(VOICE_TRANSLATION_LANGUAGES),
 }).strict();
 

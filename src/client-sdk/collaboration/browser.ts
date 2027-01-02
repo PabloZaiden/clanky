@@ -210,7 +210,6 @@ export class BrowserCollaborationClient implements WebAppExternalClient {
     }
     const target = collaborationTerminalOperation(url.searchParams.get("terminalSessionId")!, url.searchParams.has("restore"));
     if (!target) throw new DomainError("collaboration_authority_required", "Select a terminal in a shared workspace.");
-    if (this.channels.size >= 64) throw new DomainError("collaboration_connection_capacity", "Too many open browser terminals.");
     const token = Symbol("terminal");
     const channel = new BrowserCollaborationDuplex({
       runtime: this.engine.require(target.connectionId), operation: target.operation, logger: this.log,

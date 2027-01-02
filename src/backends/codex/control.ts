@@ -104,7 +104,7 @@ export class CodexControl implements HarnessControl {
       for (const terminal of terminals) activities.push({
         id: `terminal:${thread.id}:${terminal.processId}`,
         parentId: thread.id === rootId ? undefined : thread.id,
-        kind: "process", description: terminal.command.slice(0, 4096), status: "running",
+        kind: "process", description: terminal.command, status: "running",
         ownership: "owned", workspaceWrites: "possible",
         native: { adapter: "codex", conversationId: thread.id, commandId: terminal.processId, toolCallId: terminal.itemId },
       });

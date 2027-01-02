@@ -180,7 +180,6 @@ const API_DOMAIN_ERROR_CODES = {
   cli_session_provider_auth_required: true,
   cli_session_provider_unavailable: true,
   cli_session_read_failed: true,
-  cli_session_too_large: true,
   execution_host_directory_invalid: true,
   execution_host_exec_cwd_invalid: true,
   execution_host_exec_cwd_not_found: true,
@@ -332,7 +331,7 @@ const API_DOMAIN_ERROR_CODES = {
   voice_provider_timeout: true,
   voice_provider_unreachable: true,
   voice_validation_stale: true,
-  voice_text_too_large: true,
+  voice_text_empty: true,
   voice_local_speech_audio_too_large: true,
   voice_local_speech_busy: true,
   voice_local_speech_download_failed: true,
@@ -523,7 +522,6 @@ const COMMON_MAPPINGS = {
   cli_session_provider_auth_required: { status: 401, message: "The selected provider requires authentication on this execution host." },
   cli_session_provider_unavailable: { status: 503, message: "The selected provider CLI is unavailable on this execution host." },
   cli_session_read_failed: { status: 502, message: "Failed to read CLI session history from the execution host." },
-  cli_session_too_large: { status: 413, message: "The selected CLI session exceeds the maximum import size." },
   harness_model_not_available: { status: 400, message: "The selected native model is unavailable." },
   harness_invalid_model_option: { status: 400, message: "The selected native model option is invalid." },
   harness_session_busy: { status: 409, message: "The native principal is already executing. Queue the input or use steering." },
@@ -1545,9 +1543,9 @@ const POLICY_PROFILES = {
         status: 409,
         message: "Voice validation is stale.",
       },
-      voice_text_too_large: {
-        status: 413,
-        message: "The voice text payload is too large.",
+      voice_text_empty: {
+        status: 400,
+        message: "The voice text payload is empty.",
       },
       voice_local_speech_audio_too_large: {
         status: 502,

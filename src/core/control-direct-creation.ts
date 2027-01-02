@@ -61,7 +61,7 @@ function chooseExplicitModel(models: Models, preference: ModelConfig): ModelConf
   const matched = matchConnectedModel(models, preference);
   if (!matched) {
     throw new DomainError("voice_model_preference_unavailable", "The requested model is unavailable. Choose an available model explicitly.", {
-      details: { models: models.filter((model) => model.connected).slice(0, 8).map(({ providerID, modelID }) => ({ providerID, modelID })) },
+      details: { models: models.filter((model) => model.connected).map(({ providerID, modelID }) => ({ providerID, modelID })) },
     });
   }
   return matched;

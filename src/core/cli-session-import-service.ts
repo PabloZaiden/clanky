@@ -14,7 +14,6 @@ import {
   type ExecutionHostRef,
 } from "@/shared/execution-host";
 import {
-  CLI_SESSION_IMPORT_MAX_ENTRIES,
   CLI_SESSION_READ_DEFAULT_LIMIT,
   type CliSessionSummary,
   type CliSessionTranscriptEntry,
@@ -273,13 +272,6 @@ export class CliSessionImportService {
 
           session ??= page.session;
           entries.push(...page.entries);
-
-          if (entries.length > CLI_SESSION_IMPORT_MAX_ENTRIES) {
-            throw new DomainError(
-              "cli_session_too_large",
-              `The selected CLI session exceeds the ${CLI_SESSION_IMPORT_MAX_ENTRIES.toLocaleString()} entry import limit.`,
-            );
-          }
 
           if (!page.nextCursor) {
             break;

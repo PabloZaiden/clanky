@@ -8,11 +8,7 @@ import {
   useScreenFade,
   useToast,
 } from "@pablozaiden/webapp/web";
-import {
-  WORKSPACE_SCRATCHPAD_MAX_LENGTH,
-  WORKSPACE_SCRATCHPAD_TOO_LONG_MESSAGE,
-  type PublicWorkspace,
-} from "@/shared";
+import type { PublicWorkspace } from "@/shared";
 import { apiRequest } from "../../lib/api-client";
 import {
   createWorkspaceScratchpadDraftPersistence,
@@ -57,7 +53,6 @@ export function WorkspaceScratchpadView({
   const serverContentRef = useRef<string | null>(null);
   const dirty = serverContent !== null && content !== serverContent;
   const busy = loading || saving;
-  const contentTooLong = content.length > WORKSPACE_SCRATCHPAD_MAX_LENGTH;
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -160,7 +155,6 @@ export function WorkspaceScratchpadView({
       readOnly || serverContentRef.current === null
       || contentRef.current === serverContentRef.current
       || busy
-      || contentTooLong
     ) {
       return;
     }
@@ -208,7 +202,7 @@ export function WorkspaceScratchpadView({
       systemImage: "checkmark",
       onAction: saveToServer,
       loading: saving,
-      disabled: loading || contentTooLong,
+      disabled: loading,
     }] : undefined,
     overflow: preview && serverContent !== null ? [{
       id: "reload-scratchpad",
@@ -247,15 +241,9 @@ export function WorkspaceScratchpadView({
         className="flex h-full min-h-0 flex-1 flex-col overflow-hidden px-4 pb-3 sm:px-6"
       >
         <div className={preview && !dirty && !busy ? "hidden" : "flex flex-wrap items-center justify-between gap-2 py-2"}>
-          {contentTooLong ? (
-            <p role="alert" className="min-w-0 basis-full text-xs text-red-600 dark:text-red-400">
-              {WORKSPACE_SCRATCHPAD_TOO_LONG_MESSAGE}
-            </p>
-          ) : (
-            <p className="min-w-0 flex-1 text-xs text-gray-500 dark:text-gray-400">
-              {statusText}
-            </p>
-          )}
+          <p className="min-w-0 flex-1 text-xs text-gray-500 dark:text-gray-400">
+            {statusText}
+          </p>
           <div className="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2">
             <Button
               variant="ghost"
@@ -286,7 +274,7 @@ export function WorkspaceScratchpadView({
               variant="ghost"
               size="sm"
               onClick={() => void saveToServer()}
-              disabled={readOnly || !dirty || busy || contentTooLong}
+              disabled={readOnly || !dirty || busy}
               loading={saving}
               icon={<SaveIcon size="h-4 w-4" />}
               aria-label="Save Scratchpad"

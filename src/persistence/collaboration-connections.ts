@@ -4,7 +4,7 @@
 
 import { z } from "zod";
 import type { CollaborationConnection } from "@/shared/collaboration";
-import { COLLABORATION_MAX_CONNECTIONS, collaborationRoute } from "@/shared/collaboration";
+import { collaborationRoute } from "@/shared/collaboration";
 import { CollaborationConnectionSchema } from "@/contracts/schemas/collaboration";
 import { DomainError } from "../domain/domain-error";
 import {
@@ -67,11 +67,6 @@ export async function insertCollaborationConnection(
   await getSqlConnection().transaction(async (db) => {
     if (!await getCollaborationOwner(localUserId, db)) {
       throw new DomainError("collaboration_user_unavailable", "The local user is unavailable.");
-    }
-    const count = parseCollaborationRecord(z.object({ count: z.number().int() }),
-      await db.get("SELECT count(*) AS count FROM collaboration_connections WHERE local_user_id = $1", [localUserId]));
-    if (count.count >= COLLABORATION_MAX_CONNECTIONS) {
-      throw new DomainError("collaboration_connection_limit", "Remove an unused connection before creating another.");
     }
     await db.run(`
       INSERT INTO collaboration_connections

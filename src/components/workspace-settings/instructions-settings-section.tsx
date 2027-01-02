@@ -1,8 +1,4 @@
 import { CheckboxField, FormSection, SettingsFieldRow, TextAreaField } from "@pablozaiden/webapp/web";
-import {
-  AGENT_INSTRUCTIONS_MAX_LENGTH,
-  AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE,
-} from "@/shared/agent-instructions";
 import type { WorkspaceSettingsDraft } from "./use-workspace-settings-draft";
 
 export function InstructionsSettingsSection({ draft, onChange, formId }: {
@@ -10,7 +6,6 @@ export function InstructionsSettingsSection({ draft, onChange, formId }: {
   onChange: (change: Partial<WorkspaceSettingsDraft>) => void;
   formId: string;
 }) {
-  const tooLong = draft.agentInstructions.length > AGENT_INSTRUCTIONS_MAX_LENGTH;
   return (
     <FormSection title="Instructions">
       <SettingsFieldRow
@@ -39,8 +34,6 @@ export function InstructionsSettingsSection({ draft, onChange, formId }: {
             aria-label="Workspace instructions"
             rows={10}
             value={draft.agentInstructions}
-            maxLength={AGENT_INSTRUCTIONS_MAX_LENGTH}
-            error={tooLong ? AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE : undefined}
             onChange={(event) => onChange({ agentInstructions: event.currentTarget.value })}
           />
         }

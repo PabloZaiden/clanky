@@ -92,7 +92,6 @@ function ConversationComposerInner(
     messageInputId,
     hasContent,
     controlsDisabled,
-    attachmentLimitReached,
     failedSideChatSubmissions,
     handleRetryFailedSideChatSubmission,
     handleRestoreFailedSideChatSubmission,
@@ -380,8 +379,8 @@ function ConversationComposerInner(
                 </div>
               )}
               <div className="clanky-composer-actions">
-                <button type="button" aria-label="Attach" title={attachmentLimitReached ? "Attachment limit reached" : "Attach"}
-                  disabled={controlsDisabled || attachmentLimitReached}
+                <button type="button" aria-label="Attach" title="Attach"
+                  disabled={controlsDisabled}
                   onClick={() => attachmentControlRef.current?.openFilePicker()}>
                   <PaperclipIcon size="h-5 w-5" />
                 </button>

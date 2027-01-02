@@ -11,7 +11,6 @@ import {
   AgentStreamCheckpointPolicy,
   getAgentStreamTextByteLength,
 } from "./agent-stream-controller";
-import { MAX_PERSISTED_LOGS, MAX_PERSISTED_MESSAGES, MAX_PERSISTED_TOOL_CALLS } from "./conversation-limits";
 import { MemoryFirstPersistenceQueue } from "./memory-first-persistence-queue";
 import { TranscriptStreamProjection } from "./transcript-stream-projection";
 import { saveAutomationRun } from "../persistence/automations";
@@ -34,11 +33,7 @@ export class AutomationRunStreamPersistence {
 
   constructor(run: AutomationRun) {
     this.run = run;
-    this.transcript = new TranscriptStreamProjection(run, {
-      maxMessages: MAX_PERSISTED_MESSAGES,
-      maxLogs: MAX_PERSISTED_LOGS,
-      maxToolCalls: MAX_PERSISTED_TOOL_CALLS,
-    });
+    this.transcript = new TranscriptStreamProjection(run);
   }
 
   get currentRun(): AutomationRun {

@@ -2,7 +2,7 @@
  * Session-owned access to the common application-control tools.
  */
 import { z } from "zod";
-import { AutomationProviderToolsSchema, MAX_AUTOMATION_TOOL_SELECTION } from "@/contracts/schemas/automation";
+import { AutomationProviderToolsSchema } from "@/contracts/schemas/automation";
 import { AgentSkillInventorySchema } from "@/contracts/schemas/agent-profile";
 import { ClankyControlContextSchema, type ClankyControlContext } from "@/shared/clanky-control";
 import {
@@ -19,9 +19,9 @@ const ToolInventorySchema = z.object({
   skills: AgentSkillInventorySchema.optional(),
   tools: z.array(z.object({
     name: z.string().regex(/^[A-Za-z0-9_-]+$/).max(128),
-    description: z.string().max(30_000),
+    description: z.string(),
     inputSchema: z.record(z.string(), z.json()),
-  }).strict()).max(100 + MAX_AUTOMATION_TOOL_SELECTION + 1),
+  }).strict()),
 }).strict();
 export type ClankyControlToolDefinition = z.infer<typeof ToolInventorySchema>["tools"][number];
 interface ToolDiscoveryOptions { chatId?: string; signal?: AbortSignal }

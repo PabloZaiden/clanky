@@ -1,6 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
 import {
-  VOICE_MAX_TEXT_CHARS,
   VOICE_TRANSLATION_LANGUAGE_NAMES,
   type TranscriptMessage,
   type VoiceTranslationLanguage,
@@ -79,8 +78,7 @@ export const MessageEntry = memo(function MessageEntry({
   const canReadAloud = !demo && !isUser && Boolean(onReadAloud) && hasMessageText;
   const canTranslate = !demo && msg.role === "assistant"
     && translationLanguages.length > 0
-    && hasMessageText
-    && trimmedSourceLength <= VOICE_MAX_TEXT_CHARS;
+    && hasMessageText;
   const isReadAloudActive = playingReadAloudKey === msg.id;
   const isGeneratingReadAloud = isReadAloudActive && readAloudStatus === "generating";
   const isTranslationBusy = currentTranslationRequest !== null;
