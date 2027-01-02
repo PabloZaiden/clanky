@@ -439,7 +439,7 @@ export class ChatConversationService implements ChatConversationPort {
       }
 
       const startupStage = isExecutionHostChat(chat)
-        || this.worktree.hasEstablishedWorkspaceContext(chat)
+        || (!options.syncBaseBranchBeforeFirstDraft && this.worktree.hasEstablishedWorkspaceContext(chat))
         ? "connecting_provider" as const
         : "preparing_workspace" as const;
       const deferQueuedMessage = !transcriptMessage && Boolean(options.clearQueuedMessageIds?.length);
@@ -481,6 +481,14 @@ export class ChatConversationService implements ChatConversationPort {
           expectedStatus: current.state.status,
         });
       } else {
+        if (options.syncBaseBranchBeforeFirstDraft) {
+          current = await timer.measure("worktree_preparation", () =>
+            this.worktree.syncBaseBranchBeforeFirstDraftMessage(current, {
+              signal: startupOperation.controller.signal,
+            })
+          );
+          throwIfChatStartupAborted(startupOperation.controller.signal);
+        }
         workingDirectory = await timer.measure("worktree_preparation", () =>
           this.worktree.resolveWorkingDirectory(current, {
             prepareWorkspace: !this.worktree.hasEstablishedWorkspaceContext(current),

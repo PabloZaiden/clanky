@@ -73,7 +73,6 @@ interface HomeComposerProps {
   onSubmitAuto: (options: {
     prompt: string;
     attachments: ComposerAttachment[];
-    draft?: boolean;
     onUploadProgress: (progress: AttachmentUploadProgress) => void;
   }) => Promise<void>;
   onSubmitWorkspace: (options: {
@@ -311,6 +310,7 @@ export function HomeComposer({
   const sendDisabled = submitting
     || target === null
     || (target.kind === "workspace" && !workspaceModelReady);
+  const canCreateDraft = target?.kind === "workspace" && !sendDisabled;
 
   useEffect(() => {
     if (!canEditEffort || showVoicePanel || effortLocked) {
@@ -341,6 +341,10 @@ export function HomeComposer({
       return;
     }
 
+    if (draft && target.kind !== "workspace") {
+      return;
+    }
+
     if (target.kind === "workspace") {
       if (modelsLoading || !selectionSettled) return;
       if (!activeSelection || !activeModelInfo?.connected) {
@@ -359,7 +363,6 @@ export function HomeComposer({
         await onSubmitAuto({
           prompt: promptToSend,
           attachments: attachmentsToSend,
-          ...(draft ? { draft: true } : {}),
           onUploadProgress: setUploadProgress,
         });
         revokeComposerAttachments(attachmentsToSend);
@@ -470,7 +473,7 @@ export function HomeComposer({
         <VoiceListeningPanel
           voice={voice}
           sendDisabled={controlsDisabled || sendDisabled}
-          onCreateDraft={!(controlsDisabled || sendDisabled) ? voice.stopAndCreateDraft : undefined}
+          onCreateDraft={canCreateDraft && !controlsDisabled ? voice.stopAndCreateDraft : undefined}
         />
       ) : (
         <form onSubmit={handleSubmit}>
@@ -616,7 +619,7 @@ export function HomeComposer({
                   empty={!hasContent}
                   label="Send"
                   onStartVoice={canDictate ? voice.start : undefined}
-                  onCreateDraft={hasContent && !sendDisabled ? () => void submitCurrent(undefined, { draft: true }) : undefined}
+                  onCreateDraft={hasContent && canCreateDraft ? () => void submitCurrent(undefined, { draft: true }) : undefined}
                 >
                   <ArrowUpIcon size="h-5 w-5" />
                 </ComposerSendButton>

@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { getMessageAttachmentKind, isDraftQueuedMessage, type Chat, type QueuedChatMessage } from "@/shared";
+import { getMessageAttachmentKind, isChatBusyStatus, isDraftQueuedMessage, type Chat, type QueuedChatMessage } from "@/shared";
 import type { HarnessInputAdmission, HarnessInputReceipt } from "@/shared/harness-control";
 import {
   isQueuedMessageEligibleForQuestionAnswer,
@@ -517,11 +517,9 @@ export function ChatQueuedMessagesPanel({
   }
 
   const steeringAvailable = !readOnly && canSteer && harness?.capabilities !== undefined && harness.capabilities.steering !== "unsupported";
-  const isChatBusyForDraftSend = chatStatus === "starting"
-    || chatStatus === "streaming"
-    || chatStatus === "reconnecting"
-    || chatStatus === "interrupting"
-    || chatStatus === "blocked";
+  const isChatBusyForDraftSend = Boolean(
+    chatStatus && (isChatBusyStatus(chatStatus) || chatStatus === "reconnecting" || chatStatus === "blocked"),
+  );
   const draftCount = visibleMessages.filter((message) => isDraftQueuedMessage(message)).length;
   let draftIndex = 0;
   let queueIndex = 0;

@@ -18,7 +18,6 @@ import { useRefreshOnForeground } from "./useDocumentVisibility";
 export interface CreateHomeDispatchOptions {
   prompt: string;
   attachments?: readonly ComposerAttachment[];
-  draft?: boolean;
   onUploadProgress?: (progress: AttachmentUploadProgress) => void;
   signal?: AbortSignal;
 }
@@ -91,7 +90,6 @@ export function useHomeDispatches(): UseHomeDispatchesResult {
   const createDispatch = useCallback(async ({
     prompt,
     attachments = [],
-    draft = false,
     onUploadProgress,
     signal,
   }: CreateHomeDispatchOptions): Promise<HomeDispatchRecord> => {
@@ -107,7 +105,6 @@ export function useHomeDispatches(): UseHomeDispatchesResult {
       body: JSON.stringify({
         prompt,
         attachments: uploadedAttachments,
-        ...(draft ? { draft: true } : {}),
         originClientId,
       }),
       signal,

@@ -137,7 +137,6 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
     state,
     conversation: conversationService,
     session,
-    worktree,
     questions,
     attachments,
     assertSideChatRetryable: async (chatId: string) => {

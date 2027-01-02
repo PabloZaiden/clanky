@@ -20,7 +20,6 @@ import {
 import { automationWorkflowSchema } from "../automations/schema";
 import { chatAgentProfileSchema } from "../chat-agent-bundles";
 import {
-  migrateHomeDispatchDraftSqlite,
   migrateHomeDispatchPendingRemoteReleaseSqlite,
   migrateHomeDispatchesSqlite,
 } from "../home-dispatches";
@@ -1329,13 +1328,6 @@ export const migrations: Migration[] = [
       if (!columns.includes("next_attempt_at")) {
         db.run("ALTER TABLE mesh_worker_revocations ADD COLUMN next_attempt_at TEXT");
       }
-    },
-  },
-  {
-    version: 135,
-    name: "add_home_dispatch_draft",
-    up(db) {
-      migrateHomeDispatchDraftSqlite(db);
     },
   },
 ];

@@ -480,19 +480,16 @@ export function OverviewView({
   const handleSubmitAuto = useCallback(async ({
     prompt,
     attachments,
-    draft = false,
     onUploadProgress,
   }: {
     prompt: string;
     attachments: ComposerAttachment[];
-    draft?: boolean;
     onUploadProgress: (progress: import("../../lib/image-attachments").AttachmentUploadProgress) => void;
   }) => {
     const submissionRevision = draftPersistence.captureRevision();
     const created = await homeDispatches.createDispatch({
       prompt,
       attachments,
-      draft,
       onUploadProgress,
     });
     seenRoutingIdsRef.current.add(created.id);

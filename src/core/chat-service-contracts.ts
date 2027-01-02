@@ -141,6 +141,7 @@ export interface DispatchMessageOptions {
   deferUntilAccepted?: boolean;
   requeueOnLimit?: readonly QueuedChatMessage[];
   isProviderContinuation?: boolean;
+  syncBaseBranchBeforeFirstDraft?: boolean;
   onStartupPersisted?: (chat: Chat) => void;
 }
 

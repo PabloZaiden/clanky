@@ -44,7 +44,6 @@ import {
   type ChatMessageOptions,
   type ChatSessionPort,
   type ChatStatePort,
-  type ChatWorktreePort,
   type NormalizedChatMessageInput,
 } from "./chat-service-contracts";
 import type { ReplyToChatQuestionRequest } from "@/contracts/api";
@@ -76,7 +75,6 @@ export class ChatInteractionService implements ChatInteractionPort {
   private readonly state: ChatStatePort;
   private readonly conversation: ChatConversationPort;
   private readonly session: ChatSessionPort;
-  private readonly worktree: ChatWorktreePort;
   private readonly questions: Pick<ChatQuestionService, "reply" | "replySecret">;
   private readonly attachments: ChatAttachmentService;
   private readonly providerLimits: ChatProviderLimitService;
@@ -87,7 +85,6 @@ export class ChatInteractionService implements ChatInteractionPort {
     state: ChatStatePort;
     conversation: ChatConversationPort;
     session: ChatSessionPort;
-    worktree: ChatWorktreePort;
     questions: Pick<ChatQuestionService, "reply" | "replySecret">;
     attachments: ChatAttachmentService;
     assertSideChatRetryable?: (sideChatId: string) => Promise<void>;
@@ -96,7 +93,6 @@ export class ChatInteractionService implements ChatInteractionPort {
     this.state = dependencies.state;
     this.conversation = dependencies.conversation;
     this.session = dependencies.session;
-    this.worktree = dependencies.worktree;
     this.questions = dependencies.questions;
     this.attachments = dependencies.attachments;
     this.providerLimits = new ChatProviderLimitService({
@@ -876,27 +872,15 @@ export class ChatInteractionService implements ChatInteractionPort {
 
     this.markQueuedMessagesInFlight(chatId, [target.id]);
     const { persisted, completion } = this.startSerializedStartup(chatId, async (onStartupPersisted) => {
-      let dispatchTarget = activeChat;
-      let setPreparingStage = false;
       try {
-        if (isFirstDraftMessage) {
-          if (dispatchTarget.state.status === "idle") {
-            dispatchTarget = await this.state.updateStartupStage(
-              dispatchTarget,
-              "preparing_workspace",
-              { expectedStatus: "idle" },
-            );
-            setPreparingStage = true;
-          }
-          dispatchTarget = await this.worktree.syncBaseBranchBeforeFirstDraftMessage(dispatchTarget);
-        }
         try {
           return await this.conversation.dispatchMessage(
-            dispatchTarget,
+            activeChat,
             input,
             {
               clearQueuedMessageIds: [target.id],
               requeueOnLimit: [promotedForRequeue],
+              syncBaseBranchBeforeFirstDraft: isFirstDraftMessage,
               onStartupPersisted,
             },
           );
@@ -913,18 +897,6 @@ export class ChatInteractionService implements ChatInteractionPort {
           }
           throw error;
         }
-      } catch (error) {
-        if (setPreparingStage) {
-          try {
-            const latest = await this.state.getChat(chatId);
-            if (latest && latest.state.status === "idle" && latest.state.startupStage === "preparing_workspace") {
-              await this.state.updateStartupStage(latest, undefined, { expectedStatus: "idle" });
-            }
-          } catch {
-            // Preserve the original send error.
-          }
-        }
-        throw error;
       } finally {
         this.unmarkQueuedMessagesInFlight(chatId, [target.id]);
       }

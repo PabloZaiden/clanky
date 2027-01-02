@@ -30,7 +30,6 @@ export function homeDispatchesSchema(dialect: SqlDialect): string[] {
       status ${t} NOT NULL CHECK (status IN ('routing', 'needs_workspace', 'completed', 'failed', 'cancelled')),
       prompt ${t} NOT NULL,
       attachments_json ${t} NOT NULL DEFAULT '[]',
-      draft INTEGER NOT NULL DEFAULT 0 CHECK (draft IN (0, 1)),
       ephemeral_chat_id ${t},
       temp_dir ${t},
       ephemeral_host_json ${t},
@@ -160,31 +159,12 @@ export async function migrateHomeDispatchPendingRemoteReleasePostgres(tx: SqlExe
   );
 }
 
-export function migrateHomeDispatchDraftSqlite(db: Database): void {
-  const table = db.query(
-    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'home_dispatches'",
-  ).get();
-  if (!table) return;
-  const columns = (db.query("PRAGMA table_info(home_dispatches)").all() as Array<{ name: string }>)
-    .map((column) => column.name);
-  if (!columns.includes("draft")) {
-    db.run("ALTER TABLE home_dispatches ADD COLUMN draft INTEGER NOT NULL DEFAULT 0 CHECK (draft IN (0, 1))");
-  }
-}
-
-export async function migrateHomeDispatchDraftPostgres(tx: SqlExecutor): Promise<void> {
-  await tx.run(
-    "ALTER TABLE home_dispatches ADD COLUMN IF NOT EXISTS draft INTEGER NOT NULL DEFAULT 0 CHECK (draft IN (0, 1))",
-  );
-}
-
 export interface PersistedHomeDispatchRow {
   id: string;
   user_id: string;
   status: HomeDispatchStatus;
   prompt: string;
   attachments_json: string;
-  draft: number;
   ephemeral_chat_id: string | null;
   temp_dir: string | null;
   ephemeral_host_json: string | null;
@@ -264,7 +244,6 @@ function mapRow(row: PersistedHomeDispatchRow): StoredHomeDispatch {
       status: row.status,
       prompt: row.prompt,
       attachments: parseJsonArray<MessageAttachment>(row.attachments_json),
-      ...(row.draft === 1 ? { draft: true } : {}),
       originClientId: row.origin_client_id,
       delegatedChats: parseJsonArray<HomeDispatchDelegatedChat>(row.delegated_chats_json),
       actions: parseJsonArray<HomeDispatchActionSummary>(row.actions_json),
@@ -284,7 +263,6 @@ export async function insertHomeDispatch(input: {
   userId: string;
   prompt: string;
   attachments: MessageAttachment[];
-  draft?: boolean;
   originClientId: string | null;
   status?: HomeDispatchStatus;
   createdAt?: string;
@@ -297,7 +275,6 @@ export async function insertHomeDispatch(input: {
 }, executor?: SqlExecutor): Promise<StoredHomeDispatch> {
   const now = input.createdAt ?? new Date().toISOString();
   const status: HomeDispatchStatus = input.status ?? "routing";
-  const draft = input.draft === true;
   const ephemeralChatId = input.ephemeralChatId ?? null;
   const tempDir = input.tempDir ?? null;
   const ephemeralHostBinding = input.ephemeralHostBinding ?? null;
@@ -308,13 +285,13 @@ export async function insertHomeDispatch(input: {
   await db.run(
     `
       INSERT INTO home_dispatches (
-        id, user_id, status, prompt, attachments_json, draft,
+        id, user_id, status, prompt, attachments_json,
         ephemeral_chat_id, temp_dir, ephemeral_host_json, pending_remote_release_json, origin_client_id,
         delegated_chats_json, actions_json, workspace_choices_json,
         fallback_to_quick_chat, is_transient_single_chat, error_message,
         created_at, updated_at, completed_at, dismissed_at
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, '[]', '[]', '[]', 0, 0, NULL, $12, $12, $13, $14)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '[]', '[]', '[]', 0, 0, NULL, $11, $11, $12, $13)
     `,
     [
       input.id,
@@ -322,7 +299,6 @@ export async function insertHomeDispatch(input: {
       status,
       input.prompt,
       JSON.stringify(input.attachments),
-      draft ? 1 : 0,
       ephemeralChatId,
       tempDir,
       ephemeralHostBinding ? JSON.stringify(ephemeralHostBinding) : null,
@@ -344,7 +320,6 @@ export async function insertHomeDispatch(input: {
       status,
       prompt: input.prompt,
       attachments: input.attachments,
-      ...(draft ? { draft: true } : {}),
       originClientId: input.originClientId,
       delegatedChats: [],
       actions: [],
