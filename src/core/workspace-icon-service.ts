@@ -8,7 +8,6 @@ import type { LookupAddress } from "node:dns";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { request as httpRequest, type IncomingMessage, type RequestOptions } from "node:http";
 import { request as httpsRequest } from "node:https";
-import pngToIco from "png-to-ico";
 import { PNG, type PNGWithMetadata } from "pngjs";
 import {
   WORKSPACE_ICON_MAX_BYTES,
@@ -61,7 +60,7 @@ const ICON_CANDIDATE_GIT_ARGS = [
 const AUTOMATIC_ICON_TIMEOUT_MS = 5_000;
 const MAX_PNG_DIMENSION = 8192;
 const MAX_PNG_PIXELS = 4_194_304;
-const PNG_ICON_CANVAS_SIZE = 256;
+const PNG_ICON_ICO_SIZES = [16, 32, 48, 256] as const;
 const WORKSPACE_ICON_URL_TIMEOUT_MS = 5_000;
 const WORKSPACE_ICON_URL_MAX_REDIRECTS = 3;
 export const WORKSPACE_ICON_MULTIPART_BODY_LIMIT = WORKSPACE_ICON_MAX_BYTES + 32 * 1024;
@@ -187,22 +186,22 @@ function decodePng(content: Uint8Array): PNGWithMetadata {
   }
 }
 
-function fitPngToSquare(source: PNGWithMetadata): Buffer {
+function fitPngToSquare(source: PNGWithMetadata, canvasSize: number): Buffer {
   const output = new PNG({
-    width: PNG_ICON_CANVAS_SIZE,
-    height: PNG_ICON_CANVAS_SIZE,
+    width: canvasSize,
+    height: canvasSize,
     colorType: 6,
     inputColorType: 6,
     inputHasAlpha: true,
   });
   const scale = Math.min(
-    PNG_ICON_CANVAS_SIZE / source.width,
-    PNG_ICON_CANVAS_SIZE / source.height,
+    canvasSize / source.width,
+    canvasSize / source.height,
   );
   const drawWidth = Math.max(1, Math.round(source.width * scale));
   const drawHeight = Math.max(1, Math.round(source.height * scale));
-  const offsetX = Math.floor((PNG_ICON_CANVAS_SIZE - drawWidth) / 2);
-  const offsetY = Math.floor((PNG_ICON_CANVAS_SIZE - drawHeight) / 2);
+  const offsetX = Math.floor((canvasSize - drawWidth) / 2);
+  const offsetY = Math.floor((canvasSize - drawHeight) / 2);
 
   for (let y = 0; y < drawHeight; y++) {
     const sourceY = Math.max(
@@ -233,7 +232,7 @@ function fitPngToSquare(source: PNGWithMetadata): Buffer {
         (y1 * source.width + x1) * 4,
       ];
       const destinationOffset = (
-        (offsetY + y) * PNG_ICON_CANVAS_SIZE + offsetX + x
+        (offsetY + y) * canvasSize + offsetX + x
       ) * 4;
       let alpha = 0;
       for (let index = 0; index < weights.length; index++) {
@@ -258,11 +257,47 @@ function fitPngToSquare(source: PNGWithMetadata): Buffer {
   return PNG.sync.write(output);
 }
 
-async function normalizePngToIco(content: Uint8Array): Promise<Uint8Array> {
+function encodePngsToIco(
+  entries: ReadonlyArray<{ size: number; png: Uint8Array }>,
+): Uint8Array {
+  const headerAndDirLength = 6 + entries.length * 16;
+  let totalLength = headerAndDirLength;
+  for (const entry of entries) {
+    totalLength += entry.png.byteLength;
+  }
+  const ico = new Uint8Array(totalLength);
+  const view = new DataView(ico.buffer, ico.byteOffset, ico.byteLength);
+  view.setUint16(0, 0, true);
+  view.setUint16(2, 1, true);
+  view.setUint16(4, entries.length, true);
+
+  let dataOffset = headerAndDirLength;
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index]!;
+    const dirOffset = 6 + index * 16;
+    const dimension = entry.size >= 256 ? 0 : entry.size;
+    ico[dirOffset] = dimension;
+    ico[dirOffset + 1] = dimension;
+    ico[dirOffset + 2] = 0;
+    ico[dirOffset + 3] = 0;
+    view.setUint16(dirOffset + 4, 1, true);
+    view.setUint16(dirOffset + 6, 32, true);
+    view.setUint32(dirOffset + 8, entry.png.byteLength, true);
+    view.setUint32(dirOffset + 12, dataOffset, true);
+    ico.set(entry.png, dataOffset);
+    dataOffset += entry.png.byteLength;
+  }
+  return ico;
+}
+
+function normalizePngToIco(content: Uint8Array): Uint8Array {
   const png = decodePng(content);
   try {
-    const ico = await pngToIco(fitPngToSquare(png));
-    return validateIco(new Uint8Array(ico));
+    const entries = PNG_ICON_ICO_SIZES.map((size) => ({
+      size,
+      png: fitPngToSquare(png, size),
+    }));
+    return validateIco(encodePngsToIco(entries));
   } catch (error) {
     if (error instanceof DomainError) {
       throw error;
@@ -962,7 +997,7 @@ export async function initializeWorkspaceIcon(
     try {
       if (!await isRegularRepositoryFile(executor, repository, path, signal)) continue;
       const candidate = await readCandidate(executor, repository, path, signal);
-      icon = await normalizeCandidateIcon(candidate);
+      icon = normalizeCandidateIcon(candidate);
     } catch (error) {
       signal.throwIfAborted();
       const code = error instanceof DomainError ? error.code : "";
@@ -990,11 +1025,11 @@ export async function previewWorkspaceIconCandidate(
   return await readCandidate(executor, workspace.directory, relativePath, signal);
 }
 
-async function normalizeCandidateIcon(
+function normalizeCandidateIcon(
   candidate: WorkspaceIconCandidateContent,
-): Promise<WorkspaceIconContent> {
+): WorkspaceIconContent {
   if (candidate.mimeType === "image/png") {
-    return { mimeType: "image/x-icon", content: await normalizePngToIco(candidate.content) };
+    return { mimeType: "image/x-icon", content: normalizePngToIco(candidate.content) };
   }
   return { mimeType: candidate.mimeType, content: candidate.content };
 }
@@ -1004,7 +1039,7 @@ export async function selectWorkspaceIconCandidate(
   path: string,
   signal?: AbortSignal,
 ): Promise<WorkspaceIconMetadata> {
-  const icon = await normalizeCandidateIcon(await previewWorkspaceIconCandidate(workspace, path, signal));
+  const icon = normalizeCandidateIcon(await previewWorkspaceIconCandidate(workspace, path, signal));
   return await saveWorkspaceIcon(workspace.id, icon.mimeType, icon.content);
 }
 
@@ -1013,7 +1048,7 @@ export async function selectWorkspaceIconUrl(
   url: string,
   signal?: AbortSignal,
 ): Promise<WorkspaceIconMetadata> {
-  const icon = await normalizeCandidateIcon(await fetchWorkspaceIconFromUrl(url, signal));
+  const icon = normalizeCandidateIcon(await fetchWorkspaceIconFromUrl(url, signal));
   return await saveWorkspaceIcon(workspace.id, icon.mimeType, icon.content);
 }
 
@@ -1035,7 +1070,7 @@ export async function uploadWorkspaceIcon(
     throw invalidIcon();
   }
   const iconContent = mimeType === "image/png"
-    ? await normalizePngToIco(content)
+    ? normalizePngToIco(content)
     : validateIconContent(content, mimeType);
   const savedMimeType = mimeType === "image/png" ? "image/x-icon" : mimeType;
   return await saveWorkspaceIcon(workspace.id, savedMimeType, iconContent);
