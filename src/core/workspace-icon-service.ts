@@ -186,6 +186,55 @@ function decodePng(content: Uint8Array): PNGWithMetadata {
   }
 }
 
+interface AxisSample {
+  readonly index: number;
+  readonly weight: number;
+}
+
+function buildAxisSamples(sourceLength: number, targetLength: number): AxisSample[][] {
+  const samples: AxisSample[][] = new Array(targetLength);
+  if (targetLength < sourceLength) {
+    const scale = sourceLength / targetLength;
+    for (let target = 0; target < targetLength; target++) {
+      const start = target * scale;
+      const end = (target + 1) * scale;
+      const first = Math.max(0, Math.floor(start));
+      const last = Math.min(sourceLength - 1, Math.ceil(end) - 1);
+      const axis: AxisSample[] = [];
+      let total = 0;
+      for (let index = first; index <= last; index++) {
+        const overlap = Math.min(index + 1, end) - Math.max(index, start);
+        if (overlap > 0) {
+          axis.push({ index, weight: overlap });
+          total += overlap;
+        }
+      }
+      samples[target] = axis.map((entry) => ({
+        index: entry.index,
+        weight: entry.weight / total,
+      }));
+    }
+    return samples;
+  }
+
+  for (let target = 0; target < targetLength; target++) {
+    const sourcePosition = Math.max(
+      0,
+      Math.min(sourceLength - 1, (target + 0.5) * sourceLength / targetLength - 0.5),
+    );
+    const first = Math.floor(sourcePosition);
+    const second = Math.min(sourceLength - 1, first + 1);
+    const secondWeight = sourcePosition - first;
+    samples[target] = first === second || secondWeight === 0
+      ? [{ index: first, weight: 1 }]
+      : [
+          { index: first, weight: 1 - secondWeight },
+          { index: second, weight: secondWeight },
+        ];
+  }
+  return samples;
+}
+
 function fitPngToSquare(source: PNGWithMetadata, canvasSize: number): Buffer {
   const output = new PNG({
     width: canvasSize,
@@ -202,56 +251,43 @@ function fitPngToSquare(source: PNGWithMetadata, canvasSize: number): Buffer {
   const drawHeight = Math.max(1, Math.round(source.height * scale));
   const offsetX = Math.floor((canvasSize - drawWidth) / 2);
   const offsetY = Math.floor((canvasSize - drawHeight) / 2);
+  const xSamples = buildAxisSamples(source.width, drawWidth);
+  const ySamples = buildAxisSamples(source.height, drawHeight);
 
   for (let y = 0; y < drawHeight; y++) {
-    const sourceY = Math.max(
-      0,
-      Math.min(source.height - 1, (y + 0.5) * source.height / drawHeight - 0.5),
-    );
-    const y0 = Math.floor(sourceY);
-    const y1 = Math.min(source.height - 1, y0 + 1);
-    const weightY = sourceY - y0;
+    const rowSamples = ySamples[y]!;
     for (let x = 0; x < drawWidth; x++) {
-      const sourceX = Math.max(
-        0,
-        Math.min(source.width - 1, (x + 0.5) * source.width / drawWidth - 0.5),
-      );
-      const x0 = Math.floor(sourceX);
-      const x1 = Math.min(source.width - 1, x0 + 1);
-      const weightX = sourceX - x0;
-      const weights = [
-        (1 - weightX) * (1 - weightY),
-        weightX * (1 - weightY),
-        (1 - weightX) * weightY,
-        weightX * weightY,
-      ];
-      const sourceOffsets = [
-        (y0 * source.width + x0) * 4,
-        (y0 * source.width + x1) * 4,
-        (y1 * source.width + x0) * 4,
-        (y1 * source.width + x1) * 4,
-      ];
+      const colSamples = xSamples[x]!;
+      let alpha = 0;
+      let red = 0;
+      let green = 0;
+      let blue = 0;
+      for (const row of rowSamples) {
+        const rowOffset = row.index * source.width;
+        for (const col of colSamples) {
+          const weight = row.weight * col.weight;
+          const pixelOffset = (rowOffset + col.index) * 4;
+          const pixelAlpha = weight * source.data[pixelOffset + 3]! / 255;
+          alpha += pixelAlpha;
+          red += pixelAlpha * source.data[pixelOffset]!;
+          green += pixelAlpha * source.data[pixelOffset + 1]!;
+          blue += pixelAlpha * source.data[pixelOffset + 2]!;
+        }
+      }
       const destinationOffset = (
         (offsetY + y) * canvasSize + offsetX + x
       ) * 4;
-      let alpha = 0;
-      for (let index = 0; index < weights.length; index++) {
-        alpha += weights[index]! * source.data[sourceOffsets[index]! + 3]! / 255;
+      if (alpha === 0) {
+        output.data[destinationOffset] = 0;
+        output.data[destinationOffset + 1] = 0;
+        output.data[destinationOffset + 2] = 0;
+        output.data[destinationOffset + 3] = 0;
+      } else {
+        output.data[destinationOffset] = Math.min(255, Math.round(red / alpha));
+        output.data[destinationOffset + 1] = Math.min(255, Math.round(green / alpha));
+        output.data[destinationOffset + 2] = Math.min(255, Math.round(blue / alpha));
+        output.data[destinationOffset + 3] = Math.min(255, Math.round(alpha * 255));
       }
-      for (let channel = 0; channel < 3; channel++) {
-        let premultiplied = 0;
-        for (let index = 0; index < weights.length; index++) {
-          const pixelOffset = sourceOffsets[index]!;
-          premultiplied += weights[index]!
-            * source.data[pixelOffset + channel]!
-            * source.data[pixelOffset + 3]!
-            / 255;
-        }
-        output.data[destinationOffset + channel] = alpha === 0
-          ? 0
-          : Math.round(premultiplied / alpha);
-      }
-      output.data[destinationOffset + 3] = Math.round(alpha * 255);
     }
   }
   return PNG.sync.write(output);
