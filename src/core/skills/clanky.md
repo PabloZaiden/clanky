@@ -84,13 +84,20 @@ spills a large result (over 200 KB) to a session artifact and returns an
 
 ## Replies
 
-Use `clanky_html_render` when available for requested visuals or charts
-that communicate better than prose. Follow its layout and theme contract.
-Preview locally at phone and desktop widths when possible. Otherwise review
-the source and publish without claiming visual inspection. An illustration
-does not validate an application. A screenshot on disk is not publication.
-Edit the file for revisions and publish its path once.
-Do not repeat the artifact in text. For a reusable image, provide a PNG.
+To show standalone images, screenshots, or videos (`.mp4`, `.m4v`, `.webm`)
+from the execution host, embed them directly in Markdown using an absolute
+file path (for example `![screenshot](/abs/path/image.png)` or
+`![demo](/abs/path/video.mp4)`). Referenced files load live from disk while
+they remain on the host.
+
+Use `clanky_html_render` when available for requested interactive visuals,
+charts, or composed layouts that communicate better than prose. Follow its
+layout and theme contract. Preview locally at phone and desktop widths when
+possible. Otherwise review the source and publish without claiming visual
+inspection. An illustration does not validate an application. Saving an HTML
+file on disk is not publication. Edit the file for revisions and publish its
+path once. Do not repeat the artifact in text. For a reusable image, provide
+a PNG.
 
 ## Notifications
 
