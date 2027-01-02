@@ -14,6 +14,11 @@ import type { ControlGrant } from "./control-authority";
 import { closeCommandExecutor } from "./command-executor";
 import { executionHostService } from "./execution-host-service";
 import { executeAgentModuleOnHost } from "./agent-profile-loader";
+import {
+  AUTOMATION_RUN_INSPECT_TOOL_DEFINITION,
+  AUTOMATION_RUN_INSPECT_TOOL_NAME,
+  executeAutomationRunInspect,
+} from "./automation-run-inspect-tool";
 import { workspaceMcpService } from "./workspace-mcp-service";
 
 export interface AgentCatalog {
@@ -452,21 +457,28 @@ export function createDirectHostAgentControlConnection(
   bundle: ChatAgentBundle,
 ): ControlToolConnection {
   const chatId = chat.config.id;
+  const hasAutomationRun = Boolean(chat.config.agentProfile?.automationRunId);
   return {
     request: async (request, signal) => {
       const catalog = await buildChatAgentCatalogFromBundle(chatId, bundle, undefined);
       if (request.operation === "list") {
         return {
-          tools: Array.from(catalog.custom, ([name, tool]) => ({
-            name,
-            description: tool.description,
-            inputSchema: tool.input,
-          })),
+          tools: [
+            ...Array.from(catalog.custom, ([name, tool]) => ({
+              name,
+              description: tool.description,
+              inputSchema: tool.input,
+            })),
+            ...(hasAutomationRun ? [AUTOMATION_RUN_INSPECT_TOOL_DEFINITION] : []),
+          ],
           ...(catalog.providerTools ? { providerTools: catalog.providerTools } : {}),
           ...(catalog.skills ? { skills: catalog.skills } : {}),
         };
       }
       if (request.operation === "call") {
+        if (hasAutomationRun && request.name === AUTOMATION_RUN_INSPECT_TOOL_NAME) {
+          return await executeAutomationRunInspect(chatId, request.input);
+        }
         const tool = catalog.custom.get(request.name);
         if (!tool) {
           throw new DomainError("control_tool_unavailable", "This tool is outside the authorized catalog.");

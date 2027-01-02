@@ -208,8 +208,9 @@ export function ComposeChatView({
     setSelectedModel("");
     setUseChatNameAsBranch(false);
     setUseSelectedBranchForWorktree(false);
-    const branch = automationLink?.back["branch"];
-    const repository = automationLink?.back["repository"];
+    const backRoute = automationLink?.back ?? initialAgentRun?.back;
+    const branch = backRoute?.["branch"];
+    const repository = backRoute?.["repository"];
     if (branch && repository && multiGit) {
       setGroupBases({ workspaceId: selectedWorkspace.id, value: [{ repository, ref: branch }] });
     }

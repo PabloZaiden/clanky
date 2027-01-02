@@ -21,15 +21,12 @@ import type {
 } from "@/shared/agent-profile";
 import type { ModelConfig } from "@/shared/model";
 import type { Workspace } from "@/shared/workspace";
-import {
-  COMBINED_CUSTOM_AGENT_INSTRUCTIONS_MAX_LENGTH,
-  composeCustomAgentInstructions,
-} from "@/shared/agent-instructions";
 import { loadAutomationRun, loadAutomationRunFiles } from "@/persistence/automations";
 import { loadChatAgentBundle } from "@/persistence/chat-agent-bundles";
 import { requireExecutionOwnerUserId } from "../context/user-context";
 import { DomainError, isDomainError } from "../domain/domain-error";
 import {
+  buildAutomationRunFollowUpPrompt,
   compileAgentManifest,
   compileAutomationAsAgent,
   mergeToolPolicies,
@@ -62,7 +59,6 @@ const PACKAGE_SOURCE_FILE = /\.(?:[mc]?ts|json|md|txt|prompt|schema|ya?ml)$/i;
 const MAX_SINGLE_FILE_BYTES = 512 * 1024;
 const MAX_PACKAGE_FILES = 200;
 const MAX_SECTION_CHARS = 64 * 1024;
-const MAX_RUN_CONTEXT_TOTAL_CHARS = 48 * 1024;
 const MAX_SKILL_FILES = 64;
 const CONTEXT_MODULE_TIMEOUT_MS = 60_000;
 
@@ -76,33 +72,6 @@ function compileManifestOrThrow<T>(fn: () => T): T {
   } catch (error) {
     if (isDomainError(error)) throw error;
     throw invalidConfig(error instanceof Error ? error.message : String(error));
-  }
-}
-
-/**
- * Validate that the composed custom instructions (including workspace/chat instructions if supplied)
- * fit within `COMBINED_CUSTOM_AGENT_INSTRUCTIONS_MAX_LENGTH` so Mesh workers never reject the session at start.
- */
-export function assertBundleInstructionsWithinLimit(
-  bundle: ChatAgentBundle,
-  extra?: {
-    userInstructions?: string | null;
-    workspaceInstructions?: string | null;
-    automationContext?: Chat["config"]["automationContext"];
-    agentProfile?: Pick<ChatAgentProfile, "name" | "description">;
-  },
-): void {
-  const composed = composeCustomAgentInstructions({
-    userInstructions: extra?.userInstructions,
-    workspaceInstructions: extra?.workspaceInstructions,
-    automationContext: extra?.automationContext,
-    agentProfile: extra?.agentProfile,
-    agentBundle: bundle,
-  });
-  if (composed && composed.length > COMBINED_CUSTOM_AGENT_INSTRUCTIONS_MAX_LENGTH) {
-    throw invalidConfig(
-      `Combined agent instructions (${composed.length} chars) exceed the maximum allowed length (${COMBINED_CUSTOM_AGENT_INSTRUCTIONS_MAX_LENGTH} chars). Reduce prompt or preloaded context size.`,
-    );
   }
 }
 
@@ -453,61 +422,75 @@ async function loadScopedSkills(
   }
 }
 
+function serializedCharCount(value: unknown): number {
+  if (value === undefined) return 0;
+  try {
+    return JSON.stringify(value)?.length ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
 function buildAutomationRunContextSections(
   run: AutomationRun,
   stepId?: string,
-  maxTotalChars = MAX_RUN_CONTEXT_TOTAL_CHARS,
 ): AgentContextSection[] {
-  const sections: AgentContextSection[] = [];
-  let remaining = maxTotalChars;
-  const pushBudgeted = (label: string, rawContent: string) => {
-    if (remaining <= 256) return;
-    const budget = Math.min(MAX_SECTION_CHARS, remaining);
-    const content = truncateText(rawContent, budget);
-    sections.push({ label, content });
-    remaining = Math.max(0, remaining - content.length);
-  };
+  const defById = new Map(run.configSnapshot.definition.steps.map((step) => [step.id, step]));
+  const customToolNames = Object.keys(run.configSnapshot.definition.customTools ?? {}).map((id) => `custom_${id}`);
+  const runInputKeys = Object.keys(run.trace.inputs ?? {});
+  const runInputsChars = serializedCharCount(run.trace.inputs);
+
+  const stepLines = run.trace.steps.map((row) => {
+    const def = defById.get(row.stepId);
+    const kind = def?.kind ?? (row.chatId ? "agent" : "code");
+    const focused = stepId && (row.key === stepId || row.stepId === stepId);
+    const payload = row.output ?? row.submitted;
+    const inputChars = serializedCharCount(row.input);
+    const outputChars = serializedCharCount(payload);
+    const logCount = run.logs.filter((entry) => {
+      const key = entry.details?.["stepKey"];
+      return key === row.key || key === `${row.key}:contextModule`;
+    }).length;
+    const meta: string[] = [kind, `status: ${row.status}`];
+    if (inputChars > 0) meta.push(`input: ${inputChars} chars`);
+    if (outputChars > 0) meta.push(`output: ${outputChars} chars`);
+    if (row.chatId) meta.push("agent transcript");
+    if (logCount > 0) meta.push(`logs: ${logCount}`);
+    if (row.error) meta.push(`error: ${truncateText(row.error.replace(/\s+/g, " "), 160)}`);
+    return `- \`${row.key}\`${focused ? " *(focused)*" : ""} — **${row.name}** (${meta.join(" · ")})`;
+  });
+
+  const focusedRow = stepId
+    ? run.trace.steps.find((row) => row.key === stepId || row.stepId === stepId)
+    : undefined;
 
   const summaryLines = [
     `Automation: ${run.configSnapshot.name} (${run.automationId})`,
     `Run ID: ${run.id}`,
-    `Status: ${run.status}`,
-    ...(stepId ? [`Focused Step: ${stepId}`] : []),
+    `Status: ${run.status} (trigger: ${run.trigger})`,
+    `Working Directory: ${run.configSnapshot.directory}`,
+    ...(stepId ? [`Focused Step: ${focusedRow ? `${focusedRow.name} (\`${focusedRow.key}\`, status: ${focusedRow.status})` : stepId}`] : []),
     ...(run.startedAt ? [`Started: ${run.startedAt}`] : []),
     ...(run.completedAt ? [`Completed: ${run.completedAt}`] : []),
     ...(run.error ? [`Run Error: ${run.error.message}`] : []),
+    ...(customToolNames.length > 0 ? [`Automation Custom Tools: ${customToolNames.join(", ")}`] : []),
+    `Run Inputs: ${runInputKeys.length > 0 ? `${runInputKeys.length} key(s) (${runInputKeys.join(", ")}) — ${runInputsChars} chars` : "none"} (not preloaded; fetch on demand)`,
+    ...(stepLines.length > 0 ? ["", `Execution Steps (${stepLines.length}):`, ...stepLines] : []),
     "",
-    "Run Inputs:",
-    "```json",
-    truncateText(JSON.stringify(run.trace.inputs, null, 2), Math.min(16 * 1024, Math.max(1024, Math.floor(maxTotalChars / 3)))),
-    "```",
+    "How to inspect this run on demand (inputs and outputs are not preloaded because they can be large):",
+    "- Run inputs: call `clanky_inspect_automation_run` with `{ \"view\": \"inputs\" }` (supports `offset` / `maxChars` pagination).",
+    "- Step input, output, definition/prompt, or logs: call `clanky_inspect_automation_run` with `{ \"view\": \"step\", \"step\": \"<step-key>\", \"field\": \"output\" }` (or `\"input\"`, `\"definition\"`, `\"logs\"`, `\"all\"`; supports `offset` / `maxChars`).",
+    "- Full run or step logs: call `clanky_inspect_automation_run` with `{ \"view\": \"logs\" }` (optional `step`, `offset`, `limit`).",
+    "- Agent step conversation transcript: call `clanky_inspect_automation_run` with `{ \"view\": \"step_messages\", \"step\": \"<step-key>\" }` (supports `offset` / `limit`).",
+    "- Frozen automation package files (prompts, scripts, `automation.json`): call `clanky_inspect_automation_run` with `{ \"view\": \"files\" }` to list or pass `filePath` to read.",
   ];
-  pushBudgeted(`Automation Run: ${run.configSnapshot.name}`, summaryLines.join("\n"));
 
-  const matchingRows = stepId
-    ? run.trace.steps.filter((row) => row.key === stepId || row.stepId === stepId)
-    : [];
-  const otherRows = stepId
-    ? run.trace.steps.filter(
-      (row) => row.key !== stepId && row.stepId !== stepId && (row.status === "completed" || row.status === "reused"),
-    )
-    : run.trace.steps;
-  // Prioritize the focused step so its output stays intact even in large runs.
-  const orderedSteps = [...matchingRows, ...otherRows];
-
-  for (const row of orderedSteps) {
-    const payload = row.output ?? row.submitted;
-    if (payload === undefined && !row.error) continue;
-    const parts = [`Step: ${row.name} (${row.key}) — Status: ${row.status}`];
-    if (row.error) parts.push(`Error: ${row.error}`);
-    if (payload !== undefined) {
-      const perStepLimit = Math.min(MAX_SECTION_CHARS, Math.max(1024, Math.floor(remaining * 0.75)));
-      parts.push("Output:\n```json\n" + truncateText(JSON.stringify(payload, null, 2), perStepLimit) + "\n```");
-    }
-    pushBudgeted(`Step Result: ${row.name} (${row.key})`, parts.join("\n\n"));
-  }
-
-  return sections;
+  return [
+    {
+      label: `Automation Run Overview: ${run.configSnapshot.name}`,
+      content: summaryLines.join("\n"),
+    },
+  ];
 }
 
 function createDirectHostControlConnection(chatId: string): ExecutionControlConnection {
@@ -742,16 +725,25 @@ export async function resolveChatAgentProfile(
     const runFiles = await loadAutomationRunFiles(run.id);
     if (Object.hasOwn(runFiles, "automation.json")) {
       compiled = compileManifestOrThrow(() =>
-        compileAutomationAsAgent(runFiles, { stepId: definitionStepId }),
+        compileAutomationAsAgent(runFiles, { stepId: definitionStepId, forRunFollowUp: true }),
       );
     } else {
       if (input.automationStep && !matchedTraceRow) {
         throw invalidConfig(`Unknown automation step "${input.automationStep}" in run ${run.id}.`);
       }
+      const focusedDef = definitionStepId
+        ? run.configSnapshot.definition.steps.find((step) => step.id === definitionStepId)
+        : undefined;
       compiled = {
         definition: {
           id: sanitizeAgentId(run.automationId),
           name: run.configSnapshot.name,
+          prompt: buildAutomationRunFollowUpPrompt({
+            automationName: run.configSnapshot.name,
+            focusedStep: focusedDef
+              ? { id: focusedDef.id, name: focusedDef.name }
+              : (matchedTraceRow ? { id: matchedTraceRow.key, name: matchedTraceRow.name } : undefined),
+          }),
           inheritInstructions: true,
           inheritSkills: true,
           files: {},
@@ -790,7 +782,12 @@ export async function resolveChatAgentProfile(
         : automationDef.steps.find((step) => step.kind === "agent");
       const promptParts = [
         savedStepBundle.prompt,
-        selectedStep?.prompt,
+        buildAutomationRunFollowUpPrompt({
+          automationName: run.configSnapshot.name,
+          focusedStep: definitionStepId && selectedStep
+            ? { id: selectedStep.id, name: selectedStep.name }
+            : undefined,
+        }),
         chatOverlay?.prompt,
       ].filter((part): part is string => Boolean(part?.trim()));
 
@@ -839,13 +836,7 @@ export async function resolveChatAgentProfile(
       };
     }
 
-    const existingSize = (compiled.definition.prompt?.length ?? 0)
-      + contextSections.reduce((sum, s) => sum + s.label.length + s.content.length + 16, 0);
-    const runContextBudget = Math.min(
-      MAX_RUN_CONTEXT_TOTAL_CHARS,
-      Math.max(4 * 1024, COMBINED_CUSTOM_AGENT_INSTRUCTIONS_MAX_LENGTH - existingSize - 8 * 1024),
-    );
-    contextSections.push(...buildAutomationRunContextSections(run, input.automationStep, runContextBudget));
+    contextSections.push(...buildAutomationRunContextSections(run, input.automationStep));
   } else if (input.path) {
     const loaded = await loadAgentPackageFromPath(executor, baseDirectory, input.path, {
       stepId: input.automationStep,
@@ -1002,7 +993,6 @@ export async function resolveChatAgentProfile(
     inheritInstructions: definition.inheritInstructions,
     inheritSkills: definition.inheritSkills,
   };
-  assertBundleInstructionsWithinLimit(bundle);
 
   return {
     profile,
@@ -1230,7 +1220,6 @@ export async function resolveAutomationStepAgent(options: {
     inheritInstructions,
     inheritSkills,
   };
-  assertBundleInstructionsWithinLimit(bundle);
 
   return {
     policy,

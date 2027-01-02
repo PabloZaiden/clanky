@@ -327,8 +327,8 @@ export function AutomationRunDetail({ automation, runId, history, historyOnly, i
           <div className="flex flex-wrap gap-2">
             {!readOnly && active && <Button size="sm" disabled={pendingStop} onClick={() => void stop()} icon={<StopCircleIcon />}>Stop run</Button>}
             {canStart && <Button size="sm" icon={<PlayIcon />} onClick={() => setRestart("")}>Start over</Button>}
-            {!readOnly && <Button size="sm" icon={<ChatIcon />} onClick={() => onNavigate(automationChatRoute(automation, runId))}>Open in chat</Button>}
-            {!readOnly && <Button size="sm" icon={<ChatIcon />} onClick={() => onNavigate({ ...automationChatRoute(automation, runId), agentRun: "1" })}>Chat with context</Button>}
+            {!readOnly && <Button size="sm" icon={<ChatIcon />} onClick={() => onNavigate(automationChatRoute(automation, runId))}>Work on this automation</Button>}
+            {!readOnly && <Button size="sm" icon={<ChatIcon />} onClick={() => onNavigate({ ...automationChatRoute(automation, runId), agentRun: "1" })}>Work on this run</Button>}
             {origin && <Button size="sm" onClick={() => onNavigate({ view: "chat", chatId: origin, automationId: config.id, runId,
               ...(selectedKey ? { step: selectedKey } : {}) })}>Originating chat</Button>}
             {previousRunId && <Button size="sm" onClick={() => inspect(previousRunId)}>Previous run</Button>}
@@ -585,8 +585,8 @@ export function AutomationRunDetail({ automation, runId, history, historyOnly, i
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {canStart && <Button size="sm" onClick={() => setRestart(selectedStep.key)}>Run from here</Button>}
-                  {!readOnly && <Button size="sm" onClick={() => onNavigate(automationChatRoute(automation, runId, selectedStep.key))}>Open in chat</Button>}
-                  {!readOnly && <Button size="sm" onClick={() => onNavigate({ ...automationChatRoute(automation, runId, selectedStep.key), agentRun: "1" })}>Chat with context</Button>}
+                  {!readOnly && <Button size="sm" onClick={() => onNavigate(automationChatRoute(automation, runId, selectedStep.key))}>Work on this automation</Button>}
+                  {!readOnly && <Button size="sm" onClick={() => onNavigate({ ...automationChatRoute(automation, runId, selectedStep.key), agentRun: "1" })}>Work on this step</Button>}
                   {selectedStep.reusedFrom && <Button size="sm" onClick={() => inspect(selectedStep.reusedFrom!, selectedStep.key)}>View original result</Button>}
                   <FormatToggle raw={rawJson} onChange={setRawJson} />
                 </div>

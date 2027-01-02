@@ -196,12 +196,53 @@ export function mergeToolPolicies(
 }
 
 /**
+ * Union tool policies across sibling agent steps for a run-level interactive chat.
+ * Any tool permitted by at least one agent step remains permitted.
+ */
+function unionStepToolPolicies(
+  policies: Array<AutomationToolPolicy | undefined>,
+): AutomationToolPolicy | undefined {
+  if (policies.length === 0) return undefined;
+  const allRestricted = policies.every((p) => Boolean(p?.allow));
+  const allow = allRestricted
+    ? [...new Set(policies.flatMap((p) => [...(p?.allow ?? []), ...(p?.add ?? [])]))]
+    : undefined;
+  const addItems = !allRestricted
+    ? [...new Set(policies.flatMap((p) => p?.add ?? []))]
+    : [];
+  const denyLists = policies.map((p) => new Set(p?.deny ?? []));
+  const commonDeny = denyLists.length > 0
+    ? [...denyLists[0]!].filter((tool) => denyLists.every((set) => set.has(tool)))
+    : [];
+  if (!allow && addItems.length === 0 && commonDeny.length === 0) return undefined;
+  return {
+    ...(allow ? { allow } : {}),
+    ...(addItems.length > 0 ? { add: addItems } : {}),
+    ...(commonDeny.length > 0 ? { deny: commonDeny } : {}),
+  };
+}
+
+export function buildAutomationRunFollowUpPrompt(options: {
+  automationName: string;
+  focusedStep?: { id: string; name: string };
+}): string {
+  const scope = options.focusedStep
+    ? `focused on step "${options.focusedStep.name}" (${options.focusedStep.id}) from an existing run of the "${options.automationName}" automation`
+    : `continuing from an existing run of the "${options.automationName}" automation`;
+  return [
+    `You are in an interactive follow-up conversation ${scope}.`,
+    "Treat this chat as a new interactive step in that automation's execution context: you share its workspace, tools, custom tools, and skills, and you can build on the run's results or execute follow-up actions with the user.",
+    "Use `clanky_inspect_automation_run` whenever you need full run inputs, any step's inputs/outputs/prompt/definition/logs, an agent step's conversation transcript, or files from the run's frozen automation snapshot.",
+  ].join(" ");
+}
+
+/**
  * Derive an interactive `CompiledAgentConfig` from an `automation.json` package,
  * optionally scoped to a specific step and applying any `chat` overlay.
  */
 export function compileAutomationAsAgent(
   files: Record<string, string>,
-  options?: { stepId?: string },
+  options?: { stepId?: string; forRunFollowUp?: boolean },
 ): CompiledAgentConfig {
   const automation: AutomationDefinition = compileAutomation(files);
   const selectedStep = options?.stepId
@@ -211,15 +252,19 @@ export function compileAutomationAsAgent(
     throw new Error(`Unknown automation step "${options.stepId}" in "${automation.id}"`);
   }
   const agentSteps = automation.steps.filter((step) => step.kind === "agent");
-  const primaryStep = selectedStep?.kind === "agent"
-    ? selectedStep
+  const primaryStep = selectedStep
+    ? (selectedStep.kind === "agent" ? selectedStep : undefined)
     : agentSteps.length === 1
       ? agentSteps[0]
       : undefined;
 
-  // Combine prompts from selected step or all agent steps, plus optional chat overlay.
   const promptParts: string[] = [];
-  if (primaryStep?.prompt) {
+  if (options?.forRunFollowUp) {
+    promptParts.push(buildAutomationRunFollowUpPrompt({
+      automationName: automation.name,
+      focusedStep: selectedStep ? { id: selectedStep.id, name: selectedStep.name } : undefined,
+    }));
+  } else if (primaryStep?.prompt) {
     promptParts.push(primaryStep.prompt);
   } else if (!selectedStep && agentSteps.length > 1) {
     promptParts.push(
@@ -238,24 +283,29 @@ export function compileAutomationAsAgent(
   if (primaryStep?.tools) {
     policy = primaryStep.tools;
   } else if (!selectedStep && agentSteps.length > 1) {
-    for (const step of agentSteps) {
-      if (step.tools) policy = mergeToolPolicies(policy, step.tools);
-    }
+    policy = unionStepToolPolicies(agentSteps.map((step) => step.tools));
   }
   if (automation.chat?.tools) {
     policy = mergeToolPolicies(policy, automation.chat.tools);
   }
 
-  const contextFiles = [
+  const stepContextFiles = primaryStep
+    ? (primaryStep.contextFiles ?? [])
+    : (!selectedStep ? agentSteps.flatMap((step) => step.contextFiles ?? []) : []);
+  const stepSkills = primaryStep
+    ? (primaryStep.skills ?? [])
+    : (!selectedStep ? agentSteps.flatMap((step) => step.skills ?? []) : []);
+
+  const contextFiles = [...new Set([
     ...(automation.contextFiles ?? []),
-    ...(primaryStep?.contextFiles ?? []),
+    ...stepContextFiles,
     ...(automation.chat?.contextFiles ?? []),
-  ];
-  const skills = [
+  ])];
+  const skills = [...new Set([
     ...(automation.skills ?? []),
-    ...(primaryStep?.skills ?? []),
+    ...stepSkills,
     ...(automation.chat?.skills ?? []),
-  ];
+  ])];
 
   const contextModule = (automation.chat?.contextModule ?? primaryStep?.contextModule ?? automation.contextModule)
     ?.replace(/^\.\//, "");

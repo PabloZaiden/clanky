@@ -5,8 +5,6 @@ import type { ChatConfig } from "./chat";
 export const AGENT_INSTRUCTIONS_MAX_LENGTH = 50_000;
 export const AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE =
   "Instructions must be 50,000 characters or fewer.";
-export const COMBINED_CUSTOM_AGENT_INSTRUCTIONS_MAX_LENGTH =
-  AGENT_INSTRUCTIONS_MAX_LENGTH * 2 + 256;
 
 export function composeCustomAgentInstructions(options: {
   userInstructions?: string | null;
@@ -48,10 +46,7 @@ export function composeCustomAgentInstructions(options: {
   const origin = JSON.stringify(options.automationContext).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
   const prefix = "Opened from Clanky automation: ";
   const suffix = custom ? `\n\n${custom}` : "";
-  // Keep the full reference available through the current chat if it cannot fit over Mesh.
-  const reference = prefix.length + origin.length + suffix.length <= COMBINED_CUSTOM_AGENT_INSTRUCTIONS_MAX_LENGTH
-    ? origin : "current chat automationContext";
-  return prefix + reference + suffix;
+  return prefix + origin + suffix;
 }
 
 export function buildAgentInstructions(options: {
