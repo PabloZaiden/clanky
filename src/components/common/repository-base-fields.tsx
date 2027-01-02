@@ -4,16 +4,44 @@ import type { Workspace } from "@/shared";
 import type { ChatRepositoryBaseSelection, WorkspaceRepository } from "@/shared/repository-group";
 import { apiRequest } from "../../lib/api-client";
 
+const MAX_REPOSITORY_CACHE_ENTRIES = 24;
+const workspaceRepositoryCache = new Map<string, WorkspaceRepository[]>();
+
+function writeWorkspaceRepositoryCache(key: string, repositories: WorkspaceRepository[]) {
+  workspaceRepositoryCache.delete(key);
+  workspaceRepositoryCache.set(key, repositories);
+  while (workspaceRepositoryCache.size > MAX_REPOSITORY_CACHE_ENTRIES) {
+    const oldest = workspaceRepositoryCache.keys().next().value;
+    if (oldest === undefined) break;
+    workspaceRepositoryCache.delete(oldest);
+  }
+}
+
 export function useWorkspaceRepositories(workspace?: Pick<Workspace, "id" | "directory" | "workspaceType"> | null, enabled = true) {
   const id = workspace?.id;
-  return useLiveQuery<WorkspaceRepository[]>({
+  const cacheKey = id && workspace?.directory ? `${id}\0${workspace.directory}` : undefined;
+  const query = useLiveQuery<WorkspaceRepository[]>({
     enabled: enabled && workspace?.workspaceType === "multi-git",
     deps: [id, workspace?.directory],
-    load: (signal) => apiRequest(`/api/git/repositories?${new URLSearchParams({ workspaceId: id ?? "" })}`, {
-      signal,
-      action: "Discover workspace repositories",
-    }),
+    load: async (signal) => {
+      const repositories = await apiRequest<WorkspaceRepository[]>(
+        `/api/git/repositories?${new URLSearchParams({ workspaceId: id ?? "" })}`,
+        {
+          signal,
+          action: "Discover workspace repositories",
+        },
+      );
+      if (cacheKey) writeWorkspaceRepositoryCache(cacheKey, repositories);
+      return repositories;
+    },
   });
+  const cached = enabled && workspace?.workspaceType === "multi-git" && cacheKey
+    ? workspaceRepositoryCache.get(cacheKey)
+    : undefined;
+  return {
+    ...query,
+    data: query.data ?? (!query.error ? cached : undefined),
+  };
 }
 
 function branchLabel(ref: string) {

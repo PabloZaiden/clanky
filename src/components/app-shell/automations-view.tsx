@@ -25,6 +25,19 @@ import { elapsed, runLabel, StepContract } from "./automation-values";
 
 type Navigate = (route: WebAppRoute) => void;
 
+const MAX_BRANCH_CACHE_ENTRIES = 24;
+const branchListCache = new Map<string, BranchInfo[]>();
+
+function writeBranchCache(key: string, branches: BranchInfo[]) {
+  branchListCache.delete(key);
+  branchListCache.set(key, branches);
+  while (branchListCache.size > MAX_BRANCH_CACHE_ENTRIES) {
+    const oldest = branchListCache.keys().next().value;
+    if (oldest === undefined) break;
+    branchListCache.delete(oldest);
+  }
+}
+
 function ContextPicker({ workspace, chats, route, onNavigate, showPrivateItems }: {
   workspace: Workspace;
   chats: readonly Chat[];
@@ -32,18 +45,27 @@ function ContextPicker({ workspace, chats, route, onNavigate, showPrivateItems }
   onNavigate: Navigate;
   showPrivateItems: boolean;
 }) {
+  const branchCacheKey = `${workspace.id}\0${workspace.directory}`;
   const branches = useLiveQuery({
     enabled: workspace.workspaceType === "git",
-    deps: [workspace.id],
-    load: signal => apiRequest<{ branches: BranchInfo[] }>(`/api/git/branches?workspaceId=${encodeURIComponent(workspace.id)}`,
-      { signal, action: "Load branches" }),
+    deps: [branchCacheKey],
+    load: async signal => {
+      const response = await apiRequest<{ branches: BranchInfo[] }>(
+        `/api/git/branches?workspaceId=${encodeURIComponent(workspace.id)}`,
+        { signal, action: "Load branches" },
+      );
+      writeBranchCache(branchCacheKey, response.branches);
+      return response;
+    },
   });
+  const cachedBranches = workspace.workspaceType === "git" ? branchListCache.get(branchCacheKey) : undefined;
+  const branchList = branches.data?.branches ?? (!branches.error ? cachedBranches : undefined);
   const repositories = useWorkspaceRepositories(workspace);
   const worktrees = chats.filter(({ config }) => config.workspaceId === workspace.id && config.scope === "workspace" &&
     !config.deletedAt && !getPrivateHidden(config, [workspace], showPrivateItems));
   const refs = workspace.workspaceType === "multi-git"
     ? repositories.data?.flatMap(repo => repo.refs.map(branch => ({ repository: repo.name, branch })))
-    : branches.data?.branches.flatMap(({ ref }) => ref ? [{ repository: "", branch: ref }] : []);
+    : branchList?.flatMap(({ ref }) => ref ? [{ repository: "", branch: ref }] : []);
   const target = { view: "automations", workspaceId: workspace.id };
   const selected = route["contextChatId"] ? `chat:${route["contextChatId"]}` : route["branch"]
     ? JSON.stringify([route["repository"] ?? "", route["branch"]]) : "";
@@ -229,7 +251,7 @@ export function AutomationsView({
       <DestinationBack label="Back to workspace" onBack={() => navigateWithinShell({ view: "workspace", workspaceId: workspace.id })} />
       {workspace.workspaceType !== "directory" && <ContextPicker key={workspace.id} workspace={workspace} chats={chats} route={route}
         onNavigate={navigateWithinShell} showPrivateItems={showPrivateItems} />}
-      {scoped && <Button icon={<RefreshIcon />} disabled={loading} onClick={() => void catalog.refreshContext()}>Refresh</Button>}
+      {scoped && <Button icon={<RefreshIcon />} disabled={catalog.refreshingContext} onClick={() => void catalog.refreshContext()}>Refresh</Button>}
       {!scoped && workspace.access !== "read" && !getPrivateHidden(workspace, [], showPrivateItems)
         && <AutomationSettings key={workspace.id} workspace={workspace} />}
       {issues.map((issue, i) => <ErrorState key={i} description={issue} />)}

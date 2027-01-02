@@ -34,6 +34,25 @@ export function automationExecutionPath({ config }: Automation) {
   return isManualSource(config.source) ? workspacePath(config.workspaceId) : automationPath(config.id);
 }
 
+interface ContextAutomationSnapshot {
+  key: string;
+  automations: Automation[];
+  issues: string[];
+}
+
+const MAX_CONTEXT_CACHE_ENTRIES = 24;
+const contextCache = new Map<string, ContextAutomationSnapshot>();
+
+function writeContextCache(entry: ContextAutomationSnapshot) {
+  contextCache.delete(entry.key);
+  contextCache.set(entry.key, entry);
+  while (contextCache.size > MAX_CONTEXT_CACHE_ENTRIES) {
+    const oldest = contextCache.keys().next().value;
+    if (oldest === undefined) break;
+    contextCache.delete(oldest);
+  }
+}
+
 export function useAutomations(route: WebAppRoute) {
   const detail = route.view === "automation" || route.view === "automation-run";
   const { workspaceId, contextChatId: chatId, branch, repository } = route;
@@ -43,13 +62,17 @@ export function useAutomations(route: WebAppRoute) {
     enabled: scoped,
     deps: [key],
     load: async signal => {
-      if (!workspaceId || Boolean(branch) === Boolean(chatId)) throw new Error("Choose a chat or a branch in this workspace.");
+      if (!workspaceId || !key || Boolean(branch) === Boolean(chatId)) throw new Error("Choose a chat or a branch in this workspace.");
       const result = await mutation<{ automations: Automation[]; issues: string[] }>(
         `${workspacePath(workspaceId)}/context`, "POST", "Read automation files", signal, { chatId, branch, repository });
-      return { key, ...result };
+      const snapshot = { key, ...result };
+      writeContextCache(snapshot);
+      return snapshot;
     },
   });
-  const current = scoped && key === context.data?.key ? context.data : undefined;
+  const cached = scoped && key ? contextCache.get(key) : undefined;
+  const fresh = scoped && key === context.data?.key ? context.data : undefined;
+  const current = fresh ?? (!context.error ? cached : undefined);
   const readStored = !scoped || route.view === "automation-run";
   const referencedId = detail && readStored ? route["automationId"] : undefined;
   const { data, loading, error, refresh, mutate } = useLiveQuery({
@@ -87,6 +110,7 @@ export function useAutomations(route: WebAppRoute) {
     scoped,
     issues: current?.issues ?? [],
     refreshContext: context.refresh,
+    refreshingContext: Boolean(scoped && context.loading),
     hasHistoryRecord: !scoped || data?.some(item => item.config.id === route["automationId"]) || route.view === "automation-run",
     loading: (scoped && !current && context.loading) || (readStored && loadingStored),
     error: scoped ? context.error?.message ?? null : error?.message ?? (lookup && referenced.error?.message) ?? null,

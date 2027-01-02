@@ -131,7 +131,7 @@ async function bindDependencies(config: AutomationConfig, source: AutomationSour
   config.source.revision = automationDigest([config.source.revision, dependencies]);
 }
 
-async function readContext(workspace: Workspace, request: AutomationContext) {
+async function readContext(workspace: Workspace, request: AutomationContext, mode: "list" | "verify") {
   const chat = "chatId" in request ? await chatManager.getChatSummary(request.chatId) : undefined;
   if ("chatId" in request && (!chat || chat.config.workspaceId !== workspace.id || chat.config.deletedAt || chat.config.scope !== "workspace")) {
     throw new DomainError("automation_source_unavailable", "Select a chat in this workspace.");
@@ -146,7 +146,7 @@ async function readContext(workspace: Workspace, request: AutomationContext) {
     includeLegacyDefault: true,
   }))?.model;
   await readAutomationSources(workspace, async listing => { listings.push(listing); },
-    "branch" in request ? request : { chat: chat! });
+    "branch" in request ? request : { chat: chat! }, { mode });
   async function build(listing: AutomationSourceListing, pkg: AutomationSourceListing["packages"][number]) {
     const result = compile(workspace, listing, pkg, model);
     if (chat) {
@@ -166,7 +166,7 @@ async function readContext(workspace: Workspace, request: AutomationContext) {
 
 export async function listContextAutomations(workspace: Workspace, request: AutomationContext) {
   const [{ listings, build }, existing] = await Promise.all([
-    readContext(workspace, request), listAutomationsByWorkspace(workspace.id, true),
+    readContext(workspace, request, "list"), listAutomationsByWorkspace(workspace.id, true),
   ]);
   const known = new Map(existing.map(item => [item.config.id, item]));
   const issues: string[] = [];
@@ -202,7 +202,7 @@ export async function listContextAutomations(workspace: Workspace, request: Auto
 }
 
 export async function contextPackage(workspace: Workspace, request: AutomationPackage) {
-  const { listings, build } = await readContext(workspace, request);
+  const { listings, build } = await readContext(workspace, request, "verify");
   const listing = request.repository === undefined && listings.length === 1 ? listings[0]
     : listings.find(source => source.repository === request.repository);
   if (!listing || listing.issue) throw new DomainError("automation_source_unavailable", listing?.issue ?? "Select a repository.");
